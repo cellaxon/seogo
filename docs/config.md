@@ -972,7 +972,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 
 | the file | what is kept |
 |---|---|
-| JPEG, PNG | A webp (quality 88) of the same size, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, the file as it is. |
+| JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, the file as it is. |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
 | cut off or damaged, no picture, a side over 16,383 or more than 100 million pixels | Nothing. |
 

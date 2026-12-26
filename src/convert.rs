@@ -7,9 +7,10 @@
 //! the original. A picture that is cut off or damaged is refused, never kept as
 //! half a picture: the decoders are strict, and a JPEG has to have its end.
 //!
-//! The C code of libwebp only gets pixels that were decoded here, and webp files
-//! that it made itself.
+//! `image-webp` only gets pixels that were decoded here, and webp files that were made
+//! here: the webp of others is never decoded.
 
+use image_webp::ColorType;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::Path;
@@ -22,7 +23,11 @@ const MOST_SIDE: usize = 16_383;
 const MOST_PIXELS: usize = 100_000_000;
 
 /// Quality of the webp: hardly to be told from the original, at a fraction of the size.
-const QUALITY: f32 = 88.0;
+/// Its numbers are not those of libwebp: 97 is like 88 there. At 95 fine hair is gone.
+const QUALITY: u8 = 97;
+
+/// The side of the fields that a webp is made of.
+const FIELD: usize = 16;
 
 /// How long one picture may take.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
@@ -388,55 +393,80 @@ fn png(b: &[u8]) -> Result<Pixels, String> {
     Ok(Pixels { data, width, height, alpha, icc: rgb_profile(icc) })
 }
 
-/// Memory that libwebp gave.
-struct Given(*mut u8);
-
-impl Drop for Given {
-    fn drop(&mut self) {
-        // SAFETY: the pointer came from libwebp and is given back once
-        unsafe { libwebp_sys::WebPFree(self.0.cast()) }
-    }
+/// One picture as `image-webp` makes it: lossless, or with this quality.
+fn webp_of(data: &[u8], (width, height): (usize, usize), color: ColorType, quality: Option<u8>) -> Result<Vec<u8>, String> {
+    let mut params = image_webp::EncoderParams::default();
+    params.use_lossy = quality.is_some();
+    params.lossy_quality = quality.unwrap_or_default();
+    let mut out = Vec::new();
+    let mut e = image_webp::WebPEncoder::new(&mut out);
+    e.set_params(params);
+    // (both are at most MOST_SIDE, or that made even below)
+    e.encode(data, width as u32, height as u32, color).map_err(|e| format!("the picture could not be made into webp: {e}"))?;
+    Ok(out)
 }
 
-fn encode(p: &Pixels) -> Result<Vec<u8>, String> {
-    let mut out = std::ptr::null_mut();
-    // (both are at most MOST_SIDE)
-    let (w, h, stride) = (p.width as i32, p.height as i32, (p.width * p.step()) as i32);
-    assert_eq!(p.data.len(), p.width * p.height * p.step());
-    // SAFETY: `data` has `height` rows of `stride` bytes, which is what the call reads
-    let len = unsafe {
-        match p.alpha {
-            true => libwebp_sys::WebPEncodeRGBA(p.data.as_ptr(), w, h, stride, QUALITY, &mut out),
-            false => libwebp_sys::WebPEncodeRGB(p.data.as_ptr(), w, h, stride, QUALITY, &mut out),
-        }
-    };
-    let out = Given(out);
-    if len == 0 || out.0.is_null() {
-        return Err("the picture could not be made into webp".into());
-    }
-    // SAFETY: libwebp wrote `len` bytes there
-    with_profile(unsafe { std::slice::from_raw_parts(out.0, len) }, p)
+/// The part with this name of a webp that was just made.
+fn part(webp: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
+    webp_chunks(webp).find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).ok_or_else(|| "the picture could not be made into webp".into())
 }
 
-/// The webp with the colour profile, and nothing else that is not the picture.
-fn with_profile(webp: &[u8], p: &Pixels) -> Result<Vec<u8>, String> {
-    let mut parts: Vec<(&[u8], &[u8])> = webp_chunks(webp).filter(|(name, _)| [&b"VP8 "[..], b"VP8L", b"ALPH"].contains(name)).collect();
-    let mut head = [0u8; 10];
-    let alpha = parts.iter().any(|(name, _)| *name == b"ALPH");
-    head[0] = if p.icc.is_some() { 0x20 } else { 0 } | if alpha { 0x10 } else { 0 };
+/// Smaller, and hardly to be told from the original.
+fn lossy(p: &Pixels) -> Result<Vec<u8>, String> {
+    // webp has fields of 16 pixels. `image-webp` 0.2.5 leaves what is missing in the last
+    // ones black, and the last line of an odd side too. So the last pixels are repeated,
+    // and the real size is written into the head afterwards
+    let (width, height) = (p.width.next_multiple_of(FIELD), p.height.next_multiple_of(FIELD));
+    let mut data = Vec::with_capacity(width * height * 3);
+    for line in p.data.chunks_exact(p.width * p.step()) {
+        let start = data.len();
+        data.extend(line.chunks_exact(p.step()).flat_map(|c| [c[0], c[1], c[2]]));
+        let last: [u8; 3] = data[data.len() - 3..].try_into().map_err(|_| BROKEN)?;
+        data.extend(std::iter::repeat_n(last, width - p.width).flatten());
+        debug_assert_eq!(data.len() - start, width * 3);
+    }
+    let last = data[data.len() - width * 3..].to_vec();
+    for _ in p.height..height {
+        data.extend_from_slice(&last);
+    }
+    let mut frame = part(&webp_of(&data, (width, height), ColorType::Rgb8, Some(QUALITY))?, b"VP8 ")?;
+    let size = [p.width as u16, p.height as u16].map(u16::to_le_bytes).concat();
+    frame.get_mut(6..10).ok_or(BROKEN)?.copy_from_slice(&size);
+    let mut parts = vec![(*b"VP8 ", frame)];
+    if p.alpha {
+        let alpha: Vec<u8> = p.data.iter().skip(3).step_by(4).copied().collect();
+        // the lossless form without its head of 5 bytes, behind a byte that says so
+        let mut a = part(&webp_of(&alpha, (p.width, p.height), ColorType::L8, None)?, b"VP8L")?;
+        a.drain(..4);
+        *a.first_mut().ok_or(BROKEN)? = 1;
+        parts.insert(0, (*b"ALPH", a));
+    }
+    whole(parts, p)
+}
+
+/// Exactly the same pixels.
+fn lossless(p: &Pixels) -> Result<Vec<u8>, String> {
+    let made = webp_of(&p.data, (p.width, p.height), if p.alpha { ColorType::Rgba8 } else { ColorType::Rgb8 }, None)?;
+    whole(vec![(*b"VP8L", part(&made, b"VP8L")?)], p)
+}
+
+/// The webp of these parts, with the colour profile and nothing else that is not the picture.
+fn whole(mut parts: Vec<([u8; 4], Vec<u8>)>, p: &Pixels) -> Result<Vec<u8>, String> {
+    let mut head = vec![0u8; 10];
+    head[0] = if p.icc.is_some() { 0x20 } else { 0 } | if p.alpha { 0x10 } else { 0 };
     head[4..7].copy_from_slice(&(p.width as u32 - 1).to_le_bytes()[..3]);
     head[7..10].copy_from_slice(&(p.height as u32 - 1).to_le_bytes()[..3]);
     if let Some(icc) = &p.icc {
-        parts.insert(0, (b"ICCP", icc));
+        parts.insert(0, (*b"ICCP", icc.clone()));
     }
     if parts.len() > 1 {
-        parts.insert(0, (b"VP8X", &head));
+        parts.insert(0, (*b"VP8X", head));
     }
     let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
     for (name, data) in parts {
-        out.extend_from_slice(name);
+        out.extend_from_slice(&name);
         out.extend_from_slice(&u32::try_from(data.len()).map_err(|e| e.to_string())?.to_le_bytes());
-        out.extend_from_slice(data);
+        out.extend_from_slice(&data);
         out.resize(out.len() + data.len() % 2, 0);
     }
     let len = u32::try_from(out.len() - 8).map_err(|e| e.to_string())?;
@@ -444,18 +474,18 @@ fn with_profile(webp: &[u8], p: &Pixels) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Whether a webp that was just made shows what these pixels do.
-fn same(webp: &[u8], p: &Pixels) -> Result<bool, String> {
-    let (mut w, mut h) = (0, 0);
-    // SAFETY: the slice is what the call reads
-    let out = Given(unsafe { libwebp_sys::WebPDecodeRGBA(webp.as_ptr(), webp.len(), &mut w, &mut h) });
-    if out.0.is_null() || (w as usize, h as usize) != (p.width, p.height) {
-        return Ok(false);
-    }
-    // SAFETY: libwebp gives `w * h` pixels of 4 bytes
-    let data = unsafe { std::slice::from_raw_parts(out.0, p.width * p.height * 4) }.to_vec();
-    let back = Pixels { data, width: p.width, height: p.height, alpha: true, icc: None };
-    Ok(back.coarse().iter().zip(p.coarse()).all(|(a, b)| (a - b).abs() <= OFF))
+/// The pixels of a webp that was just made. None: it is not whole.
+fn back(webp: &[u8]) -> Option<Pixels> {
+    let mut d = image_webp::WebPDecoder::new(Cursor::new(webp)).ok()?;
+    let (width, height) = d.dimensions();
+    let mut data = vec![0; d.output_buffer_size()?];
+    d.read_image(&mut data).ok()?;
+    Some(Pixels { data, width: width as usize, height: height as usize, alpha: d.has_alpha(), icc: None })
+}
+
+/// Whether it shows what these pixels do.
+fn same(webp: &[u8], p: &Pixels) -> bool {
+    back(webp).is_some_and(|b| (b.width, b.height) == (p.width, p.height) && b.coarse().iter().zip(p.coarse()).all(|(a, b)| (a - b).abs() <= OFF))
 }
 
 /// What became of a picture.
@@ -486,8 +516,12 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
     let mut webp = None;
     if let Some(p) = pixels {
         let p = p.upright(beside.exif.turned);
-        let made = encode(&p)?;
-        if !same(&made, &p)? {
+        let mut made = lossy(&p)?;
+        if format == Format::Png {
+            // text and plain colours are often smaller without any loss
+            made = Some(lossless(&p)?).filter(|l| l.len() <= made.len()).unwrap_or(made);
+        }
+        if !same(&made, &p) {
             return Err("the smaller copy does not look like the original, so nothing is kept".into());
         }
         // a bigger one is only worth it without the place
@@ -590,11 +624,7 @@ mod tests {
     }
 
     fn pixels(webp: &[u8]) -> Pixels {
-        let (mut w, mut h) = (0, 0);
-        let out = Given(unsafe { libwebp_sys::WebPDecodeRGBA(webp.as_ptr(), webp.len(), &mut w, &mut h) });
-        assert!(!out.0.is_null());
-        let data = unsafe { std::slice::from_raw_parts(out.0, (w * h * 4) as usize) }.to_vec();
-        Pixels { data, width: w as usize, height: h as usize, alpha: true, icc: None }
+        back(webp).expect("a whole webp")
     }
 
     fn names(webp: &[u8]) -> Vec<String> {
@@ -760,6 +790,38 @@ mod tests {
             let (m, _) = make(&p, true).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
             assert!(m.bytes > 0);
         }
+    }
+
+    /// `image-webp` alone leaves the last line of an odd side black.
+    #[test]
+    fn the_edges_are_those_of_the_picture() {
+        for (w, h) in [(33, 47), (15, 16), (16, 15), (1, 1), (161, 31)] {
+            let data = [200, 220, 240].repeat(w * h);
+            for alpha in [false, true] {
+                let data = if alpha { data.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 77]).collect() } else { data.clone() };
+                let p = Pixels { data, width: w, height: h, alpha, icc: None };
+                let made = back(&lossy(&p).unwrap()).unwrap();
+                assert_eq!((made.width, made.height, made.alpha), (w, h, alpha));
+                for (i, c) in made.data.chunks(made.step()).enumerate() {
+                    assert!(near([c[0], c[1], c[2]], [200, 220, 240]) && c.get(3).is_none_or(|a| *a == 77), "{w}x{h} at {},{}: {c:?}", i % w, i / w);
+                }
+                assert_eq!(back(&lossless(&p).unwrap()).unwrap().data, p.data);
+            }
+        }
+        // the longest side there is
+        let p = Pixels { data: vec![128; MOST_SIDE * 3 * 3], width: MOST_SIDE, height: 3, alpha: false, icc: None };
+        assert!(same(&lossy(&p).unwrap(), &p) && same(&lossless(&p).unwrap(), &p));
+    }
+
+    #[test]
+    fn plain_colours_lose_nothing_and_a_photo_is_not_kept_whole() {
+        let px: Vec<[u8; 3]> = drawn::noise(200, 150).iter().map(|c| if c[0] < 128 { [20, 30, 40] } else { [250; 3] }).collect();
+        // (with a place, so that it is made even where it is no smaller)
+        let w = webp(&drawn::png(&px, 200, 150, false, true, None));
+        assert_eq!(names(&w), ["VP8L"]);
+        assert_eq!(back(&w).unwrap().data, px.concat());
+        assert_eq!(names(&webp(&drawn::jpeg(160, 120, &[]))), ["VP8 "]);
+        assert_eq!(names(&webp(&drawn::png(&drawn::noise(100, 100), 100, 100, false, false, None))), ["VP8 "]);
     }
 
     #[test]

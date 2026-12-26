@@ -617,7 +617,8 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
 - A photo that is [kept](config.md#keeping-a-photo) is read and converted before the write and without a lock, in a process of its own
   (the hidden command `convert-picture`) with a time limit, one at a time: a picture made to break a decoder breaks nothing else. JPEG and PNG
-  are decoded in Rust, strictly; libwebp only gets the pixels. The webp is decoded again and compared before it counts. It lies in
+  are decoded strictly, and `image-webp` only gets the pixels: all of it is Rust, and the webp of others is never decoded. A PNG is made lossless too, and the
+  smaller one is taken. The webp is decoded again and compared before it counts. It lies in
   `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
   seogo leaves there goes an hour later.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
