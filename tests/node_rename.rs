@@ -898,6 +898,16 @@ fn another_picture(hashed: bool) {
         assert_eq!(now[&format!("r-0 of 0002: {}", NEW_PHOTOS[0])], "photo 0", "{hashed}: {now:#?}");
     }
     assert_eq!(seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO), None);
+    // nor when there is something else to say of the old folder
+    let old = w.b.join("assets/people/0002-yun-haram");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("list.txt"), "a list\n").unwrap();
+    git(&w.b, &["add", "assets/people/0002-yun-haram/list.txt"]);
+    git(&w.b, &["commit", "-qm", "a list"]);
+    for _ in 0..2 {
+        let said = seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO).unwrap();
+        assert!(said.contains("git has 1 file(s)") && !said.contains("the registry"), "{hashed}: {said}");
+    }
     // a person puts the right one there
     let aside = std::fs::read_dir(w.b.join(".seogo/local/moved-aside")).unwrap().map(|d| d.unwrap().path().join(PHOTOS[1])).find(|p| p.exists()).unwrap();
     match hashed {

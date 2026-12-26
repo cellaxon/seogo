@@ -730,8 +730,9 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
             out.new.push(n.clone());
         }
     }
-    if cfg.resources.is_some() {
-        // noted before the first file moves: whoever is stopped here has done half of it
+    if cfg.resources.is_some() && all.iter().any(|r| !known.contains_key(&r.id)) {
+        // (only for a change that is new here: an old folder that stays would else ask about the
+        // lines that wait for a person at every command)
         Behind::note(root, std::iter::empty())?;
     }
     let now = now(cfg, root);
@@ -818,6 +819,7 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
                 go.push((f, new));
             }
             if cfg.resources.is_some() && !go.is_empty() {
+                // before the first file moves: whoever is stopped here has done half of it
                 Behind::note(root, go.iter().map(|(f, _)| *f))?;
             }
             for (f, new) in go {
