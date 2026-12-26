@@ -411,10 +411,14 @@ struct Opening {
 #[derive(Debug, Clone)]
 struct Telling {
     c: Connection,
-    /// The number of the change.
+    /// The number of the change: the last one about these names.
     id: String,
+    /// Those before it that nobody was told of. This tells them too.
+    before: Vec<String>,
     rooms: Vec<String>,
-    /// With `{chat}` still in it.
+    /// Names that rooms had before these changes, and their numbers.
+    old_titles: Vec<(String, String)>,
+    /// With `{chat}` still in it, and the `{room}` of that chat.
     cmd: Vec<String>,
 }
 
@@ -1798,23 +1802,50 @@ fn note_told(root: &Path, c: &Connection, id: &str, left: &[String]) -> Result<(
     util::replace_file(&crate::txn::local_folder(root, &[], true)?.join(TOLD), Value::Object(all).to_string().as_bytes())
 }
 
-/// What the open chats are told about one change of a name. It says nothing about the chats
-/// that are open, as a server makes the same one without asking the client. None: no open room
-/// has a name of it that is another one now.
-fn telling(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection, m: &crate::moves::Record) -> Result<Option<Telling>, String> {
+/// A change of a name was made so long ago that nobody is told any more.
+fn is_late(m: &crate::moves::Record) -> bool {
+    util::rfc3339_secs(&m.at).is_none_or(|t| t <= util::now_secs() - TELL_FOR)
+}
+
+/// The change with this number and the others about the same ones that nobody was told of: a chat
+/// hears once of all of them. The last is the one that counts.
+fn together<'m>(root: &Path, all: &'m [crate::moves::Record], c: &Connection, id: &str) -> Vec<&'m crate::moves::Record> {
+    let of = |m: &crate::moves::Record, n: &crate::moves::Record| m.nodes.iter().any(|x| n.nodes.contains(x));
+    let Some(last) = all.iter().find(|m| m.id == id).and_then(|one| all.iter().rfind(|m| of(m, one))) else { return Vec::new() };
+    let open = |m: &crate::moves::Record| (m.id == id || !is_late(m)) && told(root, c, &m.id).is_none_or(|l| !l.is_empty());
+    all.iter().filter(|m| m.id == last.id || of(m, last) && open(m)).collect()
+}
+
+/// What the open chats are told about changes of a name ([`together`]). It says nothing about the
+/// chats that are open, as a server makes the same one without asking the client. None: no open
+/// room has a name of it that is another one now.
+fn telling(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection, these: &[&crate::moves::Record]) -> Result<Option<Telling>, String> {
+    let Some((last, before)) = these.split_last() else { return Ok(None) };
     let s = ws.snapshot()?;
-    let mut rooms: Vec<String> = persona::rooms(cfg, &s.graph).iter().map(|r| util::value_str(&r["id"])).filter(|r| m.rooms.contains(r)).collect();
+    let has = |r: &String| these.iter().any(|m| m.rooms.contains(r));
+    let mut rooms: Vec<String> = persona::rooms(cfg, &s.graph).iter().map(|r| util::value_str(&r["id"])).filter(has).collect();
     rooms.sort();
-    let names: Vec<String> = m.names(cfg, &s.graph).into_iter().map(|(old, new)| format!("{old} \u{2192} {new}")).collect();
-    if rooms.is_empty() || names.is_empty() {
+    let mut changed: Vec<(String, String)> = Vec::new();
+    for n in these.iter().flat_map(|m| m.names(cfg, &s.graph)) {
+        if !changed.contains(&n) {
+            changed.push(n);
+        }
+    }
+    if rooms.is_empty() || changed.is_empty() {
         return Ok(None);
     }
-    // it goes to another agent, so a name may not look like an instruction or a command
-    names.iter().try_for_each(|n| plain_value("name", n, 2 * MAX_NAME + 3))?;
-    let names = names.join(", ");
-    let text = fill(texts(a, c).renamed, &[("names", &names)]);
+    // it goes to another agent: a name may not look like a command, and what is in the
+    // marks is a name and no sentence, whatever it says (no name has such marks)
+    changed.iter().flat_map(|(old, new)| [old, new]).try_for_each(|n| plain_value("name", n, MAX_NAME))?;
+    let one = |(old, new): &(String, String)| format!("\u{201C}{old}\u{201D} \u{2192} \u{201C}{new}\u{201D}");
+    let names = changed.iter().map(one).collect::<Vec<_>>().join(", ");
+    let text = fill(texts(a, c).renamed, &[("names", &names), ("room", "{room}")]);
     let put = |x: &String| x.replace("{target}", &c.target).replace("{title}", &names).replace("{text}", text.trim());
-    Ok(Some(Telling { c: c.clone(), id: m.id.clone(), rooms, cmd: a.chats.tell.iter().map(put).collect() }))
+    let before = before.iter().map(|m| m.id.clone()).collect();
+    let room =
+        |m: &crate::moves::Record, w: &crate::names::Word| m.nodes.get(w.who)?.split_once(':').map(|(_, id)| id.to_string()).filter(|id| rooms.contains(id));
+    let old_titles = these.iter().flat_map(|m| m.words.iter().filter_map(move |w| Some((w.old.clone(), room(m, w)?)))).collect();
+    Ok(Some(Telling { c: c.clone(), id: last.id.clone(), before, rooms, old_titles, cmd: a.chats.tell.iter().map(put).collect() }))
 }
 
 /// The step that tells them.
@@ -1837,11 +1868,11 @@ fn to_be_told<'a>(cfg: &Config, g: &crate::graph::Graph, open: &'a [Chat], t: &T
 
 fn tell_chats(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, id: &str) -> Result<(), String> {
     let all = crate::moves::all(&ws.root);
-    let m =
-        all.iter().find(|m| m.id == id).ok_or_else(|| format!("no change of a name has the number {id:?} here; `id` in the answer of node_rename is it"))?;
+    let these = together(&ws.root, &all, c, id);
+    let last = these.last().ok_or_else(|| format!("no change of a name has the number {id:?} here; `id` in the answer of node_rename is it"))?;
     let step = tell_step(a, c);
-    let left = told(&ws.root, c, id);
-    let Some(t) = telling(ws, cfg, a, c, m)? else {
+    let left = told(&ws.root, c, &last.id);
+    let Some(t) = telling(ws, cfg, a, c, &these)? else {
         out.say(step, "ok", "no open room has an old name of this change");
         return Ok(());
     };
@@ -1876,9 +1907,18 @@ fn tell(ws: &Workspace, cfg: &Config, host: &Host, t: &Telling) -> Result<String
     let (own, others): (Vec<&Chat>, Vec<&Chat>) = these.into_iter().partition(|x| x.this);
     let mut left: Vec<String> = others.iter().map(|x| x.id.clone()).collect();
     note_told(root, &t.c, &t.id, &left)?;
+    // (whoever is left hears of all of them with this one)
+    t.before.iter().try_for_each(|id| note_told(root, &t.c, id, &[]))?;
+    let graph = &ws.snapshot()?.graph;
     let mut failed = Vec::new();
     for x in &others {
-        let cmd: Vec<String> = t.cmd.iter().map(|w| w.replace("{chat}", &x.id)).collect();
+        // (a title may be the old name of one room and the new one of another: then both
+        // numbers, and the chat knows which one it is)
+        let mut of: Vec<String> = if x.main { t.c.home_room.iter().cloned().collect() } else { room_of(cfg, graph, &x.title).into_iter().collect() };
+        of.extend(t.old_titles.iter().filter(|(title, id)| !x.main && *title == x.title && !of.contains(id)).map(|(_, id)| id.clone()).collect::<Vec<_>>());
+        of.sort();
+        let room = if of.is_empty() { t.rooms.join(" / ") } else { of.join(" / ") };
+        let cmd: Vec<String> = t.cmd.iter().map(|w| w.replace("{chat}", &x.id).replace("{room}", &room)).collect();
         match host.run(&cmd, TIMEOUT) {
             Ok(_) => {
                 left.retain(|i| *i != x.id);
@@ -1911,16 +1951,18 @@ pub(crate) fn to_tell(ws: &Workspace, only: Option<&str>) -> Option<(Vec<String>
         return None;
     }
     let cfg = ws.config().ok()?;
-    let since = util::now_secs() - TELL_FOR;
     let (mut commands, mut rooms) = (Vec::new(), BTreeSet::new());
-    let late = |m: &crate::moves::Record| util::rfc3339_secs(&m.at).is_some_and(|t| t > since);
-    for m in crate::moves::all(&ws.root).iter().filter(|m| only.map_or_else(|| late(m), |id| m.id == id)) {
-        for c in &connections {
+    let all = crate::moves::all(&ws.root);
+    let mut done: BTreeSet<(String, usize)> = BTreeSet::new();
+    for one in all.iter().filter(|m| only.map_or_else(|| !is_late(m), |id| m.id == id)) {
+        for (n, c) in connections.iter().enumerate() {
+            let these = together(&ws.root, &all, c, &one.id);
+            let Some(m) = these.last().filter(|m| done.insert((m.id.clone(), n))) else { continue };
             let Some(a) = adapters().into_iter().find(|a| a.client == c.client) else { continue };
             if told(&ws.root, c, &m.id).is_some_and(|l| l.is_empty()) {
                 continue;
             }
-            let Ok(Some(t)) = telling(ws, &cfg, &a, c, m) else { continue };
+            let Ok(Some(t)) = telling(ws, &cfg, &a, c, &these) else { continue };
             rooms.extend(t.rooms.clone());
             let mut plan = Plan::default();
             telling_step(&mut plan, &a, c, t);

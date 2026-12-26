@@ -664,6 +664,30 @@ their names, a `path` that no open file matches gets a `note`, and a root that i
 The words are the same for a closed place and one that does not exist. Links and closed names inside the open folders
 are not mentioned.
 
+### 2.14 Another name
+
+`node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other PCs move theirs themselves:
+
+- `.seogo/moves/` has one file for each change, in git: who it is about, the words, and for each folder its old and its new path with the paths of the registered files in it, and of every other file that did not go
+  by the rule (the names of photos that nobody registered are otherwise not written into git). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
+- Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two PCs that gave one person two names end in the same place once a person settled the ledger.
+- A move there is one step and replaces nothing. A folder that is somebody else's by now is left alone, said, and looked at again; the change is not marked as done. That is also why a folder without a number cannot be swapped or handed over at once.
+- A chat hears of changes together: the ones that nobody was told of yet, in one message with the last name.
+
+Known limits:
+
+- When seogo is ended just after it told a chat and before it noted that, the chat hears it once more.
+- A given name that is a word too ("Bada", the sea) is changed in the texts of whoever has it, also where the word is meant. The preview shows each line.
+- A link that writes the letters of a file name as `%EC%9C%A4` gets the new folder and keeps the old file name.
+- Grants in `seogo.toml` go by the name of a room. When both the old and the new name are in them, the room has those of the new name from then on. A token belongs to one room, so nobody else gets a right by it.
+
+Known limits of photos and videos:
+
+- A place that is written as text in a webp or GIF (a city, a caption) is not taken for a place; only coordinates are.
+- A picture whose lines are green and black in turn is refused, as its copy looks too different. Nothing is lost.
+- The preview of a video that was taken out can be registered as a picture of its own when its folder is registered again.
+- Two PCs that keep the same photo before they sync make two lines for one file.
+
 ## 3. Context layer
 
 **bundle(name, target, people?, include?)** returns one Markdown text with everything a

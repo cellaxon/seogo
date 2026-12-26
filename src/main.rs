@@ -207,7 +207,7 @@ enum Cmd {
         /// Only the memories on this PC, after another PC changed the name.
         #[arg(long)]
         memory: bool,
-        /// Go on although another PC has an older seogo.
+        /// Every other PC has synced, or an older seogo there does not matter: go on.
         #[arg(long)]
         old_pcs: bool,
         /// Only count where the old names are left; changes nothing.

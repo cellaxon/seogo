@@ -379,6 +379,18 @@ pub(crate) fn resources(ws: &crate::store::Workspace, r: &crate::config::Resourc
     Ok(g)
 }
 
+/// Every registered file and its owner (`<type>:<id>`), as far as the registry can be read.
+pub(crate) fn registered(cfg: &Config, root: &Path) -> Vec<(String, String)> {
+    let Some(r) = &cfg.resources else { return Vec::new() };
+    let mut g = Graph::default();
+    load_resources(&std::fs::read_to_string(root.join(&r.registry)).unwrap_or_default(), r, &mut g);
+    let of = |n: &Node| {
+        let owner = format!("{}:{}", n.get_str("owner_type"), n.get_str("owner"));
+        crate::parts::paths_of(n).into_iter().map(move |p| (p, owner.clone())).collect::<Vec<_>>()
+    };
+    g.nodes.iter().filter(|n| n.get_str("status") != "purged").flat_map(of).collect()
+}
+
 /// Resource registry: JSONL events register/update/archive/purge.
 fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph) {
     macro_rules! skip {
@@ -655,7 +667,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             SourceDef::Dirs { pattern, id, docs, detail, extract } => {
                 let extracts = compile_extracts(extract)?;
                 // what another program still has open there
-                let left = crate::moves::left_behind(root);
+                let left = crate::moves::left_behind(root, cfg);
                 for p in pattern.list() {
                     for path in util::walk_glob(root, &p, ex, true)? {
                         let r = rel(root, &path);

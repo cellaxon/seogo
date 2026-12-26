@@ -77,6 +77,7 @@ pub struct Req {
     pub past: Vec<String>,
     /// "memory": only the memories on this PC, by the last change of the name.
     pub scope: Option<String>,
+    /// The user says that the other PCs are ready for it.
     pub old_pcs: bool,
     pub offset: usize,
 }
@@ -396,6 +397,24 @@ fn dated_name(name: &str) -> bool {
     util::regex(r"^(19|20)\d\d(-(0[1-9]|1[0-2])|(0[1-9]|1[0-2])([0-2]\d|3[01]))([^0-9]|$)").is_ok_and(|re| re.is_match(name))
 }
 
+/// Whether a file or folder in the folder of somebody keeps its name whatever is in it: a
+/// hidden one, and a record of the past. `rel`: its path in that folder.
+fn keeps_name(rel: &str, file: bool) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.starts_with('.') || if file { crate::files::media(name).is_none() && dated(rel, None) } else { dated_name(name) }
+}
+
+/// The new path of a file in the folder of `who`, where nobody is asked.
+pub(crate) fn inside(words: &Words, who: usize, rel: &str, skip: impl Fn(&str) -> bool) -> String {
+    let ends = rel.match_indices('/').map(|(i, _)| (i, false)).chain([(rel.len(), true)]);
+    let new = ends.map(|(end, file)| {
+        let path = &rel[..end];
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if keeps_name(path, file) || skip(path) { name.to_string() } else { names::file_name(words, name, who).0 }
+    });
+    new.collect::<Vec<_>>().join("/")
+}
+
 /// A record of the past: a date is how its name or that of a folder of it begins,
 /// or it says `date` at its top.
 pub(crate) fn dated(path: &str, text: Option<&str>) -> bool {
@@ -456,6 +475,43 @@ fn folders(s: &Snapshot, ws: &Workspace, all: &[(usize, Who)], skip: &dyn Fn(&st
         }
     }
     out
+}
+
+/// A folder goes only to a place that is nobody's. In a folder without a number nobody could
+/// tell afterwards whose the photos are, and another PC that finds those of somebody before
+/// in it would mix them.
+fn free_folders(root: &Path, all: &[(usize, Who)], theirs: &[Theirs], sure: bool) -> Result<(), String> {
+    let low = |p: &str| p.to_lowercase();
+    for t in theirs.iter().filter(|t| low(&t.from) != low(&t.to)) {
+        let me = &all[t.who].1;
+        if let Some(o) = theirs.iter().find(|o| o.who != t.who && low(&o.from) == low(&t.to)) {
+            let other = &all[o.who].1;
+            return Err(format!(
+                "{} of {} ({}) would become {}, which {} ({}) has until this change. There is no number in this name, so the other PCs could not tell whose photos are in it. Do it one after the other: first give {} another folder name (`slug`), one that nobody has, and let every PC sync; then change {}. Or name the folder in `skip`. Nothing was written",
+                t.from, me.old, me.id, t.to, other.old, other.id, other.old, me.old
+            ));
+        }
+        if std::fs::symlink_metadata(root.join(&t.to)).is_ok() && walk(root, &t.to).map_or(true, |(files, _)| !files.is_empty()) {
+            return Err(format!(
+                "{} is there already and has files in it, and {} of {} ({}) would be mixed with them. Look whose they are and move them away, take another `slug`, or name {} in `skip`; nothing was written",
+                t.to, t.from, me.old, me.id, t.from
+            ));
+        }
+        if let Some((node, at)) = moves::had_by_another(root, &format!("{}:{}", me.ty, me.id), &t.to)
+            && !sure
+            && !moves::settled_everywhere(root, &at)
+        {
+            let (ty, id) = node.split_once(':').unwrap_or(("", &node));
+            return Err(format!(
+                "{} was the folder of {ty} {id} until {}. A PC that did not receive that change yet still has their photos in it, and would mix them with those of {} ({}). Let every PC sync first, this one too. When the user says that all of them did, call again with old_pcs = true; nothing was written",
+                t.to,
+                at.get(..10).unwrap_or(&at),
+                me.old,
+                me.id
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether somebody of this type has a folder with this name, or it is their name.
@@ -593,7 +649,7 @@ impl Rest {
     fn reversed(&self, root: &Path, o: &Caller) -> Rest {
         let back = |r: &moves::Record| {
             let words = r.words.iter().map(|w| Word { old: w.new.clone(), new: w.old.clone(), ..w.clone() }).collect();
-            moves::Record::new(root, r.nodes.clone(), r.rooms.clone(), words, r.moves.iter().map(turned).collect())
+            moves::Record::new(root, r.nodes.clone(), r.rooms.clone(), words, r.folders.iter().map(moves::Folder::turned).collect())
         };
         Rest {
             record: self.record.as_ref().map(back),
@@ -633,6 +689,7 @@ const RAW: &str = "a source of the wiki, kept as it came";
 const SKIPPED: &str = "named in skip";
 const NO_TEXT: &str = "no UTF-8 text, or larger than 1 MB";
 const GENERATED: &str = "made by a program; make it again afterwards";
+const RECORDS: &str = "records that something else keeps; seogo does not write such a file";
 const PROTECTED: &str = "protected by the settings";
 const ENDED: &str = "the fields of somebody who is not active; their log takes no change";
 
@@ -693,6 +750,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
 
     // the folders, and which words are in the names of their files
     let theirs = folders(s, ws, &all, &skip);
+    free_folders(root, &all, &theirs, r.old_pcs)?;
     let mut trees = Vec::new();
     for t in &theirs {
         trees.push(walk(root, &t.from)?);
@@ -771,8 +829,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             }
             let (dir, name) = path.rsplit_once('/').unwrap();
             let rel = &path[t.from.len() + 1..];
-            let text = file && crate::files::media(name).is_none();
-            let stays = name.starts_with('.') || skip(path) || (own && docs.contains(rel)) || (text && dated(rel, None)) || (!file && dated_name(name));
+            let stays = keeps_name(rel, file) || skip(path) || (own && docs.contains(rel));
             let new = if stays {
                 name.to_string()
             } else {
@@ -790,8 +847,10 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         }
         if t.from != t.to || inside > 0 {
             shown_folders.push(json!({"from": t.from, "to": t.to, "files": files.len(), "renamed_inside": inside}));
-            plan.moving.old_dirs.extend(dirs.iter().cloned());
-            plan.moving.new_dirs.extend(dirs.iter().map(|d| places[d].clone()).filter(|d| !dirs.contains(d)));
+            // (a folder that keeps its name does not go)
+            let go = |d: &&String| places[*d] != **d;
+            plan.moving.old_dirs.extend(dirs.iter().filter(go).cloned());
+            plan.moving.new_dirs.extend(dirs.iter().filter(go).map(|d| places[d].clone()));
         }
     }
     let leaving: HashSet<&str> = lies.iter().filter(|l| l.from != l.to).map(|l| l.from.as_str()).collect();
@@ -809,6 +868,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     let protected = write::protected_paths(ws, cfg);
     let mut fields_shown = Vec::new();
     let mut former: Vec<Vec<String>> = Vec::new();
+    let mut new_fields: HashMap<usize, Map<String, Value>> = HashMap::new();
     for (k, (i, w)) in all.iter().enumerate() {
         let n = &s.graph.nodes[*i];
         let (records, _) = graph::replay(cfg, root, w.t, w.ev)?;
@@ -849,6 +909,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             former.push(old);
             continue;
         }
+        new_fields.insert(*i, new.clone());
         new.insert(graph::FORMER.into(), json!(old));
         former.push(old);
         let e = write::event(&mut plan, w.ev, &write::today(cfg), &w.w.update, &w.id, new);
@@ -889,6 +950,9 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
                 fields_shown.push(json!({"type": t.name, "id": id, "field": f, "before": now.get(f), "after": v}));
             }
             needs.insert(("persona".into(), Some(t.name.clone())));
+            if let Some(i) = s.graph.node(&t.name, &id) {
+                new_fields.insert(i, new.clone());
+            }
             let e = write::event(&mut plan, ev, &write::today(cfg), &w.update, &id, new);
             write::add_event(ws, &mut plan, &ev.path, &write::event_line(&e))?;
         }
@@ -1059,6 +1123,17 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         }
         puts.push((path.clone(), to.clone(), text, new.text));
     }
+    // files of records that nothing above changes
+    let sure_place = Place { of: None, sure: true };
+    let mut records: Vec<String> = Vec::new();
+    for path in cfg.types.iter().flat_map(|t| &t.sources).filter_map(|x| if let SourceDef::Records { path, .. } = x { Some(path) } else { None }) {
+        let done = closed.contains(path.as_str()) || puts.iter().any(|p| p.0 == *path) || records.contains(path);
+        if !done && root.join(path).is_file() && small_text(root, path)?.is_some_and(|t| words.rewrite(&t, sure_place, |_| false).count > 0) {
+            kept.add(RECORDS, path.clone());
+            records.push(path.clone());
+        }
+    }
+    let lost = lost_relations(s, &renamed, &new_fields, &puts.iter().map(|p| p.0.as_str()).collect());
     // two ways to change one path do not go together: then every text is written
     let from_moved: HashSet<&str> = moved.iter().map(|m| m.from.as_str()).collect();
     let from_puts: HashSet<&str> = puts.iter().filter(|p| p.0 != p.1).map(|p| p.0.as_str()).collect();
@@ -1143,11 +1218,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             "slug": {"before": w.old_slug, "after": w.new_slug}, "words": rows, "taken_for_no_name": others,
         }));
     }
-    let folder_moves: Vec<Move> = theirs
-        .iter()
-        .filter(|t| lies.iter().any(|l| in_folder(&l.from, &t.from) && l.from != l.to) || t.from != t.to)
-        .map(|t| Move { from: t.from.clone(), to: t.to.clone() })
-        .collect();
+    let folder_moves = told_folders(s, root, &theirs, &lies, &words_all, |path| gone_with(&theirs, &words, path, &skip), &plan.moving.hashes);
     let page_of = |v: Vec<Value>| -> (usize, Vec<Value>) { (v.len(), v.into_iter().skip(r.offset).take(SHOWN).collect()) };
     let (texts, texts_shown) = (shown_texts.len(), shown_texts.iter().take(200).cloned().collect::<Vec<_>>());
     let (line_count, lines) = page_of(lines_shown);
@@ -1178,6 +1249,19 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     if !lists.is_empty() {
         v["lists"] = json!(lists);
         todo.push(format!("lists of people that a script may make: {}. They are changed now; if a script makes them, run it afterwards", lists.join(", ")));
+    }
+    if !records.is_empty() {
+        todo.push(format!(
+            "records with the old name: {}. seogo does not write them; change the name there yourself, in the program that makes them if there is one",
+            records.join(", ")
+        ));
+    }
+    if !lost.is_empty() {
+        todo.push(format!(
+            "{} relation(s) by the old name are gone after this until the other side has the new name too (`lost_relations`): tell the user before the yes",
+            lost.len()
+        ));
+        v["lost_relations"] = json!(lost.iter().take(SHOWN).collect::<Vec<_>>());
     }
     let titled: Vec<&String> = jobs
         .keys()
@@ -1212,14 +1296,11 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     let mut files: Vec<Value> = shown_folders.iter().map(|f| json!({"path": f["from"], "action": "rename", "to": f["to"], "diff": ""})).collect();
     files.extend(shown_texts.iter().map(|f| json!({"path": f["path"], "action": "modify", "diff": ""})));
     v["files"] = json!(files);
+    let nodes = all.iter().map(|(_, w)| format!("{}:{}", w.ty, w.id)).collect();
+    let record = moves::Record::new(root, nodes, rooms.into_iter().map(|(id, _)| id).collect(), words_all.clone(), folder_moves);
+    record.fits()?;
     let rest = Rest {
-        record: Some(moves::Record::new(
-            root,
-            all.iter().map(|(_, w)| format!("{}:{}", w.ty, w.id)).collect(),
-            rooms.into_iter().map(|(id, _)| id).collect(),
-            words_all.clone(),
-            folder_moves,
-        )),
+        record: Some(record),
         edits,
         facts,
         forget: Vec::new(),
@@ -1265,10 +1346,89 @@ fn hashes(root: &Path, plan: &mut Plan, hashed: &Hashed) -> Result<(), String> {
 
 /// Where a registered file goes that is not on this PC, with the folder it would lie in.
 fn gone_with(theirs: &[Theirs], words: &Words, path: &str, skip: &dyn Fn(&str) -> bool) -> Option<String> {
-    let t = theirs.iter().find(|t| in_folder(path, &t.from)).filter(|_| !skip(path))?;
-    let inner: Vec<String> =
-        path[t.from.len()..].split('/').skip(1).map(|p| if p.starts_with('.') { p.into() } else { names::file_name(words, p, t.who).0 }).collect();
-    Some(format!("{}/{}", t.to, inner.join("/")))
+    let t = theirs.iter().find(|t| path != t.from && in_folder(path, &t.from))?;
+    let rel = inside(words, t.who, &path[t.from.len() + 1..], |p| skip(&format!("{}/{p}", t.from)));
+    Some(format!("{}/{rel}", t.to))
+}
+
+/// What the other PCs are told of the folders ([`moves::Folder`]): where every registered
+/// file went, and each other one that did not go by the rule. The names of photos that
+/// nobody registered are otherwise not written into a file that git has.
+fn told_folders(
+    s: &Snapshot,
+    root: &Path,
+    theirs: &[Theirs],
+    lies: &[Lies],
+    words: &[Word],
+    gone: impl Fn(&str) -> Option<String>,
+    in_git: &HashMap<String, String>,
+) -> Vec<moves::Folder> {
+    if theirs.is_empty() {
+        return Vec::new();
+    }
+    let rule = moves::by_rule(root, &s.cfg, words);
+    let known = s.cfg.resources.iter().flat_map(|rc| s.graph.of_type(&rc.node_type)).filter(|(_, n)| n.get_str("status") != "purged");
+    let known: BTreeSet<String> = known.flat_map(|(_, n)| crate::parts::paths_of(n)).collect();
+    let here: HashSet<&str> = lies.iter().map(|l| l.from.as_str()).collect();
+    let mut out = Vec::new();
+    for t in theirs {
+        let inner = |p: &str, dir: &str| p.strip_prefix(dir).and_then(|p| p.strip_prefix('/')).map(String::from);
+        let mut files = BTreeMap::new();
+        let mut any = t.from != t.to;
+        for l in lies {
+            let (Some(a), Some(b)) = (inner(&l.from, &t.from), inner(&l.to, &t.to)) else { continue };
+            any |= a != b;
+            if !in_git.contains_key(&l.from) && (known.contains(&l.from) || rule(t.who, &a) != b) {
+                files.insert(a, b);
+            }
+        }
+        for p in known.iter().filter(|p| !here.contains(p.as_str())) {
+            if let (Some(a), Some(b)) = (inner(p, &t.from), gone(p).and_then(|b| inner(&b, &t.to))) {
+                any |= a != b;
+                files.insert(a, b);
+            }
+        }
+        if any {
+            out.push(moves::Folder { who: t.who, from: t.from.clone(), to: t.to.clone(), files });
+        }
+    }
+    out
+}
+
+/// Relations by a name that would be gone afterwards: what one side says stays in a file
+/// that is not changed.
+fn lost_relations(s: &Snapshot, renamed: &HashSet<usize>, new: &HashMap<usize, Map<String, Value>>, changed: &HashSet<&str>) -> Vec<Value> {
+    use crate::config::RelationDef;
+    let nodes = &s.graph.nodes;
+    // None: it is read from a text, which has the new name then
+    let values = |i: usize, f: &str| -> Option<Vec<String>> {
+        let n = &nodes[i];
+        let known = renamed.contains(&i)
+            || s.cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.sources).any(|x| match x {
+                SourceDef::Records { path, .. } => !changed.contains(path.as_str()),
+                SourceDef::Events(_) | SourceDef::Inline { .. } => true,
+                _ => false,
+            });
+        let v = new.get(&i).and_then(|m| m.get(f).cloned()).or_else(|| n.get(f));
+        known.then(|| match v {
+            Some(Value::Array(a)) => a.iter().map(value_str).collect(),
+            v => v.iter().map(value_str).collect(),
+        })
+    };
+    let mut out = Vec::new();
+    for e in s.graph.edges.iter().filter(|e| renamed.contains(&e.from) || renamed.contains(&e.to)) {
+        let by = s.cfg.relations.iter().find_map(|r| match r {
+            RelationDef::Field { name, field, target_field, .. } if *name == e.rel => Some((field, target_field)),
+            RelationDef::SameField { name, field, .. } if *name == e.rel => Some((field, field)),
+            _ => None,
+        });
+        let Some((a, b)) = by.and_then(|(a, b)| Some((values(e.from, a)?, values(e.to, b)?))) else { continue };
+        if !a.iter().any(|v| b.contains(v)) {
+            let of = |i: usize| format!("{} {}", nodes[i].ty, nodes[i].id);
+            out.push(json!({"relation": e.rel, "from": of(e.from), "to": of(e.to)}));
+        }
+    }
+    out
 }
 
 /// The text files in the folders that are open to agents.
@@ -1401,8 +1561,10 @@ fn rooms_of_grants(cfg: &Config, all: &[(usize, Who)]) -> Result<(), String> {
 fn to_do(ws: &Workspace, cfg: &Config, words: &Words, all: &[(usize, Who)]) -> Vec<String> {
     let mut out = Vec::new();
     let text = std::fs::read_to_string(&ws.config_path).unwrap_or_default();
+    // (a whole name of one word is a question elsewhere; here a person looks at the line)
+    let whole = |spot: &Spot| all.iter().any(|(_, w)| w.old == spot.word);
     let lines: Vec<String> =
-        text.lines().enumerate().filter(|(_, l)| words.rewrite(l, Place::default(), |_| false).count > 0).map(|(n, _)| (n + 1).to_string()).collect();
+        text.lines().enumerate().filter(|(_, l)| words.rewrite(l, Place::default(), whole).count > 0).map(|(n, _)| (n + 1).to_string()).collect();
     if !lines.is_empty() {
         out.push(format!("seogo.toml has the old name in line {}: seogo does not change the settings by itself", lines.join(", ")));
     }
@@ -1519,7 +1681,7 @@ impl Moved {
             }
         }
         let known: HashSet<&str> = to.into_iter().chain(texts.iter().map(|f| f.path.as_str())).collect();
-        for m in self.rest.record.iter().flat_map(|r| &r.moves).filter(|m| m.from != m.to) {
+        for m in self.rest.record.iter().flat_map(|r| &r.folders).filter(|m| m.from != m.to) {
             if !txn::safe_path(root, &m.to)?.is_dir() {
                 return Ok(Some(format!("the folder {} is not there any more", m.to)));
             }
@@ -1545,7 +1707,7 @@ impl Moved {
         if plan.files.iter().any(|f| crate::wiki::is_page(&s.cfg, &f.rel)) {
             new_index(ws, s, plan)?;
         }
-        let folders = self.rest.record.iter().flat_map(|r| &r.moves).map(turned).collect::<Vec<_>>();
+        let folders: Vec<Move> = self.rest.record.iter().flat_map(|r| &r.folders).map(|f| Move { from: f.to.clone(), to: f.from.clone() }).collect();
         plan.says.insert("moved_back".into(), json!({"files": self.files.len(), "folders": folders}));
         let rest = self.rest.reversed(&ws.root, o);
         plan.also = json!({"edits": rest.edits}).to_string();

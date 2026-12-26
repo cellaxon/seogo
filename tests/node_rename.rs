@@ -537,6 +537,352 @@ fn several_changes_before_the_other_pc_looks() {
     assert_eq!(errors(&open(&w.b)), json!([]));
 }
 
+// what two PCs make of it (each of these went wrong once)
+
+fn change(id: &str, name: &str, slug: Option<&str>, w: Value) -> Change {
+    Change { id: id.into(), name: Some(name.into()), slug: slug.map(String::from), words: words(w), ..Default::default() }
+}
+
+/// [`two`] with more registered photos on both (path, text, owner), and more files in git
+/// (`+`: lines at the end of one).
+fn pair(photos: &[(&str, &str, &str)], more: &[(&str, &str)]) -> Two {
+    let w = two();
+    let write = |root: &Path, path: &str, text: &str| {
+        let f = root.join(path);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    let mut lines = w.a.read("resources.jsonl");
+    for (n, (path, text, owner)) in photos.iter().enumerate() {
+        lines += &format!(
+            "{}\n",
+            json!({"date": "2026-01-02", "recorded": "2026-01-02T09:01:00Z", "op": "register", "id": format!("x-{n}"), "owner": owner, "owner_type": "person", "kind": "photo", "path": path, "mode": "link", "description": "p"})
+        );
+        write(w.a.root(), path, text);
+        write(&w.b, path, text);
+    }
+    w.a.write("resources.jsonl", &lines);
+    for (path, text) in more {
+        match path.strip_prefix('+') {
+            Some(path) => w.a.write(path, &(w.a.read(path) + text)),
+            None => write(w.a.root(), path, text),
+        }
+    }
+    git(w.a.root(), &["add", "-A"]);
+    git(w.a.root(), &["commit", "-q", "--allow-empty", "-m", "more"]);
+    git(w.a.root(), &["push", "-q"]);
+    git(&w.b, &["pull", "-q"]);
+    w
+}
+
+/// The registered photos with what is in them, and whose they are.
+fn registered(root: &Path) -> BTreeMap<String, String> {
+    let s = open(root).snapshot().unwrap();
+    let all = s.graph.nodes.iter().filter(|n| n.fields.contains_key("owner_type"));
+    all.map(|n| {
+        let p = n.get_str("path");
+        let text = std::fs::read_to_string(root.join(&p)).unwrap_or_else(|_| "not there".into());
+        (format!("{} of {}: {p}", n.id, n.get_str("owner")), text)
+    })
+    .collect()
+}
+
+/// Both PCs sync; then each registered photo is there on both, with what was in it.
+fn both_have_all(w: &Two, before: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    sync(w.a.root());
+    sync(&w.b);
+    let (a, b) = (registered(w.a.root()), registered(&w.b));
+    assert_eq!(a, b);
+    let of = |m: &BTreeMap<String, String>| m.iter().map(|(k, v)| (k.split(':').next().unwrap().to_string(), v.clone())).collect::<BTreeMap<_, _>>();
+    assert_eq!(of(before), of(&a));
+    for root in [w.a.root(), &w.b] {
+        assert_eq!(errors(&open(root)), json!([]));
+        assert!(!root.join(".seogo/local/moved-aside").exists());
+    }
+    a
+}
+
+/// A photo that somebody chose, or left out, or that no rule finds has the name on the
+/// other PC that the register says.
+#[test]
+fn a_photo_has_the_same_name_on_every_pc() {
+    let at = |m: &BTreeMap<String, String>, end: &str| assert!(m.keys().any(|k| k.ends_with(end)), "no {end}: {m:#?}");
+    let check = |photos: &[(&str, &str, &str)], r: &dyn Fn(&Two) -> Req, ends: &[&str]| {
+        let w = pair(photos, &[]);
+        let before = registered(w.a.root());
+        let r = r(&w);
+        done(&w.a.ws, &r);
+        let after = both_have_all(&w, &before);
+        ends.iter().for_each(|e| at(&after, e));
+    };
+    let summer = "\u{D558}\u{B78C} \u{C5EC}\u{B984}.webp";
+    // one that is asked about
+    let choose = |w: &Two| {
+        let v = go(&w.a.ws, &yun(), None).unwrap();
+        let one = v["choose"]["shown"].as_array().unwrap().iter().find(|x| x["file"].as_str().is_some_and(|f| f.contains("haram2")));
+        Req { choose: Some(json!([one.unwrap_or_else(|| panic!("{v:#}"))["n"]])), ..yun() }
+    };
+    check(&[("assets/people/0002-yun-haram/haram2.webp", "two", "0002")], &choose, &["/gaon2.webp"]);
+    // one that is left out
+    check(&[], &|_| Req { skip: vec![PHOTOS[1].into()], ..yun() }, &["/yun-haram-representative.webp"]);
+    // a folder of a day
+    check(&[("assets/people/0002-yun-haram/2026-01-yun-haram/a.webp", "a day", "0002")], &|_| yun(), &["0002-yun-gaon/2026-01-yun-haram/a.webp"]);
+    // the folder keeps its name, and only the files in it change
+    let in_faces = format!("assets/faces/0002/\u{C724}{summer}");
+    check(
+        &[("assets/faces/0002/yun-haram-1.webp", "one", "0002"), (&in_faces, "summer", "0002")],
+        &|_| yun(),
+        &["assets/faces/0002/yun-gaon-1.webp", "assets/faces/0002/\u{C724}\u{AC00}\u{C628} \u{C5EC}\u{B984}.webp"],
+    );
+    let in_people = format!("assets/people/0002-yun-haram/\u{C724}{summer}");
+    let only_name = |_: &Two| Req {
+        changes: vec![change("0002", YUN_GAON, Some("yun-haram"), json!({HARAM: GAON, "Yun Haram": null, "haram": null}))],
+        ..Default::default()
+    };
+    check(&[(&in_people, "summer", "0002")], &only_name, &["0002-yun-haram/\u{C724}\u{AC00}\u{C628} \u{C5EC}\u{B984}.webp"]);
+}
+
+const FACES: [(&str, &str, &str); 2] = [("assets/faces/yun-haram/1.webp", "of 0002", "0002"), ("assets/faces/no-bada/1.webp", "of 0004", "0004")];
+
+/// A folder without a number that two people would have one after the other: another PC
+/// could not tell whose photos are in it.
+#[test]
+fn a_folder_that_somebody_else_has_is_not_taken() {
+    let (bada, no_bada) = ("\u{BC14}\u{B2E4}", "\u{B178}\u{BC14}\u{B2E4}");
+    let w = pair(&FACES, &[]);
+    let before = tree(w.a.root());
+    let swap = Req {
+        changes: vec![
+            change("0002", no_bada, Some("no-bada"), json!({HARAM: bada, "Yun Haram": "No Bada", "haram": "bada"})),
+            change("0004", YUN, Some("yun-haram"), json!({bada: HARAM, "No Bada": "Yun Haram"})),
+        ],
+        ..Default::default()
+    };
+    let e = go(&w.a.ws, &swap, None).unwrap_err();
+    assert!(e.contains("one after the other") && e.contains("assets/faces/no-bada"), "{e}");
+    assert_eq!(tree(w.a.root()), before);
+    // one after the other, but the other PC did not hear of the first
+    let photos = registered(w.a.root());
+    done(&w.a.ws, &yun());
+    let mut second = Req { changes: vec![change("0004", YUN, Some("yun-haram"), json!({bada: HARAM, "No Bada": "Yun Haram"}))], ..Default::default() };
+    let e = go(&w.a.ws, &second, None).unwrap_err();
+    assert!(e.contains("Let every PC sync first") && e.contains("person 0002"), "{e}");
+    // it did now, and the user says so
+    both_have_all(&w, &photos);
+    second.old_pcs = true;
+    done(&w.a.ws, &second);
+    let after = both_have_all(&w, &photos);
+    assert_eq!(after["x-1 of 0004: assets/faces/yun-haram/1.webp"], "of 0004", "{after:#?}");
+    // they sync without that: what another PC still has there stays, and it is said
+    let w = pair(&FACES, &[]);
+    done(&w.a.ws, &yun());
+    done(&w.a.ws, &second);
+    sync(w.a.root());
+    let v = sync(&w.b);
+    assert!(v["warnings"].to_string().contains("cannot tell whose they are"), "{v:#}");
+    let there = w.b.join("assets/faces/yun-haram/1.webp");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "of 0002");
+    // and again until somebody looked after it
+    let v = sync(&w.b);
+    assert!(v["warnings"].to_string().contains("cannot tell whose they are"), "{v:#}");
+    std::fs::rename(&there, w.b.join("assets/faces/yun-gaon-1.webp")).unwrap();
+    std::fs::write(&there, "the photo of 0004").unwrap();
+    let v = sync(&w.b);
+    assert!(!v["warnings"].to_string().contains("cannot tell whose they are"), "{v:#}");
+}
+
+fn another_yun_gaon() -> (String, &'static str, String) {
+    let hire = json!({"date": "2026-01-01", "recorded": "2026-01-01T09:00:05Z", "eid": "e0005", "op": "hire", "id": "0005", "folder": "0005-yun-gaon", "name": YUN_GAON, "tag": format!("x {YUN_GAON}"), "full": format!("{YUN_GAON} (Yun Gaon)")});
+    (format!("{hire}\n"), "people/0005-yun-gaon/PROFILE.md", format!("# SOUL\n\n- \u{C774}\u{B984}\u{D45C}: x {YUN_GAON}\n"))
+}
+
+/// The folder it would become has files of somebody else in it.
+#[test]
+fn a_folder_with_files_in_it_is_not_joined() {
+    let (hire, doc, text) = another_yun_gaon();
+    let w = pair(&[FACES[0], ("assets/faces/yun-gaon/5.webp", "of 0005", "0005")], &[("+people.jsonl", &hire), (doc, &text)]);
+    let before = tree(w.a.root());
+    let e = go(&w.a.ws, &yun(), None).unwrap_err();
+    assert!(e.contains("assets/faces/yun-gaon") && e.contains("Nothing was written") || e.contains("nothing was written"), "{e}");
+    assert_eq!(tree(w.a.root()), before);
+    // an empty one is no obstacle
+    let w = pair(&FACES[..1], &[]);
+    std::fs::create_dir_all(w.a.root().join("assets/faces/yun-gaon")).unwrap();
+    let photos = registered(w.a.root());
+    done(&w.a.ws, &yun());
+    both_have_all(&w, &photos);
+}
+
+fn sol() -> Req {
+    Req {
+        changes: vec![change("0002", "\u{C724}\u{C194}", Some("yun-sol"), json!({HARAM: "\u{C194}", "Yun Haram": "Yun Sol", "haram": "sol"}))],
+        ..Default::default()
+    }
+}
+
+/// Another name on each PC. Whoever settles it by hand decides, and both get there.
+#[test]
+fn two_pcs_that_give_another_name_each() {
+    let w = pair(&[], &[]);
+    let photos = registered(w.a.root());
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    done(&open(&w.b), &sol());
+    let v = seogo::sync::sync(&open(&w.b), false).unwrap();
+    assert_eq!(v["ok"], false, "{v:#}");
+    // by hand: all of this PC, on top of what came, with the lines of both in the ledger
+    git(&w.b, &["merge", "-q", "-s", "ours", "--no-edit", "origin/main"]);
+    let there = git(&w.b, &["show", "origin/main:people.jsonl"]);
+    let here = std::fs::read_to_string(w.b.join("people.jsonl")).unwrap();
+    let added: Vec<&str> = there.lines().filter(|l| !here.contains(l)).collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    let mut lines: Vec<&str> = here.lines().collect();
+    let last = lines.pop().unwrap();
+    std::fs::write(w.b.join("people.jsonl"), format!("{}\n{}\n{last}\n", lines.join("\n"), added[0])).unwrap();
+    git(&w.b, &["checkout", "-q", "origin/main", "--", ".seogo/moves"]);
+    git(&w.b, &["add", "-A"]);
+    git(&w.b, &["commit", "-q", "-m", "settled by hand"]);
+    sync(&w.b);
+    let after = both_have_all(&w, &photos);
+    assert!(after.keys().any(|k| k.contains("0002-yun-sol")), "{after:#?}");
+    for root in [w.a.root(), &w.b] {
+        let left: Vec<String> = tree(root).into_keys().filter(|k| k.contains("0002-yun-") && !k.contains("0002-yun-sol") && !k.starts_with("backup")).collect();
+        assert_eq!(left, Vec::<String>::new());
+    }
+}
+
+/// Another program makes files in the new folder while they are moved there: none is
+/// written over, and what had no place is kept aside.
+#[test]
+fn a_file_that_comes_meanwhile_stays_on_the_other_pc() {
+    let w = pair(&[], &[]);
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    let taken = w.b.join(NEW_PHOTOS[1]);
+    let p = taken.clone();
+    seogo::txn::fault::on("moves_file", move || {
+        // (whichever file is the first: this one's place is taken before its turn or in it)
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "of another program").unwrap();
+    });
+    let v = sync(&w.b);
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "of another program");
+    assert!(v["warnings"].to_string().contains("moved-aside"), "{v:#}");
+    let aside = tree(&w.b.join(".seogo/local/moved-aside"));
+    assert!(aside.values().any(|t| t == b"photo 1"), "{:?}", aside.keys());
+}
+
+/// A whole name of one word may be a word like any other: only where it can be nothing
+/// else it is changed without asking.
+#[test]
+fn a_name_that_is_a_word_is_asked_about() {
+    let hire = |id: &str, name: &str, slug: &str| {
+        format!(
+            "{}\n",
+            json!({"date": "2026-01-01", "recorded": "2026-01-01T09:00:05Z", "eid": format!("e{id}"), "op": "hire", "id": id, "folder": format!("{id}-{slug}"), "name": name, "tag": format!("x {name}"), "full": name})
+        )
+    };
+    let fx = fx();
+    fx.write("people.jsonl", &(fx.read("people.jsonl") + &hire("0005", "Will", "will") + &hire("0006", "\u{D558}\u{B298}", "haneul")));
+    for (folder, name) in [("0005-will", "Will"), ("0006-haneul", "\u{D558}\u{B298}")] {
+        fx.write(&format!("people/{folder}/PROFILE.md"), &format!("# SOUL\n\n- \u{C774}\u{B984}\u{D45C}: x {name}\n"));
+    }
+    fx.write(
+        "rooms.jsonl",
+        &(fx.read("rooms.jsonl")
+            + "{\"date\": \"2026-01-01\", \"op\": \"open\", \"id\": \"03\", \"folder\": \"03-meeting\", \"name\": \"\u{D68C}\u{C758}\"}\n"),
+    );
+    fx.write("rooms/03-meeting/ROOM.md", "# \u{D68C}\u{C758}\n");
+    let texts = "Will you come? Will comes.\n\u{D558}\u{B298}\u{C740} \u{D30C}\u{B797}\u{B2E4}. \u{D558}\u{B298} \u{C0C9} \u{C637}.\n\u{D68C}\u{C758}\u{B97C} \u{C2DC}\u{C791}\u{D55C}\u{B2E4}. \u{D68C}\u{C758}\u{B294} \u{C5F4} \u{C2DC}\u{B2E4}.\nHome \u{D654}\u{BA74}\u{C744} \u{C5F0}\u{B2E4}. Go Home.\n";
+    fx.write("docs/a.md", texts);
+    fx.write("docs/b.md", "\u{C724}\u{D558}\u{B78C}\u{C740} \u{C628}\u{B2E4}. Yun Haram comes.\n");
+    remember(&fx.ws, "0001", "\u{D558}\u{B298}\u{C744} \u{BCF4}\u{BA70} \u{AC78}\u{C5C8}\u{B2E4}. \u{D68C}\u{C758}\u{AC00} \u{AE38}\u{C5C8}\u{B2E4}.");
+    let ws = open(fx.root());
+    for c in [
+        change("0005", "Max", Some("max"), json!({})),
+        change("0006", "\u{BC14}\u{B78C}", Some("baram"), json!({})),
+        change("03", "\u{AE30}\u{D68D}", Some("plan"), json!({})),
+        change("01", "Studio", Some("studio"), json!({})),
+    ] {
+        let r = Req { changes: vec![c], ..Default::default() };
+        let v = go(&ws, &r, None).unwrap();
+        let of = |list: &str, path: &str| v[list]["shown"].as_array().into_iter().flatten().filter(|x| x["path"] == path).count();
+        assert_eq!(of("lines", "docs/a.md"), 0, "changed without a question: {v:#}");
+        assert!(of("choose", "docs/a.md") > 0, "{v:#}");
+        assert_eq!(v["memories"]["shown"].as_array().map_or(0, Vec::len), 0, "{v:#}");
+    }
+    // in the text about them, and with a family name, it is certain
+    let v = go(&ws, &Req { changes: vec![change("0006", "\u{BC14}\u{B78C}", Some("baram"), json!({}))], choose: Some(json!([])), ..Default::default() }, None)
+        .unwrap();
+    assert!(v["lines"].to_string().contains("people/0006-haneul/PROFILE.md"), "{v:#}");
+    let v = go(&ws, &yun(), None).unwrap();
+    assert!(v["lines"].to_string().contains("docs/b.md"), "{v:#}");
+}
+
+/// Records that seogo only reads keep the old name: that is said, and which relation ends.
+#[test]
+fn records_that_stay_are_named() {
+    let add = "\n[[types]]\nname = \"team\"\nlabel = \"{title}\"\n[[types.sources]]\nkind = \"records\"\npath = \"teams.json\"\nkey = \"id\"\n\n[[relations]]\nkind = \"field\"\nname = \"led_by\"\nfrom = \"team\"\nto = \"person\"\nfield = \"lead\"\ntarget_field = \"name\"\n";
+    let fx = fx();
+    let teams = format!("[{{\"id\": \"t1\", \"title\": \"{YUN} \u{D300}\", \"lead\": \"{YUN}\"}}]\n");
+    fx.write("teams.json", &teams);
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + add));
+    let ws = open(fx.root());
+    let v = go(&ws, &yun(), None).unwrap();
+    assert!(v["stays"].to_string().contains("teams.json") && v["afterwards"].to_string().contains("teams.json"), "{v:#}");
+    assert_eq!(v["lost_relations"], json!([{"relation": "led_by", "from": "team t1", "to": "person 0002"}]), "{v:#}");
+    done(&ws, &yun());
+    assert_eq!(fx.read("teams.json"), teams);
+}
+
+/// Another spelling of the same name in capitals and small letters: the photo is moved to
+/// what is the same place on many systems.
+#[test]
+fn only_other_capitals() {
+    let fx = fx();
+    fx.write("people/0003-weber-hana/Hana Weber.webp", "h");
+    let ws = open(fx.root());
+    let r = Req { changes: vec![change("0003", "HANA Weber", Some("weber-hana"), json!({"Hana": "HANA", "hana": null}))], ..Default::default() };
+    done_as_tool(&ws, &r);
+    let names = || tree(fx.root()).into_keys().filter(|k| k.contains("Weber.webp")).collect::<Vec<_>>();
+    assert_eq!(names(), ["people/0003-weber-hana/HANA Weber.webp"]);
+    undo_last(&ws).unwrap();
+    assert_eq!(names(), ["people/0003-weber-hana/Hana Weber.webp"]);
+}
+
+/// Ended while the photos were moved, and a new file came to an old place: nothing is
+/// written over, and it is said where the photo is until then.
+#[test]
+fn a_new_file_in_the_old_place_of_a_photo() {
+    let fx = fx();
+    let code = answer(&cli(fx.root()).output().unwrap())["confirm"].as_str().unwrap().to_string();
+    let o = cli(fx.root()).args(["--confirm", &code]).env("SEOGO_TEST_DIE", "txn_move#5@0").output().unwrap();
+    assert!(!o.status.success());
+    let gone: Vec<&str> = PHOTOS.into_iter().filter(|p| !fx.root().join(p).exists()).collect();
+    assert!(!gone.is_empty());
+    for p in &gone {
+        fx.write(p, "saved anew");
+    }
+    let o = common::seogo()
+        .arg("--workspace")
+        .arg(fx.root())
+        .args(["call", "memory_add", "--json", r#"{"id":"0003","text":"x","room":"Home","actor":"t"}"#])
+        .output()
+        .unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let all = tree(fx.root());
+    let waiting: Vec<&String> = all.keys().filter(|k| k.contains(".seogo-move-")).collect();
+    assert!(!o.status.success() && !waiting.is_empty(), "{said}");
+    for w in waiting {
+        assert!(said.contains(w.rsplit('/').next().unwrap()), "{w} is not named: {said}");
+    }
+    for p in gone {
+        assert_eq!(fx.read(p), "saved anew");
+        assert!(said.contains(p), "{p} is not named: {said}");
+    }
+}
+
 /// Another program has a photo open: nothing is done, and it is said which one.
 #[cfg(windows)]
 #[test]

@@ -619,6 +619,12 @@ spelling in other letters. The second one shows every line, and has the code for
 
 A person is found by a former name from then on, with a note who it is now. When somebody else has that name today, both are named. Writes take no former name.
 
+**One word that may be any word.** A whole name with its surname, or of two words, is certain wherever it is. One of a single word, as most rooms have ("Meeting", "Home"), is certain in the log, in the folder of whoever has it
+and in paths; elsewhere each place has a number and is asked about. A file with records of another program (`kind = "records"`) is never written: `stays` and `afterwards` name it, and `lost_relations` the relations by name that end with it.
+
+**Folders without a number** (`photos/ada` instead of `photos/0001-ada`): two people cannot swap them or one take over that of the other at once, as another PC could not tell whose photos are in it. Change them one after the other and let every PC sync in between.
+A folder that has files of somebody else is not joined.
+
 Everything changes or nothing: when it is ended in the middle, the next command or start of the server puts the files back, or, when the files are done, finishes the memories. A photo that
 another program has open stops it before anything changes. `workspace_undo` takes it back for 7 days, unless something was written there since; then give the old name with `node_rename`.
 
@@ -626,7 +632,7 @@ another program has open stops it before anything changes. `workspace_undo` take
 the open chats of the rooms the person is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
 cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
 
-**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, right after it receives, and later when something turns up
+**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file, right after it receives, and later when something turns up
 in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
 only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
 

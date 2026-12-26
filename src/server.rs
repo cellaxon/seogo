@@ -418,7 +418,7 @@ write_req! {
         /// "memory": change only the memories on this PC, by a change of the name that came from another PC.
         #[serde(default)]
         pub scope: Option<String>,
-        /// Go on although another PC has a seogo that does not move files outside git.
+        /// The user says that every other PC has synced (or has a seogo that moves files outside git): go on where the answer asked for that.
         #[serde(default)]
         pub old_pcs: bool,
         /// Go on in the long lists of the answer.

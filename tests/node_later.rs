@@ -252,6 +252,53 @@ fn every_tool_sees_an_answered_node_as_if_it_were_in_its_files() {
     assert!(call(&fx, "resource_get", &json!({"id": copy["id"]}), &[]).1["note"].is_null());
 }
 
+/// Another name on a server that answers before it saves: what was answered comes first,
+/// and gets the new name too.
+#[test]
+fn a_name_changes_after_the_answered_writes() {
+    const BORA: &str = "\u{AE40}\u{BCF4}\u{B77C}";
+    let fx = early();
+    // (whoever changes a name needs the rooms too, which have it in their texts)
+    let cfg = fx.read("seogo.toml").replace("types = [\"person\"]\n\n[[permissions.rooms]]", "\n[[permissions.rooms]]");
+    fx.write("seogo.toml", &cfg);
+    let (_s, _) = serve(&fx);
+    let go = |tool: &str, args: Value| {
+        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
+        assert_eq!(code, 0, "{tool}: {v} {err}");
+        v
+    };
+    let see = |tool: &str, args: Value| {
+        let (code, v, err) = call(&fx, tool, &args, &[]);
+        assert_eq!(code, 0, "{tool}: {v} {err}");
+        v
+    };
+    let person = |name: &str| see("node_get", json!({"id": "0002", "docs": ["NOTES.md"]})).to_string().contains(name);
+    let waits = go("node_update", json!({"id": "0002", "docs": {"NOTES.md": format!("# Notes\n\n{BORA} plays go.\n")}}));
+    assert_eq!(waits["status"], "accepted", "{waits}");
+    go("memory_add", json!({"id": "0001", "text": format!("{BORA} came at four.")}));
+    let mut change = json!({"id": "0002", "name": "Dana", "slug": "dana"});
+    let asked = go("node_rename", json!({"changes": [change]}));
+    let words: Map<String, Value> =
+        asked["changes"][0]["words"].as_array().unwrap().iter().map(|w| (w["old"].as_str().unwrap().to_string(), w["new"].clone())).collect();
+    change["words"] = json!(words);
+    let shown = go("node_rename", json!({"changes": [change]}));
+    let all = shown["choose"]["shown"].as_array().map(|c| c.iter().map(|c| c["n"].clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let shown = go("node_rename", json!({"changes": [change], "choose": all}));
+    let code = shown["confirm"].as_str().unwrap_or_else(|| panic!("{shown:#}"));
+    let done = go("node_rename", json!({"changes": [change], "choose": all, "confirm": code}));
+    assert_eq!(done["ok"], true, "{done:#}");
+    let notes = fx.read("people/0002-dana/NOTES.md");
+    assert!(notes.contains("Dana plays go.") && !fx.root().join("people/0002-bora").exists(), "{notes}");
+    assert!(see("memory_list", json!({"id": "0001"})).to_string().contains("Dana came at four."));
+    assert_eq!(see("workspace_check", json!({}))["ok"], true);
+    // a write after it, and all of it goes back
+    let list = go("workspace_undo", json!({}));
+    let n = list["writes"].as_array().unwrap().iter().find(|w| w["tool"] == "node_rename").unwrap_or_else(|| panic!("{list:#}"))["id"].clone();
+    go("workspace_undo", json!({"id": n}));
+    assert!(person(&format!("{BORA} plays go.")) && !person("Dana plays go."));
+    assert_eq!(see("workspace_check", json!({}))["ok"], true);
+}
+
 /// What a registration says of git is said again when the same request comes
 /// again, before and after the write is in the files.
 #[test]

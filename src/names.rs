@@ -2,7 +2,9 @@
 //! after it, and one name in place of another.
 //!
 //! A name is replaced only where it is certain that it is that person. Every
-//! other place is returned with its line, for a person to choose.
+//! other place is returned with its line, for a person to choose. So a whole name of one
+//! word, as most rooms have, is certain only in the folder of whoever has it, in a path
+//! and where a field has it: elsewhere it may be that word.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +37,12 @@ const SURNAMES: &str = "\u{AE40}\u{C774}\u{BC15}\u{CD5C}\u{C815}\u{AC15}\u{C870}
 
 /// Of two syllables: namgung hwangbo jegal seonu dokgo sagong.
 const SURNAMES_2: [&str; 6] = ["\u{B0A8}\u{AD81}", "\u{D669}\u{BCF4}", "\u{C81C}\u{AC08}", "\u{C120}\u{C6B0}", "\u{B3C5}\u{ACE0}", "\u{C0AC}\u{ACF5}"];
+
+/// Whether a whole name may be an ordinary word too: one word that is no Korean name with
+/// its surname.
+fn may_be_a_word(name: &str) -> bool {
+    !name.trim().contains(' ') && given_name(name).is_none()
+}
 
 /// First words that are not a first name.
 pub(crate) const NOT_FIRST: [&str; 8] = ["the", "a", "an", "mr", "mrs", "ms", "dr", "team"];
@@ -461,7 +469,7 @@ impl Words {
                 Some(TAIL)
             } else if w.shared && !in_bracket {
                 Some(SHARED)
-            } else if w.kind == Kind::Full || in_bracket || own {
+            } else if in_bracket || own || w.kind == Kind::Full && (!may_be_a_word(&w.old) || in_a_path(&text, at, end)) {
                 None
             } else {
                 Some(SHORT)
@@ -580,6 +588,19 @@ fn in_path(text: &[char], at: usize, end: usize) -> bool {
     let joined = |c: Option<&char>| c.is_some_and(|c| matches!(c, '/' | '\\' | '-' | '_'));
     let file = text.get(end) == Some(&'.') && text.get(end + 1).is_some_and(|c| c.is_ascii_alphanumeric());
     file || joined(text.get(end)) || at > 0 && joined(text.get(at - 1))
+}
+
+/// The word is a whole part of a path, or the name of a file in one: `rooms/<name>/<name>.md`.
+/// Two words with `/` between them are not one.
+fn in_a_path(text: &[char], at: usize, end: usize) -> bool {
+    let part = |c: &char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '\\');
+    let slash = |c: Option<&char>| matches!(c, Some('/' | '\\'));
+    let start = at - text[..at].iter().rev().take_while(|c| part(c)).count();
+    let stop = end + text[end..].iter().take_while(|c| part(c)).count();
+    let path: String = text[start..stop].iter().map(|c| if *c == '\\' { '/' } else { *c }).collect();
+    let file = path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).is_some_and(|(_, ext)| (1..=5).contains(&ext.len()) && ext.is_ascii());
+    let beside = slash(text.get(end)) || at > 0 && slash(text.get(at - 1));
+    beside && (file || path.starts_with("./") || path.starts_with("../") || path.matches('/').count() > 1)
 }
 
 /// The word is in an address: of mail, or of a page.

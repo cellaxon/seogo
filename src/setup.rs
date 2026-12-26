@@ -678,7 +678,7 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     if !dry_run {
         crate::moves::settle_mirror(&ws.root, &*ws.config()?, dir);
     }
-    let behind = crate::moves::left_behind(&ws.root);
+    let behind = crate::moves::left_behind(&ws.root, &*ws.config()?);
     let mut up = Vec::new();
     let mut down = Vec::new();
     let mut differ = Vec::new();
