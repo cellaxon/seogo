@@ -168,7 +168,7 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
     if who.is_empty() {
         return Err("nobody to call; give --id".into());
     }
-    let shown = who.iter().map(|i| g.nodes[*i].label.clone()).collect::<Vec<_>>().join(", ");
+    let shown = who.iter().map(|i| super::one_line(&g.nodes[*i].label)).collect::<Vec<_>>().join(", ");
     // two clicks at once are one after the other here
     let dir = crate::txn::local_folder(&ws.root, &[], true)?;
     let _one = crate::txn::lock_file(&dir.join("panel.lock"), TIMEOUT)?;
@@ -192,7 +192,9 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
         called.again();
         return Ok(v);
     }
-    let message = words(cfg, g, &room.people, &who, &lang);
+    let Some(message) = words(cfg, g, &room.people, &who, &lang) else {
+        return Ok(answer("not_sent", say(&lang, "bad-name", &[("name", shown)])));
+    };
     // noted before: whoever is stopped here may have sent it
     called.note(SENDING)?;
     match host.run(&chats.command(&chats.adapter.panel.send, chat, &message), TIMEOUT) {
@@ -220,7 +222,7 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
 /// What to do about somebody who is not in the room: the room with the most people
 /// that has all of them and one open chat.
 fn elsewhere(cfg: &Config, g: &Graph, chats: &Chats, room: &Room, who: &[usize], missing: usize, lang: &str) -> Value {
-    let name = ("name", g.nodes[missing].label.clone());
+    let name = ("name", super::one_line(&g.nodes[missing].label));
     let with: Vec<Room> = rooms(cfg, g).into_iter().filter(|r| who.iter().all(|i| r.people.contains(i))).collect();
     // (of two with as many people the one with the lower number)
     let best = with.iter().filter(|r| chats.of_room(&r.id).len() == 1).rev().max_by_key(|r| r.people.len());
@@ -236,8 +238,29 @@ fn elsewhere(cfg: &Config, g: &Graph, chats: &Chats, room: &Room, who: &[usize],
     v
 }
 
-/// The first words that call exactly these people.
-fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) -> String {
+/// Longest name that is sent, in characters.
+const MOST_NAME: usize = 40;
+
+/// Whether a name may be part of a message that the agent reads as the words of the user.
+/// It comes from the workspace, so from whoever may push to it: it must be a name and
+/// nothing that goes on as a sentence.
+fn may_be_sent(name: &str) -> bool {
+    // the end of a sentence or a part of one, in several scripts
+    const ENDS: &str = "!?,;:\u{2026}\u{3002}\u{FF01}\u{FF1F}\u{FF0E}\u{FF61}\u{FF0C}\u{3001}\u{FF1B}\u{FF1A}\u{61F}\u{6D4}\u{60C}\u{61B}\u{964}\u{965}\u{589}\u{203C}\u{2047}\u{2048}\u{2049}";
+    // marks that nobody sees, and those that turn the direction of a text (not the joiner in an emoji)
+    let hidden = |c: char| matches!(c, '\u{AD}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}' | '\u{200C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}');
+    let bad = |c: char| c.is_control() || hidden(c) || c.is_whitespace() && c != ' ' || ENDS.contains(c);
+    // a point ends a short form: one letter, or a title
+    let short = |word: &str| {
+        let word = word.rsplit(|c: char| !c.is_alphabetic()).next().unwrap_or_default();
+        let one = word.chars().count() == 1 && word.chars().all(char::is_uppercase);
+        one || ["dr", "mr", "mrs", "ms", "st", "jr", "sr", "prof"].contains(&word.to_lowercase().as_str())
+    };
+    !name.trim().is_empty() && name.chars().count() <= MOST_NAME && !name.contains(bad) && name.match_indices('.').all(|(at, _)| short(&name[..at]))
+}
+
+/// The first words that call exactly these people. None: not even a number of theirs may be sent.
+fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) -> Option<String> {
     let form = |names: Vec<String>| say(lang, "call", &[("names", names.join(", "))]);
     let called = |names: &[String]| form(names.iter().map(|n| say(lang, "called", &[("name", n.clone())])).collect());
     let exact = |text: &str| {
@@ -249,14 +272,24 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
     let own: Vec<String> = who.iter().map(|i| own_call_name(cfg, &g.nodes[*i]).unwrap_or_else(|| name(i))).collect();
     let whole: Vec<String> = who.iter().map(name).collect();
     let long: Vec<String> = who.iter().map(label).collect();
-    for names in [&own, &whole, &long] {
+    for names in [&own, &whole, &long].into_iter().filter(|names| names.iter().all(|n| may_be_sent(n))) {
         let text = called(names);
         if exact(&text) {
-            return text;
+            return Some(text);
         }
     }
     // the agent sees the number, whatever seogo makes of the names
-    form(who.iter().map(|i| say(lang, "with-number", &[("name", label(i)), ("id", g.nodes[*i].id.clone())])).collect())
+    let numbered = who.iter().map(|i| {
+        let id = g.nodes[*i].id.clone();
+        if !may_be_sent(&id) || id.contains(char::is_whitespace) {
+            return None;
+        }
+        Some(match [label(i), name(i)].into_iter().find(|n| may_be_sent(n)) {
+            Some(name) => say(lang, "with-number", &[("name", name), ("id", id)]),
+            None => say(lang, "by-number", &[("id", id)]),
+        })
+    });
+    numbered.collect::<Option<Vec<_>>>().map(form)
 }
 
 /// The names of somebody that the ledger has.
