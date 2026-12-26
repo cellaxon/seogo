@@ -1141,6 +1141,25 @@ fn a_list_from_elsewhere_deletes_nothing_that_is_alive_here() {
     }
 }
 
+/// Deleted for good on both PCs, but its file stayed here (another program had it open): it goes
+/// now, and nobody is told that it is still here.
+#[test]
+fn what_was_deleted_on_both_sides_is_not_still_here() {
+    for store in [Markdown, Sqlite] {
+        let (fx, id, [from, to]) = deleted_there_alive_here(store);
+        let locks = match store {
+            Sqlite => seogo::memory::sqlite_mem::state_dir(&fx.root().join("mem.db")),
+            _ => fx.root().join("memories/.locks"),
+        };
+        std::fs::create_dir_all(&locks).unwrap();
+        std::fs::write(locks.join("purged"), format!("{id}\n")).unwrap();
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--merge"]);
+        assert_eq!((&v["target_entries_after"], &v["deleted_elsewhere"], &v["next"]), (&json!(1), &Value::Null, &Value::Null), "{store:?}: {v}");
+        let now = ok(&fx, "memory_list", json!({"id": OWNER})).to_string();
+        assert!(!now.contains("Zanzibar") && now.contains("Something else."), "{store:?}: {now}");
+    }
+}
+
 /// Ended before the target was written: what is alive here is not closed.
 #[test]
 fn a_migration_that_was_ended_closes_nothing_that_is_alive_here() {

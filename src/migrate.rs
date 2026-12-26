@@ -386,8 +386,10 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
     if purged > 0 {
         report["purged_before"] = json!(purged);
     }
-    if !force && !alive.is_empty() {
-        report["deleted_elsewhere"] = json!(alive.iter().collect::<std::collections::BTreeSet<_>>());
+    // (one that was deleted for good here too only had its file left, and that goes now)
+    let still: std::collections::BTreeSet<_> = alive.difference(&gone).collect();
+    if !force && !still.is_empty() {
+        report["deleted_elsewhere"] = json!(still);
         report["next"] = json!(crate::private::STILL_HERE);
     }
     if dry_run {
