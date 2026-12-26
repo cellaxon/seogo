@@ -81,6 +81,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   window is closed or the command is ended with all it started, and a run that was cut off goes on when it is called again. One that hangs is said after two minutes, with how to end it and go on. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
   Servers started by hand and stdio servers are named and left alone. A server that was told to end is never left off without a word: it is waited for and
   started again, and one that does not answer at the end is named with the command that starts it. The plan says whether it was checked who built the program. On macOS it replaces the program and says how to restart. [README](README.md#quick-start).
+  An installed file that another program has open for a moment is waited for, and nothing is put over one that stays unreadable. When the plan is not the same any more, it says what is different.
 - **The installers take over from an installed seogo** with `seogo update`, so also 0.4.0 and 0.3.x are upgraded by the usual line. Without a terminal they install
   nothing, print the plan and end with an error; a script that only wants the files uses `-ProgramOnly` or `--program-only`. They check the attestation when `gh` is logged in, and refuse to put an older version
   over a newer one (`-Older` and `--older` do it).

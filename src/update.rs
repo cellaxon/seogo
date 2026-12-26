@@ -42,6 +42,9 @@ const BOUND: &str = "this ends when the window or the program that runs it ends,
 /// What the person has to know when servers are restarted.
 const LONG: &str = "this can take some minutes: give it that long where a program runs it with a time limit";
 
+/// Before the reason: what the person has to know, also with `--yes`.
+const NOT_KEPT: &str = "the seogo that is installed now cannot be kept, so there is no going back";
+
 /// How long a check of the plan counts.
 const FRESH: i64 = 300;
 /// A check reads the whole folder.
@@ -110,6 +113,9 @@ struct Run {
 #[derive(Debug, Serialize, Deserialize)]
 struct Shown {
     code: String,
+    /// What the code was made of.
+    #[serde(default)]
+    of: Value,
     at: i64,
     to: PathBuf,
     checks: BTreeMap<String, Check>,
@@ -307,6 +313,8 @@ struct Item {
 
 struct Plan {
     code: String,
+    /// What the code is made of.
+    of: Value,
     /// What was there before; None: it does not run or is the same.
     had: Option<Program>,
     to: Program,
@@ -345,9 +353,10 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     let had = match &run {
         Some(r) if r.to.files == to.files => r.from.clone(),
         Some(r) if r.from.as_ref().is_some_and(|p| p.files == to.files) => Some(r.to.clone()),
-        _ => get::keep(&place.bin, &place.bin)
-            .map_err(|e| notes.push(format!("the seogo that is installed now cannot be kept, so there is no going back: {e}")))
-            .ok(),
+        _ => match get::installed(&place.bin)? {
+            Some(kept) => kept.map_err(|e| notes.push(format!("{NOT_KEPT}: {e}"))).ok(),
+            None => None,
+        },
     };
     let had = had.filter(|p| p.files != to.files);
     if let Some(p) = had.as_ref().filter(|p| !setup::version_at_least(&p.version, OLDEST_SERVER)) {
@@ -393,8 +402,8 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
         items.push(Item { server, restart, there, check: None });
     }
     let restarts: Vec<Value> = items.iter().filter(|i| i.restart).map(|i| json!([key(&i.server), i.server.workspace, i.server.config])).collect();
-    let code = json!([to.version, to.files, had.as_ref().map(|p| &p.files), util::display_path(&place.bin), restarts]);
-    let code = txn::sha256(code.to_string().as_bytes())[..10].to_string();
+    let of = json!([to.version, to.files, had.as_ref().map(|p| &p.files), util::display_path(&place.bin), restarts]);
+    let code = txn::sha256(of.to_string().as_bytes())[..10].to_string();
 
     let known = known(&code).unwrap_or_default();
     for i in items.iter_mut().filter(|i| !i.there) {
@@ -416,7 +425,43 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     }
     // the quick ones first: what goes wrong shows itself in a small folder
     items.sort_by_key(|i| (i.check.as_ref().map_or(u64::MAX, |c| c.millis), key(&i.server)));
-    Ok(Plan { code, had, to, worker, placed, items, others: seen.others, ran, problems, notes })
+    Ok(Plan { code, of, had, to, worker, placed, items, others: seen.others, ran, problems, notes })
+}
+
+/// What is different between two plans ([`Plan::of`]), for a person.
+fn differs(before: &Value, now: &Value) -> String {
+    let files = |v: &Value| match v.as_object() {
+        Some(m) if !m.is_empty() => {
+            m.iter().map(|(n, sha)| format!("{n} {}", sha.as_str().and_then(|s| s.get(..8)).unwrap_or("?"))).collect::<Vec<_>>().join(", ")
+        }
+        _ => "none that is another".into(),
+    };
+    let servers = |v: &Value| {
+        let all: Vec<String> = v.as_array().into_iter().flatten().map(|s| util::value_str(&s[1])).collect();
+        if all.is_empty() { "none".into() } else { all.join(", ") }
+    };
+    let mut out = Vec::new();
+    if before[0] != now[0] || before[1] != now[1] {
+        out.push(format!(
+            "the new version was {} ({}) and is {} ({})",
+            util::value_str(&before[0]),
+            files(&before[1]),
+            util::value_str(&now[0]),
+            files(&now[1])
+        ));
+    }
+    if before[2] != now[2] {
+        out.push(format!("the installed files were: {}; now: {}", files(&before[2]), files(&now[2])));
+    }
+    if before[3] != now[3] {
+        out.push(format!("the install folder was {} and is {}", util::value_str(&before[3]), util::value_str(&now[3])));
+    }
+    if before[4] != now[4] {
+        let (b, n) = (servers(&before[4]), servers(&now[4]));
+        let more = if b == n { " (with another task or config)" } else { "" };
+        out.push(format!("the servers to restart were: {b}; now: {n}{more}"));
+    }
+    out.join(". ")
 }
 
 /// `seogo check` of one version for a workspace. An error says what is wrong, and
@@ -576,7 +621,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         again(&r.to)?
     };
     // the newer version knows what both need
-    let installed = get::keep(&place.bin, &place.bin).ok();
+    let installed = get::installed(&place.bin)?.and_then(Result::ok);
     let newer = installed.iter().chain([&to]).rfind(|p| servers::can_update(&p.version) && !setup::version_at_least(util::version(), &p.version));
     if let Some(p) = newer {
         return go_on_with(p, place, &to, a);
@@ -617,7 +662,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         p.notes.push(LONG.into());
     }
     let checks = p.items.iter().filter_map(|i| Some((key(&i.server), i.check.clone()?))).collect();
-    place.write("plan.json", &Shown { code: p.code.clone(), at: util::now_secs(), to: p.to.dir.clone(), checks })?;
+    place.write("plan.json", &Shown { code: p.code.clone(), of: p.of.clone(), at: util::now_secs(), to: p.to.dir.clone(), checks })?;
     let wrong = a.plan.as_ref().is_some_and(|c| *c != p.code);
     if !p.problems.is_empty() || wrong || (a.plan.is_none() && !a.yes) {
         let mut v = p.json(place);
@@ -630,7 +675,9 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         }
         if wrong {
             v["ok"] = json!(false);
-            v["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
+            let what = last.as_ref().filter(|s| Some(&s.code) == a.plan.as_ref() && s.of.is_array()).map(|s| differs(&s.of, &p.of));
+            let what = what.map_or("something changed since, or the code is wrong".into(), |w| format!("something changed since: {w}"));
+            v["error"] = json!(format!("this is not the plan of that code: {what}. Nothing has run; show the new plan"));
         }
         match confirm {
             Some(ask) => {
@@ -654,6 +701,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
     if a.yes {
         // nobody saw the plan
         eprintln!("Who built seogo {}: {}", p.to.version, p.origin());
+        p.notes.iter().filter(|n| n.starts_with(NOT_KEPT)).for_each(|n| eprintln!("Note: {n}"));
     }
     p.notes.iter().filter(|n| *n == BOUND || *n == LONG).for_each(|n| eprintln!("Note: {n}"));
     let again = paste(&p.worker.exe(), "update");
@@ -781,7 +829,8 @@ fn work(place: &Place, a: &Args, log: &Path) -> Result<i32, String> {
         let shown = place.read::<Shown>("plan.json");
         let p = prepare(place, &m, to, &mut |code| shown.as_ref().filter(|s| s.code == code && util::now_secs() - s.at < FRESH).map(|s| s.checks.clone()))?;
         if a.plan.as_deref() != Some(p.code.as_str()) {
-            return Err("the servers or the programs changed meanwhile, so nothing was done; run it again".into());
+            let what = shown.filter(|s| Some(&s.code) == a.plan.as_ref() && s.of.is_array()).map(|s| format!(" ({})", differs(&s.of, &p.of)));
+            return Err(format!("the servers or the programs changed meanwhile, so nothing was done{}; run it again", what.unwrap_or_default()));
         }
         if !p.problems.is_empty() {
             return Err(p.problems.join("; "));
@@ -1221,4 +1270,23 @@ fn other(v: &Value) -> Option<Other> {
     let text = |k: &str| v[k].as_str().map(String::from);
     let kind = if v["kind"] == "http" { "http" } else { "stdio" };
     Some(Other { pid: u32::try_from(v["pid"].as_u64()?).ok()?, kind, workspace: text("workspace"), elsewhere: text("elsewhere") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_plans_say_what_is_different() {
+        let of = |had: Value, servers: Value| json!(["0.5.0", {"seogo": "aaaaaaaaaaaa"}, had, "/bin", servers]);
+        let one = of(json!({"seogo": "bbbbbbbbbbbb"}), json!([["t/one", "/w/one", null], ["t/two", "/w/two", null]]));
+        assert_eq!(differs(&one, &one), "");
+        let less = of(json!({"seogo": "bbbbbbbbbbbb"}), json!([["t/one", "/w/one", null]]));
+        assert_eq!(differs(&one, &less), "the servers to restart were: /w/one, /w/two; now: /w/one");
+        let other = of(Value::Null, json!([["t/one", "/w/one", "c"]]));
+        assert_eq!(
+            differs(&less, &other),
+            "the installed files were: seogo bbbbbbbb; now: none that is another. the servers to restart were: /w/one; now: /w/one (with another task or config)"
+        );
+    }
 }
