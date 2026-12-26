@@ -273,6 +273,17 @@ pub(crate) fn has_been(root: &Path, up: &str, there: &str) {
     });
 }
 
+/// What the remote-tracking branch is right before a fetch moves it: in a folder that
+/// was only cloned so far nothing else tells it. An older note stays when `up` was
+/// written anew since, as nobody has decided about that yet.
+pub(crate) fn about_to_fetch(root: &Path, up: &str) {
+    let Ok(now) = git(root, &["rev-parse", "--verify", "-q", &format!("refs/remotes/{up}")]) else { return };
+    let noted = state(root)["pushed"][up].as_str().map(String::from);
+    if noted.is_none_or(|c| git(root, &["merge-base", "--is-ancestor", &c, &now]).is_ok()) {
+        has_been(root, up, &now);
+    }
+}
+
 /// Commits of this branch that were on `up` once and are not in `there`, what it has
 /// now; the newest first. Somebody took them out there (a push with force), maybe
 /// because of a password in one of them. The remote-tracking branch alone does not
@@ -286,7 +297,11 @@ pub(crate) fn taken_out(root: &Path, up: &str, there: &str) -> Result<Vec<String
     let mut once: std::collections::BTreeSet<String> = state(root)["pushed"][up].as_str().map(String::from).into_iter().collect();
     let tracking = format!("refs/remotes/{up}");
     once.extend(git(root, &["rev-parse", "--verify", "-q", &tracking]).ok());
-    once.extend(git(root, &["log", "-g", "--format=%H", &tracking, "--"]).unwrap_or_default().lines().map(String::from));
+    let log = git(root, &["log", "-g", "--format=%H", &tracking, "--"]).unwrap_or_default();
+    // (each line only says what it became: what it was before the first one is one further)
+    let first = format!("{tracking}@{{{}}}", log.lines().count());
+    once.extend(git(root, &["rev-parse", "--verify", "-q", &first]).ok());
+    once.extend(log.lines().map(String::from));
     let input = format!("{}\n^{there}\n", once.into_iter().collect::<Vec<_>>().join("\n"));
     let gone = git_input(root, &["rev-list", "--ignore-missing", "--stdin"], &[], Some(input.as_bytes()))?;
     let gone = String::from_utf8_lossy(&gone).into_owned();

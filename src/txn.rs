@@ -1202,13 +1202,48 @@ pub(crate) fn swap(from: Option<&Path>, path: &Path, now: Now) -> std::io::Resul
 
 /// Give `new` the name `path` that no file has. False: one has it by now.
 pub(crate) fn put_new(new: &Path, path: &Path) -> std::io::Result<bool> {
-    match rename_new(new, path) {
-        Some(Ok(())) => Ok(true),
-        Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Some(Err(e)) => Err(e),
-        // a file system that cannot do both in one step
-        None if std::fs::symlink_metadata(path).is_ok() => Ok(false),
-        None => std::fs::rename(new, path).map(|()| true),
+    let done = match rename_new(new, path) {
+        Some(r) => r,
+        // a file system that cannot do it in one step
+        None => link_new(new, path),
+    };
+    fault::run("txn_put");
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The same in two steps, of which none can replace a file. One that ends between
+/// them leaves a file with both names ([`one_file`]).
+fn link_new(new: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(new, path) {
+        Ok(()) => {
+            fault::run("txn_linked");
+            // (a scanner may look at it; one that stays is removed with the rest)
+            let _ = while_busy(new, std::time::Instant::now() + BUSY_LOCKED, || std::fs::remove_file(new));
+            Ok(())
+        }
+        // or one without a second name for a file
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(path).is_err() => std::fs::rename(new, path),
+        Err(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
+/// Whether these are two names of one file.
+fn one_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let id = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(a).is_some_and(|x| Some(x) == id(b))
+    }
+    // ([`link_new`] is never needed on Windows)
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
     }
 }
 
@@ -1219,6 +1254,9 @@ fn rename_new(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
         fs::{CWD, RenameFlags, renameat_with},
         io::Errno,
     };
+    if fault::hit("no_rename_new") {
+        return None;
+    }
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => None,
         r => Some(r.map_err(Into::into)),
@@ -1822,7 +1860,7 @@ fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> s
     const NOT_READ: Now = Now { data: None, held: None };
     let path = safe_path(root, &f.path).map_err(std::io::Error::other)?;
     // the staged file is still there: it never took the place of this one
-    let staged = |t: &String| safe_path(root, t).is_ok_and(|p| std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
+    let staged = |t: &String| safe_path(root, t).is_ok_and(|p| !one_file(&p, &path) && std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
     if f.settled || f.tmp.as_ref().is_some_and(staged) {
         return Ok((Undo::Nothing, NOT_READ));
     }
