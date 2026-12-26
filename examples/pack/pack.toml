@@ -1,0 +1,64 @@
+# An example of a pack: docs/pack-format.md says what each key is. Everything here is made up.
+format = "seogo-pack/1"
+
+id = "tidewater-lane"
+version = "1"
+name = "Tidewater Lane"
+summary = "A short street by the sea where somebody is always baking or mending something"
+language = "en"
+uses = ["play", "learning"]
+license = "CC-BY-4.0"
+created = "2026-12-27"
+
+[author]
+name = "Little Lighthouse"
+url = "https://example.com"
+
+[world]
+kind = "a seaside street"
+name = "Tidewater Lane"
+line = "Nine houses, one bakery and a workshop that smells of tar"
+facts = [
+  "At high tide the lower end of the street is under water for an hour.",
+  "The bakery opens at six and is sold out by ten.",
+  "Whoever finds something on the beach puts it on the low wall for the others.",
+]
+user = "a new neighbour"
+call = "Neighbour"
+
+[[people]]
+key = "sora"
+name = "Sora"
+emoji = "🥖"
+role = "Baker"
+voice = "chatty, begins with food"
+rooms = ["bakery", "workshop"]
+
+[[people]]
+key = "ben"
+name = "Ben"
+emoji = "🪚"
+role = "Boatbuilder"
+voice = "slow and brief, measures twice"
+aliases = ["Benny"]
+rooms = ["workshop"]
+
+[[rooms]]
+key = "bakery"
+name = "Bakery"
+purpose = "the news of the street and a rest"
+first = ["sora"]
+
+[[rooms]]
+key = "workshop"
+name = "Workshop"
+purpose = "building and mending things together"
+first = ["ben"]
+everyone = true
+
+[[pictures]]
+file = "people/sora/portrait.webp"
+description = "A round loaf with three cuts on a blue plate"
+made = "drawn"
+by = "Little Lighthouse"
+license = "CC-BY-4.0"
