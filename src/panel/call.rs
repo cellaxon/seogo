@@ -298,7 +298,8 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
     let own: Vec<String> = who.iter().map(|i| own_call_name(cfg, &g.nodes[*i]).unwrap_or_else(|| name(i))).collect();
     let whole: Vec<String> = who.iter().map(name).collect();
     let long: Vec<String> = who.iter().map(label).collect();
-    for names in [&own, &whole, &long].into_iter().filter(|names| names.iter().all(|n| may_be_sent(n))) {
+    // the name that the panel shows first; a shorter one only where that calls somebody else too
+    for names in [&whole, &own, &long].into_iter().filter(|names| names.iter().all(|n| may_be_sent(n))) {
         let text = called(names);
         if exact(&text) {
             return Some(text);

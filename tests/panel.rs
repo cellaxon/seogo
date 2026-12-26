@@ -299,9 +299,14 @@ fn nobody_loses_a_part_of_the_name() {
     let haram = "\u{C724}\u{D558}\u{B78C}";
     let fx = Fx::with(&CONFIG.replace(ben, &format!("name = \"{haram}\"")), Some("01"));
     assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
-    // the ledger has what they are called too
+    // the ledger has a shorter name too: what is sent is the name that the panel shows
     let known = CONFIG.replacen("aliases = [\"name\"]", "aliases = [\"name\", \"called\"]", 1);
     let fx = Fx::with(&known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\"")), Some("01"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
+    // of two with one whole name the shorter one says who is meant
+    let two = known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\""));
+    let two = two.replace("role = \"\u{C548}\u{B0B4}\", name = \"\u{C18C}\u{B77C}\"", &format!("role = \"\u{C548}\u{B0B4}\", name = \"{haram}\""));
+    let fx = Fx::with(&two, Some("01"));
     assert_eq!(fx.call("01", "0003")["sent"], format!("\u{D558}\u{B78C}{end}"));
 }
 
