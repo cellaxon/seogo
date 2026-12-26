@@ -374,7 +374,8 @@ fn pictures_go_on_where_the_folder_is() {
     assert!(now.contains("- Portrait: 1 of 2 people have one. Without: [baker] Mira (0002)\n"), "{now}");
     assert!(now.contains("- Not registered yet: `photos/mira`: 14 files, 131 B (01.png, 02.png,") && now.contains("12.png and 2 more)"), "{now}");
     assert_eq!(next(), "the portrait of [baker] Mira (0002).");
-    assert!(now.contains("in no git repository") && !now.contains('{'), "{now}");
+    // (only the pattern for the previews has places of its own)
+    assert!(now.contains("in no git repository") && !now.replace("{dir}/thumbs/{stem}.webp", "").contains('{'), "{now}");
     add("portrait", Some("photos/mira/03.png"), None);
     assert!(text().contains("- Portrait: everybody has one\n"));
     assert_eq!(next(), "the extra photos that are not registered yet.");

@@ -219,3 +219,17 @@ others | How does everyone else see it?
  | How do you say What does everyone think? in Korean?
 all | 다들 어떻게 생각해? 이 화면 말이야.
 all | What does everyone think? Is it too long?
+# what people think as the subject of a task, and one who is asked after the others
+ | 사람들이 다들 어떻게 생각하는지 조사해 줘.
+ | 모두 어떻게 생각하는지 알아보는 설문을 만들자.
+ | 다른 사람들은 어떤 생각을 하는지 궁금해하는 주인공을 그려 줘.
+ | 여러분의 의견을 듣는 게시판 이름 뭐가 좋을까?
+ | 그 드라마 다들 재밌다고 하던데 너는 어때?
+all | 다들 어떻게 생각하는지 궁금해
+all | 다들 의견을 나누는 게 어때?
+all | 이 이름 괜찮은지 다들 봐 줄래?
+ | 이 문장이 맞는지 모두 봐 줘.
+all | Thoughts, everyone?
+all | Can each of you give me one idea?
+all | Everyone please share one idea for the name.
+ | Can everyone share a folder here?

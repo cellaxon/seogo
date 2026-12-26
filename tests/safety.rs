@@ -441,7 +441,7 @@ fn link_args(path: &str) -> write::RegisterArgs<'_> {
 }
 
 #[test]
-fn link_resources_respect_protected_paths_and_size_limit() {
+fn registered_files_respect_protected_paths_and_copies_the_size_limit() {
     let fx = common::fixture();
     let c = common::hr();
     fx.write(".seogo/local/secret.txt", "x");
@@ -451,18 +451,20 @@ fn link_resources_respect_protected_paths_and_size_limit() {
     }
     set_config(&fx, "registry = \"resources.jsonl\"\n", "registry = \"resources.jsonl\"\nmax_bytes = 1000\n");
     fx.write("people/0003-cy/big.bin", &"x".repeat(1001));
-    let e = write::resource_register(&fx.ws, &link_args("people/0003-cy/big.bin"), &opts(&c, "resource_register")).unwrap_err();
-    assert!(e.contains("limit"), "{e}");
+    let copy = write::RegisterArgs { kind: "file", path: None, source: Some("people/0003-cy/big.bin"), ..link_args("") };
+    let e = write::resource_register(&fx.ws, &copy, &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("1001 bytes, over [resources] max_bytes = 1000"), "{e}");
+    write::resource_register(&fx.ws, &link_args("people/0003-cy/big.bin"), &opts(&c, "resource_register")).unwrap();
     fx.write("people/0003-cy/face.webp", &"y".repeat(900));
     let r = write::resource_register(&fx.ws, &link_args("people/0003-cy/face.webp"), &opts(&c, "resource_register")).unwrap();
     let id = r["id"].as_str().unwrap().to_string();
     let v = write::resource_get(&fx.ws, &id).unwrap();
     assert_eq!(v["hash_ok"], true, "{v}");
     assert_eq!(v["bytes"], 900);
-    // the file grows past the limit: verification is skipped, not loaded
+    // the limit is not about files that lie here: another one is seen at any size
     fx.write("people/0003-cy/face.webp", &"y".repeat(2000));
     let v = write::resource_get(&fx.ws, &id).unwrap();
-    assert!(v["hash_ok"].is_null() && v["hash_skipped"].as_str().unwrap().contains("limit"), "{v}");
+    assert_eq!(v["hash_ok"], false, "{v}");
 }
 
 // ------------------------------------------------------------------ journal and recovery

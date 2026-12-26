@@ -4,6 +4,8 @@ use crate::accept;
 use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
+use crate::media;
+use crate::parts;
 use crate::perms::{self, Caller};
 use crate::pictures;
 use crate::resources;
@@ -49,10 +51,16 @@ pub(crate) fn writable(cfg: &Config) -> Result<(), String> {
 
 /// Protected paths of this workspace: `[write] protected` plus the config file.
 pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
-    let mut extra = cfg.write.protected.clone();
+    let mut extra = protected_in(cfg);
     if let Ok(r) = ws.config_path.strip_prefix(&ws.root) {
         extra.push(r.to_string_lossy().replace('\\', "/"));
     }
+    extra
+}
+
+/// The same without the config file.
+pub(crate) fn protected_in(cfg: &Config) -> Vec<String> {
+    let mut extra = cfg.write.protected.clone();
     // the exported memory files change only through the memory store
     extra.extend(cfg.memory.as_ref().and_then(|m| m.export_dir()));
     extra
@@ -64,9 +72,26 @@ pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
 /// `base`, so it needs no lock and changes nothing. Returns the workspace as
 /// it is after the write.
 pub(crate) fn check_plan(ws: &Workspace, base: &std::sync::Arc<Snapshot>, plan: &Plan) -> Result<std::sync::Arc<Snapshot>, String> {
-    let after = ws.with_files(base, plan.files.iter().map(|f| (f.rel.clone(), f.after.clone())).collect())?;
+    let after = ws.with_files(base, laid(ws, plan)?)?;
     no_new_errors(&base.graph.load_errors, &after)?;
     Ok(after)
+}
+
+/// What the files are after a plan: those it writes and those it moves. A folder
+/// that goes is there as one that is no file.
+#[allow(clippy::type_complexity)]
+fn laid(ws: &Workspace, plan: &Plan) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+    let mut out: Vec<(String, Option<Vec<u8>>)> = plan.moving.files.iter().map(|m| (m.from.clone(), None)).collect();
+    out.extend(plan.moving.old_dirs.iter().filter(|d| !plan.moving.new_dirs.contains(d)).map(|d| (d.clone(), None)));
+    for m in &plan.moving.files {
+        // a load asks of a photo only whether it is there
+        let text = if crate::files::media(&m.to).is_some() { Some(Vec::new()) } else { Plan::read(&ws.root, &m.from)? };
+        out.push((m.to.clone(), text));
+    }
+    out.extend(plan.files.iter().map(|f| (f.rel.clone(), f.after.clone())));
+    // the last one of a path counts
+    let last: HashMap<String, Option<Vec<u8>>> = out.into_iter().collect();
+    Ok(last.into_iter().collect())
 }
 
 /// Lines that could not be applied before this write (`known`) are not its
@@ -99,7 +124,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     crate::txn::fault::run("planned");
     if let Some(s) = ws.saver() {
         // answered writes of the same files come first: they have to be in them
-        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p));
+        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p) || plan.paths().any(|f| f == p));
         if ahead() {
             // saving takes the lock
             accept::release();
@@ -185,6 +210,10 @@ pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gat
         }
         return Ok(Go::Answer(preview));
     }
+    if !gated && gate == crate::rename::TOOL && o.confirm != Some(code.as_str()) {
+        preview["confirmation_required"] = json!(format!("show this to the user and, once they have said yes, call again with confirm=\"{code}\""));
+        return Ok(Go::Answer(preview));
+    }
     if gated && o.confirm != Some(code.as_str()) {
         preview["confirmation_required"] = json!(if terminal {
             format!(
@@ -201,6 +230,10 @@ pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gat
 /// Show a plan that is in the files now in memory, with what other processes
 /// wrote before it.
 fn show(ws: &Workspace, cfg: &Config, plan: Plan, prepared: Prepared) {
+    if !plan.moving.files.is_empty() {
+        // so much of the folder is another one that it is read again
+        return ws.recheck();
+    }
     let mut files = accept::others_found();
     files.retain(|(p, _)| !plan.files.iter().any(|f| f.rel == *p));
     files.extend(plan.files.into_iter().map(|f| (f.rel, f.after)));
@@ -269,7 +302,7 @@ fn accept_plan(
 ) -> Result<Option<Value>, String> {
     use crate::accept_log::FileOp;
     use crate::saver::No;
-    let (Some(later), Some(saver)) = (&plan.later, ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
+    let (Some(later), Some(saver)) = (plan.later.as_ref().filter(|_| !plan.at_once()), ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
     let changed = plan.changed();
     let mut files = Vec::new();
     for f in changed.iter().filter(|f| !plan.derived.contains(&f.rel)) {
@@ -366,15 +399,15 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
 
 fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
-    for f in plan.changed() {
-        if let Some(p) = txn::protected(&f.rel, &extra) {
-            return Err(format!("{} is inside protected path {p}", f.rel));
+    for f in plan.named_paths() {
+        if let Some(p) = txn::protected(f, &extra) {
+            return Err(format!("{f} is inside protected path {p}"));
         }
     }
     // the plan must not rest on an old copy of a file it changes
     // (where it is answered first, lines and the index are added to whatever
     // those files say when it is saved: other writes may come in between)
-    let first = plan.later.is_some() && ws.saver().is_some_and(|s| s.accepting());
+    let first = plan.later.is_some() && !plan.at_once() && ws.saver().is_some_and(|s| s.accepting());
     let rests = plan.files.iter().filter(|f| !first || !plan.derived.contains(&f.rel));
     accept::current_as(ws, rests.map(|f| (f.rel.clone(), f.before.clone())).collect())?;
     let code = match confirmed(ws, cfg, &plan, o, gate, &targets, notice.as_deref())? {
@@ -386,7 +419,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
     }
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
-    let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
+    let prepared = if plan.is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
     let undo_note = crate::undo::keep(ws, cfg, &plan, o, gate, &targets, prepared.as_ref().map(|p| &*p.1));
     accept::begin()?;
     if let Some(code) = code {
@@ -447,7 +480,7 @@ fn effective_date(cfg: &Config, ev: &EventsDef, date: Option<&str>) -> Result<St
     Ok(d.to_string())
 }
 
-fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
     let mut e = Map::new();
     if let Some(o) = &ev.order {
         e.insert(o.clone(), json!(date));
@@ -954,7 +987,13 @@ pub(crate) fn put_back(ws: &Workspace, plan: &mut Plan, f: &crate::undo::FileRec
 }
 
 /// What undoes a write of nodes or resources, and the gate of that.
-pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, Vec<&'static str>), String> {
+pub(crate) fn undo_plan(
+    ws: &Workspace,
+    s: &Snapshot,
+    r: &crate::undo::Record,
+    texts: &crate::undo::Texts,
+    caller: &Caller,
+) -> Result<(Plan, Vec<&'static str>), String> {
     let cfg = &s.cfg;
     let mut plan = records_plan();
     let any_made = r.makes_node();
@@ -971,6 +1010,9 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
             Some(t) => plan.put(ws, &f.path, Some(t.clone().into_bytes()))?,
             None => put_back(ws, &mut plan, f, texts)?,
         }
+    }
+    if let Some(m) = &r.moving {
+        m.back(ws, s, &mut plan, caller)?;
     }
     let reason = format!("undo of {}", r.id);
     let mut gates = Vec::new();
@@ -1047,6 +1089,9 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
                 }
             }
             for (op, mut fields) in ops {
+                if let Some(old) = r.moving.as_ref().map(|m| m.former(&n.ty, &n.id)).filter(|o| !o.is_empty()) {
+                    fields.insert(crate::graph::FORMER.into(), json!(old));
+                }
                 if ev.exclude_fields.iter().any(|f| f == "reason") {
                     fields.insert("reason".into(), json!(reason));
                 }
@@ -1137,6 +1182,9 @@ pub(crate) fn mime(path: &str) -> &'static str {
         "json" => "application/json",
         "pdf" => "application/pdf",
         "mp4" => "video/mp4",
+        "m4v" => "video/x-m4v",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -1148,10 +1196,33 @@ pub(crate) fn mime(path: &str) -> &'static str {
 /// paths (`.git`, `.seogo`, the config file, `[write] protected`) are never
 /// read. Only regular files up to `max_bytes`.
 pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
-    let p = Path::new(src);
     if let Some(data) = waiting_import(ws, rc, src)? {
         return Ok(data);
     }
+    std::fs::read(import_path(ws, rc, src)?).map_err(|e| format!("{src}: {e}"))
+}
+
+/// The file of a source with its size. None: an answered write changes it, so its text
+/// is in memory ([`waiting_import`]), or it may not be read, which [`read_import`] says.
+fn import_file(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<(std::path::PathBuf, u64)>, String> {
+    if waiting_import(ws, rc, src)?.is_some() {
+        return Ok(None);
+    }
+    let Ok(p) = import_path(ws, rc, src) else { return Ok(None) };
+    let len = std::fs::symlink_metadata(&p).map_err(|e| format!("{src}: {e}"))?.len();
+    Ok(Some((p, len)))
+}
+
+/// Why a file is not copied.
+pub(crate) fn too_big(bytes: u64, most: u64) -> String {
+    format!(
+        "the file is {bytes} bytes, over [resources] max_bytes = {most}. To have it copied, a person sets max_bytes = {bytes} or more in seogo.toml; a file that is registered where it lies (path) may have any size"
+    )
+}
+
+/// The file that [`read_import`] reads, once it is clear that it may.
+pub(crate) fn import_path(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<std::path::PathBuf, String> {
+    let p = Path::new(src);
     if std::fs::symlink_metadata(if p.is_absolute() { p.to_path_buf() } else { ws.root.join(src) }).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{src} is a symlink"));
     }
@@ -1167,7 +1238,10 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
             ok |= inside(&rp);
         }
         if !ok {
-            return Err(format!("{src} is outside the workspace and every [resources] import_roots folder"));
+            let folder = canon.parent().map(util::slash_path).unwrap_or_default();
+            return Err(format!(
+                "{src} is outside the workspace and every [resources] import_roots folder. To take files from there, a person adds the folder to seogo.toml: import_roots = [\"{folder}\"]"
+            ));
         }
         canon
     } else {
@@ -1186,9 +1260,9 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
         return Err(format!("{src} is not a regular file"));
     }
     if meta.len() > rc.max_bytes {
-        return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", meta.len(), rc.max_bytes));
+        return Err(format!("{src}: {}", too_big(meta.len(), rc.max_bytes)));
     }
-    std::fs::read(&path).map_err(|e| format!("{src}: {e}"))
+    Ok(path)
 }
 
 /// The text of a source an answered write changes: its file may not say it yet.
@@ -1205,7 +1279,7 @@ fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str
     }
     let data = accept::read(ws, &rel)?.ok_or_else(|| format!("{src}: no such file"))?;
     if data.len() as u64 > rc.max_bytes {
-        return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", data.len(), rc.max_bytes));
+        return Err(format!("{src}: {}", too_big(data.len() as u64, rc.max_bytes)));
     }
     Ok(Some(data))
 }
@@ -1235,14 +1309,108 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    resource_register_as(ws, a, &Also { fields: Some(fields), ..Default::default() }, o)
+}
+
+/// What else there is to say of a new file.
+#[derive(Default, Clone, Copy)]
+pub struct Also<'a> {
+    /// Values for the `fields` of the kind.
+    pub fields: Option<&'a Map<String, Value>>,
+    /// The writer looked at the picture and the description is of what it shows.
+    pub checked: bool,
+    /// Where the preview of the file is ([`parts`]).
+    pub preview: Option<&'a str>,
+}
+
+/// [`resource_register`] with all there is to say.
+pub fn resource_register_as(ws: &Workspace, a: &RegisterArgs, also: &Also, o: &Opts) -> Result<Value, String> {
+    if also.checked && a.description.trim().is_empty() {
+        return Err(crate::keep::NO_TEXT.into());
+    }
+    if also.checked && !matches!(crate::files::media(a.path.or(a.source).unwrap_or_default()), Some("image" | "video")) {
+        return Err("this is no picture and no video; checked is for those".into());
+    }
+    let first = accept::reading(resources::READING, |_| read_first(ws, a, also))?;
     // without the lock, because git may be busy, and before the write: a request
     // that is repeated gets the same answer
-    let git = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a)).flatten().and_then(|rel| crate::ingit::note(ws, a.kind, &[&rel]));
-    accept::op_on_all(ws, || register(ws, a, fields, git.as_deref(), o))
+    let place = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a, &first)).flatten();
+    let git = place.and_then(|rel| {
+        let files: Vec<&str> = std::iter::once(rel.as_str()).chain(first.preview.as_ref().map(parts::Seen::rel)).collect();
+        crate::ingit::note(ws, a.kind, &files)
+    });
+    accept::op_on_all(ws, || register(ws, a, also, &first, git.as_deref(), o))
+}
+
+/// A file that is copied goes from memory into its place up to this size. A bigger
+/// one is copied before the write, so that the write only has to give it its name.
+const BIG: u64 = 4 << 20;
+
+/// What was found out before the write, so that no other write waits for it.
+#[derive(Default)]
+struct First {
+    /// What the head of the file says, with the hash of the file.
+    media: Option<Value>,
+    preview: Option<parts::Seen>,
+    /// The copy, its hash and size.
+    copy: Option<(parts::Incoming, String, u64)>,
+}
+
+/// Read the files before the write: a big one takes longer than a write may. The
+/// write then only looks whether they are still the same ([`resources::read_before`]),
+/// and says what is wrong with the file; what is wrong with its preview is said here.
+fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, String> {
+    let mut first = First::default();
+    let s = ws.snapshot()?;
+    let Some(rc) = &s.cfg.resources else { return Ok(first) };
+    let Some(kind) = rc.kinds.iter().find(|k| k.name == a.kind) else { return Ok(first) };
+    let (waiting, protected) = (ws.unsaved(), protected_paths(ws, &s.cfg));
+    let slow = || {
+        #[cfg(debug_assertions)]
+        if let Some(ms) = std::env::var("SEOGO_TEST_READ_MS").ok().and_then(|s| s.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    };
+    let mut rel = None;
+    if kind.mode == "link"
+        && let Some(path) = a.path
+    {
+        let path = resources::settled(ws, path);
+        if let Ok(p) = resources::allowed(ws, &waiting, &path, &protected) {
+            if resources::read_before(&p).is_none() {
+                slow();
+                let _ = resources::read(&p, u64::MAX);
+            }
+            first.media = resources::read_before(&p).and_then(|(hash, ..)| media::note(&p, &hash));
+        }
+        rel = Some(path);
+    }
+    if kind.mode == "copy"
+        && let Some(source) = a.source
+        // (one that an answered write changes is a text)
+        && let Some((p, len)) = import_file(ws, rc, source)?
+    {
+        let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?];
+        if len > BIG {
+            slow();
+            first.copy = Some(parts::copy_in(ws, &p, rc.max_bytes).map_err(|e| format!("{source}: {e}"))?);
+        }
+        let hash = || first.copy.as_ref().map_or_else(|| resources::read(&p, rc.max_bytes).map(|(h, ..)| h), |(_, h, _)| Ok(h.clone()));
+        if matches!(crate::files::media(source), Some("video" | "audio")) {
+            first.media = media::note(&p, &hash()?);
+        }
+        if also.preview.is_some() {
+            rel = Some(copied_to(kind, owner, source, hash)?);
+        }
+    }
+    if let (Some(preview), Some(rel)) = (also.preview.filter(|p| !p.is_empty()), rel) {
+        first.preview = Some(parts::look(ws, rc, (&waiting, &protected), preview, &rel)?);
+    }
+    Ok(first)
 }
 
 /// Where the file of a registration will be. None: it will be refused.
-fn place_of(ws: &Workspace, a: &RegisterArgs) -> Option<String> {
+fn place_of(ws: &Workspace, a: &RegisterArgs, first: &First) -> Option<String> {
     let s = ws.snapshot().ok()?;
     let rc = s.cfg.resources.as_ref()?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind)?;
@@ -1250,7 +1418,8 @@ fn place_of(ws: &Workspace, a: &RegisterArgs) -> Option<String> {
         return Some(resources::settled(ws, a.path?));
     }
     let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types).ok()?];
-    copied_to(kind, owner, a.source?, || Ok(txn::sha256(&read_import(ws, rc, a.source.unwrap_or_default())?))).ok()
+    let read = || Ok(txn::sha256(&read_import(ws, rc, a.source.unwrap_or_default())?));
+    copied_to(kind, owner, a.source?, || first.copy.as_ref().map_or_else(read, |(_, hash, _)| Ok(hash.clone()))).ok()
 }
 
 /// Where a kind keeps the copy of a file.
@@ -1262,7 +1431,9 @@ fn copied_to(kind: &crate::config::ResourceKind, owner: &Node, source: &str, has
     Ok(util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) }))
 }
 
-fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: Option<&str>, o: &Opts) -> Result<Value, String> {
+fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: Option<&str>, o: &Opts) -> Result<Value, String> {
+    let none = Map::new();
+    let (fields, checked) = (also.fields.unwrap_or(&none), also.checked);
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1273,7 +1444,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
     let mut plan = records_plan();
-    let (rel, hash, bytes) = match kind.mode.as_str() {
+    let mut file = || match kind.mode.as_str() {
         "link" => {
             let rel = &resources::settled(ws, a.path.ok_or("link resources need `path` (workspace-relative)")?);
             if let Some(p) = txn::protected(rel, &protected_paths(ws, cfg)) {
@@ -1284,17 +1455,32 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
                 return Err(format!("{rel} is inside protected path {pp}"));
             }
             if let Some(data) = waiting_import(ws, rc, rel)? {
-                (rel.to_string(), txn::sha256(&data), data.len() as u64)
+                Ok((rel.to_string(), txn::sha256(&data), data.len() as u64))
             } else {
                 if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
                     return Err(format!("{rel} is not a regular file"));
                 }
-                let (hash, bytes) = txn::sha256_file(&p, rc.max_bytes)?;
-                (rel.to_string(), hash, bytes)
+                let (hash, bytes) = resources::read_before(&p).map_or_else(|| txn::sha256_file(&p, u64::MAX), |(hash, bytes, _)| Ok((hash, bytes)))?;
+                Ok((rel.to_string(), hash, bytes))
             }
         }
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
+            if let Some((copy, hash, bytes)) = &first.copy {
+                let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
+                let there = txn::safe_path(&ws.root, &rel)?;
+                // of a single kind the name says what is in it
+                let same = || kind.single && resources::read(&there, u64::MAX).is_ok_and(|(h, ..)| h == *hash);
+                if std::fs::symlink_metadata(&there).is_err() {
+                    if !copy.is_here() {
+                        return Err(format!("the copy of {src} is gone; call again"));
+                    }
+                    plan.place(&copy.rel, &rel, hash);
+                } else if !same() {
+                    return Err(format!("{rel} already exists"));
+                }
+                return Ok((rel, hash.clone(), *bytes));
+            }
             let data = read_import(ws, rc, src)?;
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
             let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
@@ -1302,10 +1488,11 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
                 return Err(format!("{rel} already exists"));
             }
             plan.put(ws, &rel, Some(data))?;
-            (rel, hash, bytes)
+            Ok((rel, hash, bytes))
         }
-        m => return Err(format!("unknown resource mode {m}")),
+        m => Err(format!("unknown resource mode {m}")),
     };
+    let (rel, hash, bytes) = file()?;
     if let Some(n) = resources::same_content(&s, rc, kind, owner, &hash) {
         return Err(match n.get_str("status").as_str() {
             "active" => format!("{} is the {} of {} already", n.id, kind.name, owner.id),
@@ -1316,13 +1503,21 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
     if s.graph.of_type(&rc.node_type).any(|(_, n)| same_path(n) && n.get_str("status") == "active") {
         return Err(format!("{rel} is already registered"));
     }
+    if let Some(n) = parts::owner_of(&s, rc, &rel) {
+        return Err(format!("{rel} is the preview of {}, so it is no file of its own", n.id));
+    }
+    let preview = first.preview.as_ref().map(|p| p.still(ws).then(|| p.new_parts(&(hash.clone(), bytes))).ok_or(resources::CHANGED)).transpose()?;
     let id = format!("r-{}", util::ulid());
     let before = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&id));
     let (date, recorded) = resources::after(&s, &before);
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
     let file = resources::File { rel: &rel, hash: &hash, bytes };
-    let ev = resources::register_event(kind, owner, &file, a.description, (fields, None), &id, (&date, &recorded));
+    let look = json!({"on": today(cfg), "by": o.caller.actor, "sha256": hash, "bytes": bytes});
+    let of_this = |m: &&Value| m["of"] == hash.as_str();
+    let seen = [(pictures::CHECKED, checked.then_some(&look)), (media::MEDIA, first.media.as_ref().filter(of_this)), (parts::PARTS, preview.as_ref())];
+    let seen: Vec<(&str, &Value)> = seen.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+    let ev = resources::register_event(kind, owner, &file, a.description, (fields, &seen), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
@@ -1339,7 +1534,23 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
     if let Some(note) = git {
         plan.says.insert("git".into(), json!(note));
     }
+    if crate::files::media(&rel) == Some("video") {
+        plan.says.extend(pictures::of_new_video(seen.iter().find(|(k, _)| *k == media::MEDIA).map(|(_, m)| *m), preview.is_some(), a.description));
+    }
     finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
+}
+
+/// Number, kind and path of the files that an answer says are registered now, for
+/// the `on_change` hook. Those of a whole folder are not named.
+pub(crate) fn registered(ws: &Workspace, answer: &Value) -> Value {
+    let ids = answer["pictures"].as_array().into_iter().flatten().chain([answer]).filter_map(|v| v["id"].as_str());
+    // (right after files were moved the snapshot is still the one before)
+    let Ok((Ok(s), _)) = ws.refresh() else { return json!([]) };
+    let ty = s.cfg.resources.as_ref().map_or("", |rc| &rc.node_type);
+    ids.filter_map(|id| s.graph.node(ty, id))
+        .map(|i| &s.graph.nodes[i])
+        .map(|n| json!({"id": n.id, "kind": n.get_str("kind"), "path": n.get_str("path")}))
+        .collect()
 }
 
 pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
@@ -1349,11 +1560,62 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 
 /// Change one registered file, or some of them in the same way.
 pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
-    let seen = pictures::seen(ws, c)?;
-    accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), o))
+    let (seen, first) = accept::reading(resources::READING, |stop| Ok::<_, String>((pictures::seen(ws, c)?, look_at_previews(ws, c, stop)?)))?;
+    accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), &first, o))
 }
 
-fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures::Seen>, o: &Opts) -> Result<Value, String> {
+/// What a change found out before the write.
+#[derive(Default)]
+struct Previews {
+    /// By the id of the file, with the file that it is of.
+    found: HashMap<String, (parts::Seen, parts::Of)>,
+    /// How many have none, and why the first one has not.
+    without: Option<(usize, String)>,
+    /// There was no time for these.
+    left: usize,
+    git: Option<String>,
+}
+
+fn look_at_previews(ws: &Workspace, c: &resources::Change, stop: Option<std::time::Instant>) -> Result<Previews, String> {
+    let mut out = Previews::default();
+    let Some(pattern) = c.preview.filter(|p| !p.is_empty()) else { return Ok(out) };
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let nodes = resources::to_change(&s, rc, c)?;
+    if nodes.len() > 1 {
+        parts::for_many(pattern)?;
+    }
+    if c.replace_with.is_some() {
+        return Err("give the preview after the file was replaced: it is of the new one".into());
+    }
+    let (waiting, protected) = (ws.unsaved(), protected_paths(ws, &s.cfg));
+    for (i, n) in nodes.iter().enumerate() {
+        if i > 0 && stop.is_some_and(|stop| std::time::Instant::now() >= stop) {
+            out.left = nodes.len() - i;
+            break;
+        }
+        match parts::look(ws, rc, (&waiting, &protected), pattern, &n.get_str("path")) {
+            Ok(seen) => drop(out.found.insert(n.id.clone(), (seen, parts::of(ws, n)))),
+            Err(why) if nodes.len() == 1 => return Err(why),
+            Err(why) => out.without.get_or_insert((0, why)).0 += 1,
+        }
+    }
+    let mut by_kind: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+    for n in &nodes {
+        if let Some((seen, _)) = out.found.get(&n.id) {
+            by_kind.entry(n.get_str("kind")).or_default().push(seen.rel());
+        }
+    }
+    let git: Vec<String> = by_kind.iter().filter_map(|(kind, files)| crate::ingit::note(ws, kind, files)).collect();
+    out.git = (!git.is_empty()).then(|| git.join(". "));
+    Ok(out)
+}
+
+/// The biggest file that takes the place of another one: it is in memory, and the
+/// one before it stays in the record of the change.
+const MOST_REPLACED: u64 = 64 << 20;
+
+fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures::Seen>, previews: &Previews, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1372,6 +1634,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     let mut plan = records_plan();
     let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
     let known = pictures::Pictures::new(ws, &s, rc, 0);
+    let seen_file = seen.clone();
     let about = pictures::change(&known, &nodes, c, seen, &o.caller.actor, &today(cfg))?;
     if let (Some(d), [_]) = (about.get("description"), &nodes[..]) {
         plan.says.insert("description_sha".into(), json!(pictures::sha(&value_str(d))));
@@ -1388,27 +1651,71 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         if n.get_str("mode") != "copy" {
             return Err("only copied resources can be replaced; linked files belong to their owner".into());
         }
+        let from = import_file(ws, rc, src)?;
+        if from.as_ref().is_some_and(|(_, len)| *len > MOST_REPLACED) {
+            return Err(format!(
+                "replace_with takes files of up to {}. Register the new one instead (resource_register with source), then take the old one out (resource_delete)",
+                util::size_text(MOST_REPLACED)
+            ));
+        }
         let data = read_import(ws, rc, src)?;
         plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
+        let head = from.and_then(|(p, _)| media::note(&p, &value_str(&ev["sha256"])));
+        if head.is_some() || n.fields.contains_key(media::MEDIA) {
+            ev[media::MEDIA] = head.unwrap_or(Value::Null);
+        }
         if about.get("description").is_none()
             && let Some(note) = known.replaced(n)
         {
             ev[pictures::CHECKED] = note;
         }
     }
+    // somebody looked at a video that may be another one than was registered
+    if let (Some((hash, _)), [n]) = (seen_file, &nodes[..])
+        && let head = media::note(&ws.root.join(n.get_str("path")), &hash)
+        && n.fields.get(media::MEDIA).filter(|m| !m.is_null()) != head.as_ref()
+    {
+        ev[media::MEDIA] = head.unwrap_or(Value::Null);
+    }
+    let only_preview = c.preview.is_some() && about.is_empty() && c.fields.is_empty() && c.status.is_none();
     let mut events: Vec<Value> = Vec::new();
     for n in &nodes {
         let old = others(n);
         // a time of its own: one file with a time far ahead does not move the others there
         let (date, recorded) = resources::after(&s, old.iter().chain([&n.id]));
         (ev["date"], ev["recorded"], ev["id"]) = (json!(date), json!(recorded), json!(n.id));
-        events.push(ev.clone());
+        let mut own = ev.clone();
+        let parts = match c.preview {
+            Some("") => parts::without(n),
+            _ => previews.found.get(&n.id).filter(|(p, _)| p.still(ws)).and_then(|(p, of)| p.parts(n, of)),
+        };
+        if let Some(parts) = parts {
+            own[parts::PARTS] = parts;
+        } else if only_preview {
+            continue;
+        }
+        events.push(own);
         for old in &old {
             events.push(json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{} was chosen", n.id)}));
         }
         before.extend(old);
+    }
+    if let Some((n, first)) = &previews.without {
+        plan.says.insert("without_preview".into(), json!({"count": n, "first": first}));
+    }
+    if previews.left > 0 {
+        plan.says.insert("left".into(), json!(previews.left));
+        plan.says.insert("next".into(), json!("there was no time to look at all previews; the same call again goes on"));
+    }
+    if let Some(note) = &previews.git {
+        plan.says.insert("git".into(), json!(note));
+    }
+    if events.is_empty() {
+        let mut v = json!({"ok": true, "changed": [], "note": "nothing to change"});
+        v.as_object_mut().expect("an object").extend(plan.says);
+        return Ok(v);
     }
     let lines = |events: &[Value]| events.iter().map(|e| event_line(e.as_object().unwrap())).collect::<Vec<_>>();
     let text = lines(&events);
@@ -1447,7 +1754,17 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
             return Err("only copied resources can be purged; linked files belong to their owner".into());
         }
         if shared.is_none() {
-            plan.put(ws, &n.get_str("path"), None)?;
+            let path = n.get_str("path");
+            // (it would be read into the memory for the undo)
+            let len = Some(util::stamp(&ws.root.join(&path)).1).filter(|l| (MOST_REPLACED + 1..u64::MAX).contains(l));
+            if let Some(len) = len {
+                return Err(format!(
+                    "{path} has {}, and purge deletes files of up to {}; nothing was written. Call again without purge, which takes it out of all lists and keeps the file; then a person can delete the file by hand",
+                    util::size_text(len),
+                    util::size_text(MOST_REPLACED)
+                ));
+            }
+            plan.put(ws, &path, None)?;
         }
     }
     // without this one, those that only count as archived would be back
@@ -1468,6 +1785,8 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     let mut r = finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)?;
     if let Some(other) = shared.filter(|_| purge) {
         r["note"] = json!(format!("the file {} stays, because {other} uses it too; {id} is archived", n.get_str("path")));
+    } else if let Some(preview) = parts::previews(n).next().filter(|p| purge && ws.is_file(p)) {
+        r["note"] = json!(format!("its preview {preview} stays: seogo did not make it"));
     }
     Ok(r)
 }
@@ -1542,9 +1861,9 @@ pub(crate) fn verify_hash(ws: &Workspace, n: &Node, v: &mut Value) {
         v["hash_ok"] = json!(txn::sha256(&t) == n.get_str("sha256"));
         return;
     }
-    let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
-    match txn::sha256_file(&abs, max) {
-        Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
+    // (one that was read lately and is still of that size and time is not read again)
+    match resources::read_before(&abs).map_or_else(|| resources::read(&abs, u64::MAX), Ok) {
+        Ok((h, ..)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
         Err(e) if abs.is_file() => {
             v["hash_ok"] = Value::Null;
             v["hash_skipped"] = json!(e);

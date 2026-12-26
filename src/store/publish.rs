@@ -505,7 +505,10 @@ impl Workspace {
         // memory entries are not part of any file made from the whole workspace
         let memory = base.cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string());
         let mut files = Vec::new();
-        for p in seen.paths().filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m))) {
+        // nor are pictures and videos, and a file of this size holds no text
+        const MOST: u64 = 64 << 20;
+        let no_text = |p: &str| crate::files::media(p).is_some() || std::fs::metadata(self.root.join(p)).is_ok_and(|m| m.len() > MOST);
+        for p in seen.paths().filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m)) && !no_text(p)) {
             // a path that cannot be used is no reason to stop every write
             let Ok(now) = self.read_file(p) else { continue };
             if !base.inputs.has(&self.root.join(p), now.as_deref()) {

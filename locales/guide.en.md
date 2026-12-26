@@ -420,7 +420,7 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 
 One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
 
-**The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures and converts none.
+**The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures.
 - Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
@@ -435,6 +435,10 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 3. After a yes the same call without `dry_run`. Repeat it until `left` is 0.
 4. When the user wants to find them by scene: `resource_update` with `ids` and `fields`, or in step 1 a pattern such as `{place}/*cafe*` with `fields`.{lists}
 
+{keep}
+
+**Videos** go into a kind of their own with `mode = "link"`; only those that the user asks for. A folder: as with the photos, with `media="video"`; small pictures that lie there already come along with `preview="{thumbs}"`. "Keep this video": one call with `source`, `text` and, when you have one, `preview`; it is copied as it is, one at a time, into a kind with `local_only = true` and a `store`. What happens in it is written after you looked at 6 to 8 stills of all of it, with `checked=true`; else only what the user says, without `checked`. In your answer show the preview, and below it a link to the video, never the video in `![]()`.
+
 **Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
 
 **Talking about pictures.** The person's own picture is "me". Speak of a picture by its `description`; `text` in `resource_list` finds pictures by words of it. A picture with a description is not opened. "Show me" means that the user wants to see it, not that you look: put `![](absolute_path)` on a line of its own in your answer. When an answer has `describe`, open that picture first and write down what it shows: `resource_update` with `id`, `text`, `checked=true`. That needs no yes, and no word about files, paths, looking or writing ("I added it", "I corrected it").
@@ -444,6 +448,10 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 - Never go through all pictures beforehand, only those you speak of now.
 
 When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
+<!-- photos.keep -->
+**"Keep this photo"**, also one from the chat: look at it once, then one call of `resource_register` with the person's `id`, `kind="{photo}"`, `source` = the file, `text` = what it shows, `checked=true`, and `fields` for the scene. seogo makes a smaller copy, gives it a name and a folder and registers it. Ask only when you do not know who it is. Several at once go into `pictures`, up to 20. The original stays where it is; do not say that it can be deleted. When the answer has `removed_before`, tell the reason and ask before you bring it back.
+<!-- photos.keep-off -->
+**"Keep this photo"** in one call needs a place for new files. When the user asks for that, show this first and add it after a yes: `store = "{store}"` in the kind `{photo}` of `seogo.toml`. Then ask for this topic again.
 <!-- photos.settings -->
 ## Pictures of people
 
@@ -543,7 +551,8 @@ No role here may use `workspace_keeper`. After a yes, write `keeper = "<id>"` un
 
 Always `dry_run=true` first, then a yes, then without it.
 
-- Another name, role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
+- Another name: `node_rename`. It also changes the folder, the photos, the texts and the memories. Show the words and the numbered places of its answer, ask what is open, and call again until it gives a code; ask once, then the same call with `confirm`. When the answer has `chats`, say with the question that the open chats are told and answer once each; after the yes run the command in `next` and do not ask again.
+- Another role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
 - Pause: `node_suspend`, and back with `node_resume`. Not every kind can pause.
 - Leave, or close a room: `node_end` with a `reason`. Files and memories stay, and `node_restore` brings it back. When the answer asks for a confirmation, tell the user what it needs; never confirm for them.
 <!-- change.by-hand -->
@@ -571,7 +580,7 @@ Put the time of now into `{field}`, in the form of the other lines: without it t
 <!-- change.files -->
 Another name or role, a pause or leaving: do it as the files that are there show it.
 <!-- change.person -->
-With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
+A person's memories stay with them.
 <!-- change.room-rights -->
 The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each PC.
 <!-- change.room -->

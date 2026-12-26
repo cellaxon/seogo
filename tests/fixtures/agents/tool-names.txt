@@ -10,6 +10,7 @@ node_create
 node_end
 node_get
 node_related
+node_rename
 node_restore
 node_resume
 node_search

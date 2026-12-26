@@ -568,7 +568,7 @@ impl Pictures<'_> {
                 r#"{ name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["{type}"], single = true, local_only = false }"#,
             ),
             (self.reference, r#"{ name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["{type}"], local_only = false }"#),
-            (self.photo, r#"{ name = "photo", mode = "link", owner_types = ["{type}"], fields = ["scene"] }"#),
+            (self.photo, r#"{ name = "photo", mode = "link", store = "photos/{_name}/{file}", owner_types = ["{type}"], fields = ["scene"] }"#),
         ];
         entries.into_iter().filter(|(k, _)| k.is_none()).map(|(_, text)| text).collect()
     }
@@ -682,9 +682,22 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     if !lists.is_empty() {
         lists = format!("\n{}", say(l, "photos.import", &[("lists", &lists), ("photo", &photo.name)]));
     }
+    let keep = if crate::keep::takes(photo) {
+        say(l, "photos.keep", &[("photo", &photo.name)])
+    } else {
+        // the folders of the others, or the number where nobody has a folder
+        let who = if people.iter().all(|i| g.nodes[*i].fields.contains_key("_name")) { "{_name}" } else { "{id}" };
+        let store = match &places.put {
+            Place::Shared(above) if above.is_empty() => format!("photos/{who}/{{file}}"),
+            Place::Shared(above) => format!("{above}/{who}/{{file}}"),
+            Place::Own(_, name) => format!("{{_path}}/{name}/{{file}}"),
+        };
+        say(l, "photos.keep-off", &[("photo", &photo.name), ("store", &store)])
+    };
     let values = [
         ("now", now.join("\n")),
         ("next", next),
+        ("keep", keep),
         ("place", place),
         ("face", face),
         ("portrait", portrait.name.clone()),
@@ -694,6 +707,7 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         ("referencearg", argument(reference)),
         ("git", git),
         ("lists", lists),
+        ("thumbs", "{dir}/thumbs/{stem}.webp".into()),
     ];
     Ok(say(l, "photos", &values.each_ref().map(|(k, v)| (*k, v.as_str()))))
 }

@@ -37,10 +37,15 @@ name = "title"
 # fields that are true for the main chat, and for one that takes no messages any more
 main = "home"
 closed = "closed"
+# what `--chat` takes, and the field that is true for the chat the command runs in
+id = "id"
+this = "self"
 # chats that no person opened: the runs of an automation
 skip = ' run \d+$'
 # {title} is the name of the room, {hello} the first message
 open = ["orca", "orchestration", "send", "--to", "bot:{target}", "--chat", "new", "--type", "handoff", "--subject", "{title}", "--body", "{hello}"]
+# to an open chat, after a name changed. Only a handoff (or a question) wakes its agent
+tell = ["orca", "orchestration", "send", "--to", "bot:{target}", "--chat", "{chat}", "--type", "handoff", "--subject", "{title}", "--body", "{text}"]
 
 # the daily commit with its report, as a job of the client
 [nightly]

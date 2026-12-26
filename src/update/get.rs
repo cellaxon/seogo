@@ -57,7 +57,7 @@ impl Program {
     pub fn load(dir: &Path) -> Option<Program> {
         let mut p: Program = serde_json::from_str(&std::fs::read_to_string(dir.join(CARD)).ok()?).ok()?;
         p.dir = dir.to_path_buf();
-        (hashes(dir) == p.files && p.files.contains_key(EXES[0])).then_some(p)
+        (hashes(dir).is_ok_and(|h| h == p.files) && p.files.contains_key(EXES[0])).then_some(p)
     }
 
     /// Write down whether it was checked who built these files. That they were once
@@ -73,7 +73,7 @@ impl Program {
     /// Whether `bin` has exactly these files. (A version without seogow leaves
     /// one that is there.)
     pub fn is_in(&self, bin: &Path) -> bool {
-        self.files.iter().all(|(name, sha)| hash(&bin.join(name)).as_ref() == Some(sha))
+        self.files.iter().all(|(name, sha)| has(&bin.join(name), sha))
     }
 }
 
@@ -83,14 +83,37 @@ pub fn programs() -> PathBuf {
     crate::server::state_dir().join("programs").components().collect()
 }
 
-fn hash(p: &Path) -> Option<String> {
-    // never a link: what is behind it can change
-    p.symlink_metadata().ok().filter(|m| m.is_file())?;
-    txn::sha256_file(p, u64::MAX).ok().map(|(h, _)| h)
+/// None: no such file is there. An error: it is there and cannot be read, also not
+/// after some time.
+fn hash(p: &Path) -> Result<Option<String>, String> {
+    let read = || match p.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        // never a link: what is behind it can change
+        Ok(m) if !m.is_file() => Ok(None),
+        Ok(_) => txn::sha256_file(p, u64::MAX).map(|(h, _)| Some(h)),
+    };
+    patiently(read).map_err(|e| format!("{} is there but cannot be read: {e}", util::display_path(p)))
 }
 
-fn hashes(dir: &Path) -> BTreeMap<String, String> {
-    EXES.iter().filter_map(|n| Some((n.to_string(), hash(&dir.join(n))?))).collect()
+fn has(p: &Path, sha: &str) -> bool {
+    hash(p).is_ok_and(|h| h.as_deref() == Some(sha))
+}
+
+fn hashes(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut all = BTreeMap::new();
+    for n in EXES {
+        all.extend(hash(&dir.join(n))?.map(|h| (n.to_string(), h)));
+    }
+    Ok(all)
+}
+
+/// The seogo that is installed in `bin`. None: there is none. An error: something has
+/// its files open; nothing should be put over a program that could not be kept.
+/// Inside: why one that can be read cannot be kept, e.g. because it does not run.
+pub fn installed(bin: &Path) -> Result<Option<Result<Program, String>>, String> {
+    let there = hashes(bin).map_err(|e| format!("{e}. Does another program have it open? Nothing was changed; run it again"))?;
+    Ok(there.contains_key(EXES[0]).then(|| keep(bin, bin)))
 }
 
 /// The version a program says it has.
@@ -105,7 +128,7 @@ fn version_of(exe: &Path) -> Result<String, String> {
 
 /// Keep the seogo in `from` (the install folder, or an unpacked archive).
 pub fn keep(from: &Path, bin: &Path) -> Result<Program, String> {
-    let files = hashes(from);
+    let files = hashes(from)?;
     if !files.contains_key(EXES[0]) {
         return Err(format!("there is no {} in {}", EXES[0], util::display_path(from)));
     }
@@ -119,10 +142,10 @@ pub fn keep(from: &Path, bin: &Path) -> Result<Program, String> {
     std::fs::create_dir_all(&new).map_err(|e| fail(&new, e))?;
     let made = (|| {
         for name in files.keys() {
-            std::fs::copy(from.join(name), new.join(name)).map_err(|e| fail(&new.join(name), e))?;
+            patiently(|| std::fs::copy(from.join(name), new.join(name))).map_err(|e| fail(&new.join(name), e))?;
             txn::sync_file(&new.join(name))?;
         }
-        if hashes(&new) != files {
+        if hashes(&new)? != files {
             return Err(format!("{} changed while it was copied", util::display_path(from)));
         }
         let version = version_of(&new.join(EXES[0]))?;
@@ -187,7 +210,7 @@ fn compare(dir: &Path, name: &str) -> Result<(), String> {
     let want =
         sums.lines().filter_map(|l| l.split_once(char::is_whitespace)).find(|(_, f)| f.trim().trim_start_matches('*') == name).map(|(s, _)| s.to_lowercase());
     let want = want.ok_or(format!("no checksum for {name} in SHA256SUMS"))?;
-    let have = hash(&dir.join(name)).ok_or(format!("{name} cannot be read"))?;
+    let have = hash(&dir.join(name))?.ok_or(format!("{name} cannot be read"))?;
     if want == have { Ok(()) } else { Err(format!("checksum mismatch for {name}: expected {want}, got {have}. Nothing was installed")) }
 }
 
@@ -306,7 +329,7 @@ fn origin(gh: &Path, file: &Path, tag: &str) -> Result<String, String> {
 // ------------------------------------------------------------------ into place
 
 /// Do it again for a while: a virus scanner may have a new file open for a moment.
-fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+fn patiently<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         match f() {
@@ -333,13 +356,13 @@ pub fn place(p: &Program, bin: &Path) -> Result<(), String> {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        if hash(&target).as_ref() == Some(&p.files[*name]) {
+        if has(&target, &p.files[*name]) {
             continue;
         }
         let new = bin.join(format!("{name}.new"));
         let fail = |e: std::io::Error| format!("{}: {e}", util::display_path(&target));
         let copied = std::fs::copy(p.dir.join(name), &new).map_err(fail).and_then(|_| txn::sync_file(&new)).and_then(|()| {
-            let same = hash(&new).as_ref() == Some(&p.files[*name]);
+            let same = has(&new, &p.files[*name]);
             same.then_some(()).ok_or_else(|| format!("{} is not what was copied", util::display_path(&new)))
         });
         if let Err(e) = copied {

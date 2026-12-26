@@ -140,6 +140,9 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     let (received, look) = crate::receive::summary(root, within);
     out["received"] = received;
     attention.extend(look);
+    if let Some((commands, rooms)) = crate::connect::to_tell(ws, None) {
+        attention.push(json!({"code": "chats_old_name", "count": rooms.len(), "detail": commands.join(", ")}));
+    }
     let check = check(ws);
     for (code, n, first, hidden) in
         [("check_errors", "errors", "first_errors", "private_errors"), ("check_warnings", "warnings", "first_warnings", "private_warnings")]

@@ -20,6 +20,7 @@ worked_later = "It worked at {time}."
 not_since = "It has not worked since."
 no_push_since = "No run of seogo has pushed since."
 waiting = "Answered writes that should be in the files by now: {n}, the oldest since {time}. Nothing is lost: they are in a log on this PC. `seogo doctor` says what is in the way."
+chats_old_name = "Rooms whose open chats may still have an old name: {n}. {commands} tells them; in each the agent prepares the room again and answers once."
 kept_aside = "Answered writes that are not in the files, because someone else changed the same lines: {n}. Their text is kept. `seogo call write_resolve` shows and settles them."
 suspect_generated = "Left out of the commits, probably by mistake: {paths}. seogo writes this file itself. Look at its changes."
 suspect_line_ends = "Left out of the commits, probably by mistake: {paths}. Only the line ends differ from what seogo wrote."
@@ -103,6 +104,7 @@ wiki_page_archive = "pages archived"
 wiki_ingest = "sources added"
 node_create = "nodes created"
 node_update = "nodes changed"
+node_rename = "names changed"
 node_suspend = "nodes suspended"
 node_resume = "nodes resumed"
 node_end = "nodes ended"
@@ -302,10 +304,11 @@ asks = '''
 ^(?:(?:okay|ok|so|hey|hi|hello|and|now)[,!]?\s+)*{who}(?:.s|s.)?\s*,?\s+(?:your\s+)?(?:(?:quick|honest|first)\s+)*{noun}\b(?:\s+(?:on|about)\b[^,;]*)?,?(?:\s+please)?\s*[.?!]*$
 (?:^|\b(?:please|like|love|want|need|hear|give me|get|any|some|share)\s+(?:\w+\s+)?(?:\w+\s+)?)(?:{noun}|(?:one|a)\s+(?:line|sentence|word|comment))(?:\s+each)?(?:\s+(?:on|about)\s+[^,;]*)?,?\s+from\s+{who}(?:,?\s+please)?\s*[.?!]*$
 \b(?:want|like|love|need|hear|what are|what is|what.s|share)\s+{who}.?s?\s+(?:\w+\s+)?{noun}\b
-{who}\s*,?\s+(?:please\s+|can\s+|could\s+)*(?:share|give me|send me|tell me)\s+(?:your\s+|a\s+|one\s+)*(?:\w+\s+)?(?:{noun}|line|sentence|word|what you think)\b
+{who}\s*,?\s+(?:please\s+|can\s+|could\s+)*(?:share|give me|send me|tell me)\s+(?:your\s+|a\s+|one\s+)*(?:\w+\s+)?(?:{noun}|idea|line|sentence|word|what you think)\b
 {who}.*\b(?:weigh|chime)\s+in\b
 \bhear\s+from\s+{who}
 ^(?:and\s+)?(?:what|how)\s+about\s+{who}\s*[?!.]*$
+^(?:any\s+)?{noun}\s*,?\s+{who}\s*[?!.]*$
 ^(?:please\s+)?ask\s+{who}\s+(?:what|how)\s+they\s+(?:think|feel)\b
 '''
 not = '''

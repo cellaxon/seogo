@@ -479,7 +479,7 @@ the workspace. It goes only forward, and whoever comes next finishes:
 3. The journal `.seogo/local/receive.json` says what goes where: the branch, both commits, and for each
    file its hash before and after. From here on there is no way back, and none is needed.
 4. Each file is renamed into place, the deleted ones last. One that is not what was read in step 2 is a person's and stays. On Windows
-   the file is held from the comparison to the rename; on Linux and macOS the two files take each other's place in one step, and
+   the file is held from the comparison to the rename, so nobody writes into it; an editor that saves by putting a new file in its place can still do so in that moment, and its text is lost. On Linux and macOS the two files take each other's place in one step, and
    what comes out is compared; a new file never replaces one. What is left: a file that is deleted, a file system that cannot do this (there a moment remains between the
    comparison and the rename), and a program that still writes into the file it opened before. Then the branch moves (`git update-ref`), git's
    index follows for these paths, and the journal goes.
@@ -615,6 +615,16 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   two differ, `resource_register` and `seogo check` say so and `seogo commit` leaves the new file out. Nothing
   changes git's index for it. A registered file that belongs in git and that seogo did not write is in no audit entry:
   `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
+- A photo that is [kept](config.md#keeping-a-photo) is read and converted before the write and without a lock, in a process of its own
+  (the hidden command `convert-picture`) with a time limit, one at a time: a picture made to break a decoder breaks nothing else. JPEG and PNG
+  are decoded strictly, and `image-webp` only gets the pixels: all of it is Rust, and the webp of others is never decoded. A PNG is made lossless too, and the
+  smaller one is taken. The webp is decoded again and compared before it counts. It lies in
+  `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
+  seogo leaves there goes an hour later.
+- A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
+  file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
+- What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.
+  Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media` and `_parts` say with `of` which file they are about.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
@@ -653,6 +663,30 @@ An answer never looks like "it is not there" when nobody looked: a `path` outsid
 their names, a `path` that no open file matches gets a `note`, and a root that is missing or a link is in `skipped`.
 The words are the same for a closed place and one that does not exist. Links and closed names inside the open folders
 are not mentioned.
+
+### 2.14 Another name
+
+`node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other PCs move theirs themselves:
+
+- `.seogo/moves/` has one file for each change, in git: who it is about, the words, and for each folder its old and its new path with the paths of the registered files in it, and of every other file that did not go
+  by the rule (the names of photos that nobody registered are otherwise not written into git). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
+- Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two PCs that gave one person two names end in the same place once a person settled the ledger.
+- A move there is one step and replaces nothing. A folder that is somebody else's by now is left alone, said, and looked at again; the change is not marked as done. That is also why a folder without a number cannot be swapped or handed over at once.
+- A chat hears of changes together: the ones that nobody was told of yet, in one message with the last name.
+
+Known limits:
+
+- When seogo is ended just after it told a chat and before it noted that, the chat hears it once more.
+- A given name that is a word too ("Bada", the sea) is changed in the texts of whoever has it, also where the word is meant. The preview shows each line.
+- A link that writes the letters of a file name as `%EC%9C%A4` gets the new folder and keeps the old file name.
+- Grants in `seogo.toml` go by the name of a room. When both the old and the new name are in them, the room has those of the new name from then on. A token belongs to one room, so nobody else gets a right by it.
+
+Known limits of photos and videos:
+
+- A place that is written as text in a webp or GIF (a city, a caption) is not taken for a place; only coordinates are.
+- A picture whose lines are green and black in turn is refused, as its copy looks too different. Nothing is lost.
+- The preview of a video that was taken out can be registered as a picture of its own when its folder is registered again.
+- Two PCs that keep the same photo before they sync make two lines for one file.
 
 ## 3. Context layer
 
@@ -762,13 +796,14 @@ or writes the connection's room may not do, are not listed.
 | `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries that hold every word; when there are none, similar ones with `similar: true` and a `note` | |
 | `node_create` | `type, fields, docs?` | new id, changed files | yes |
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
+| `node_rename` | `changes (id, type?, name?, slug?, words?, fields?), choose?, skip?, past?, scope?, old_pcs?, offset?` | what would change and a code, always; then changed files, memories, what is left | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |
 | `node_restore` | `id, type?, fields?` | reopened | yes |
 | `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
-| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), fields?` | metadata; for many files how many, how many are left and what was skipped | yes |
-| `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?` | metadata | yes |
+| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), checked?, fields?, name?, pictures? (up to 20), media?, preview?` | metadata; for many files how many, how many are left and what was skipped | yes |
+| `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?, preview?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
 | `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC, which pictures to look at first | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |

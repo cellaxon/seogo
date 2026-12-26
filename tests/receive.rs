@@ -555,7 +555,10 @@ fn what_cannot_be_done_file_by_file_is_left_to_git() {
         w.refuses(why);
         // the same for what a person runs, which says how it is done
         let r = sync::sync(&w.fx.ws, false).unwrap();
-        assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("git pull --rebase"), "{r}");
+        let said = r["message"].as_str().unwrap();
+        // (never how to bring in by hand what no PC should get)
+        let there = why.contains("keeps for this PC");
+        assert!(r["ok"] == false && said.contains("git pull --rebase") != there && said.contains("on the PC that made it") == there, "{r}");
         back();
         git(w.a(), &["fetch", "-q", "origin", "+main:refs/remotes/origin/main"]);
         git(w.a(), &["reset", "-q", "--hard", "origin/main"]);
@@ -1071,6 +1074,40 @@ fn a_sync_makes_nobody_wait_while_it_copies() {
     assert_eq!((r["ok"].clone(), writes.try_iter().collect::<Vec<_>>()), (json!(true), vec![Ok(()), Ok(())]), "{r}");
     assert!(w.fx.read("people.jsonl").contains("sync_rebase"), "{r}");
     all_there(&w, &new, "sync");
+}
+
+/// Somebody writes each time the new commit is made. The last time they wait for the
+/// sync, and not the sync for them.
+#[test]
+fn a_sync_ends_where_somebody_always_writes() {
+    let (w, new) = before_the_end();
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    fn next(root: std::path::PathBuf, n: usize, all: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>) {
+        seogo::txn::fault::on("sync_copy", move || {
+            let (tell, done) = std::sync::mpsc::channel();
+            let r = root.clone();
+            let one = std::thread::spawn(move || {
+                let text = format!("round {n}");
+                while note(&Workspace::open(&r, None).unwrap(), &text).is_err() {}
+                let _ = tell.send(());
+            });
+            all.lock().unwrap().push(one);
+            // (the last one is not done before the sync is)
+            let _ = done.recv_timeout(std::time::Duration::from_secs(if n < 3 { 60 } else { 1 }));
+            next(root, n + 1, all);
+        });
+    }
+    next(w.a().to_path_buf(), 1, writes.clone());
+    let r = sync::sync(&w.fx.ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let writes = std::mem::take(&mut *writes.lock().unwrap());
+    // (the last ones are of a look at the result)
+    assert!(r["committed_again"].as_array().is_some_and(|c| c.len() == 2) && writes.len() >= 3, "{r}");
+    writes.into_iter().for_each(|t| t.join().unwrap());
+    let log = w.fx.read("people.jsonl");
+    assert!((1..=3).all(|n| log.contains(&format!("round {n}"))), "{log}");
+    assert_eq!(write::commit(&w.fx.ws, false).unwrap()["ok"], true);
+    all_there(&w, &new, "always");
 }
 
 /// It was ended when the branch was there already, and an older seogo or a person

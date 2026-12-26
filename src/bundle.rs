@@ -3,7 +3,7 @@
 use crate::config::{BundleDef, CaseDef, Config, OnDemand};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
-use crate::util;
+use crate::{names, util};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -356,7 +356,10 @@ impl From<LookupError> for String {
 /// they differ in type, else with an id.
 pub fn resolve_read(g: &Graph, key: &str, types: &[String]) -> Result<usize, LookupError> {
     match g.lookup(key, types) {
-        Lookup::Found(i) => Ok(i),
+        Lookup::Found(i) => {
+            names::note(g.name_note(key, types, i));
+            Ok(i)
+        }
         Lookup::Missing => {
             let what = if types.is_empty() { "node".to_string() } else { types.join("/") };
             Err(LookupError { message: format!("no {what} matches {key:?}"), hint: None, candidates: vec![] })
@@ -391,6 +394,16 @@ pub fn ambiguity(g: &Graph, key: &str, c: &[usize]) -> LookupError {
     LookupError { message: format!("{key:?} is ambiguous: it matches {}{more}; {how}", names.join(", ")), hint: Some(hint), candidates }
 }
 
+/// Who has this name now, or else the only one who had it before: for names in a
+/// text that is older than the change.
+pub fn resolve_former(g: &Graph, key: &str, types: &[String]) -> Option<usize> {
+    let found = match g.lookup_exact(key, types) {
+        Lookup::Missing if !g.formerly(key, types).is_empty() => g.lookup(key, types),
+        l => l,
+    };
+    if let Lookup::Found(i) = found { Some(i) } else { None }
+}
+
 /// Resolve a write target: exact id or registered alias only. On failure the
 /// error lists what a read lookup would have matched, as candidates.
 pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, String> {
@@ -398,6 +411,13 @@ pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, St
     match g.lookup_exact(key, types) {
         Lookup::Found(i) => Ok(i),
         Lookup::Ambiguous(c) => Err(ambiguity(g, key, &c).message),
+        Lookup::Missing if !g.formerly(key, types).is_empty() => {
+            let old = g.formerly(key, types);
+            Err(format!(
+                "{key:?} is a former name, and a write does not take one: now {}. Call again with the id",
+                old.iter().map(label).collect::<Vec<_>>().join(", ")
+            ))
+        }
         Lookup::Missing => {
             let cands: Vec<usize> = match g.lookup(key, types) {
                 Lookup::Found(i) => vec![i],
@@ -464,6 +484,17 @@ fn target_rules(g: &Graph, case: &CaseDef, t: usize) -> (Vec<usize>, Vec<String>
         }
     }
     (found, unknown)
+}
+
+/// Whether what a room is prepared with, apart from the texts of its members, comes from one of
+/// these files: its document, the rules around it, its lists.
+pub fn reads_one_of(cfg: &Config, g: &Graph, t: usize, files: &std::collections::HashSet<&str>) -> bool {
+    let has = |i: usize| g.nodes[i].docs.iter().any(|d| files.contains(d.path.as_str()));
+    cfg.bundles.iter().filter(|b| b.target == g.nodes[t].ty).filter_map(|b| pick_case(b, &g.nodes[t]).ok()).any(|case| {
+        g.nodes[t].doc(&case.target_doc).is_some_and(|d| files.contains(d.path.as_str()))
+            || case.rules.iter().filter_map(|r| rule_node(g, case, r).ok()).chain(target_rules(g, case, t).0).any(has)
+            || case.pick && case.pick_docs.iter().any(|p| files.contains(p.as_str()))
+    })
 }
 
 /// What is wrong in the fields that `rules_from` and `lead_from` read: a name

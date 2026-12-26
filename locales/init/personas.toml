@@ -192,6 +192,6 @@ kinds = [
   # what new pictures are made after: the face, the whole body
   { name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["person"], local_only = false },
   # all others. `local_only` says whether they go into git: `seogo guide photos` asks for it
-  { name = "photo", mode = "link", owner_types = ["person"], fields = ["scene"] },
+  { name = "photo", mode = "link", store = "photos/{_name}/{file}", owner_types = ["person"], fields = ["scene"] },
 ]
 

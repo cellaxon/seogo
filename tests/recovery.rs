@@ -62,6 +62,33 @@ fn a_name_that_is_taken_meanwhile_is_not_written_over() {
     }
 }
 
+/// Two files take each other's place in one step, and what came out is looked at. What
+/// people save in that moment stays, the newest one, also when the program ends there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn what_is_saved_while_two_files_change_places_stays() {
+    for (twice, ends) in [(false, false), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), "before\n").unwrap();
+        let mut plan = Plan::default();
+        plan.put(root, "a.md", Some(b"after\n".to_vec())).unwrap();
+        let (one, two) = (root.join("a.md"), root.join("a.md"));
+        txn::fault::on("txn_swap", move || std::fs::write(one, "first\n").unwrap());
+        txn::fault::on("txn_exchanged", move || {
+            assert!(!ends, "power cut");
+            if twice {
+                std::fs::write(two, "second\n").unwrap();
+            }
+        });
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || Ok(()))));
+        assert!(if ends { r.is_err() } else { r.is_ok_and(|r| r.is_err()) });
+        next_write(root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), if twice { "second\n" } else { "first\n" }, "{twice} {ends}");
+        assert!(!std::fs::read_dir(root).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("tmp")));
+    }
+}
+
 fn edit_journal(dir: &Path, f: impl FnOnce(&mut serde_json::Value)) {
     let p = dir.join("journal.json");
     let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();

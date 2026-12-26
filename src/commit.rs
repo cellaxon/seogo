@@ -607,7 +607,10 @@ pub(crate) fn takes(cfg: &Config, path: &str) -> bool {
 /// keeper is ([`crate::keeper`]) and the rules for private memory
 /// ([`crate::private::rules_in_place`]), and left out they would stop every sync.
 fn commits(ws: &Workspace, cfg: &Config, path: &str) -> bool {
-    takes(cfg, path) || path == ".gitignore" || ws.config_path.strip_prefix(&ws.root).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == path)
+    takes(cfg, path)
+        || path == ".gitignore"
+        || crate::moves::is_file(path)
+        || ws.config_path.strip_prefix(&ws.root).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == path)
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -1157,11 +1160,14 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
         return Ok(json!({"ok": false, "dry_run": dry_run, "error": why}));
     }
     let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
-    let own = include
-        .iter()
-        .map(|(p, _)| p)
-        .find(|p| !takes(cfg, p) && *p != ".gitignore")
-        .map(|p| format!("{p} is committed although [commit] paths does not list it: {} changed who keeps this workspace", crate::keeper::TOOL));
+    let own = include.iter().map(|(p, _)| p).find(|p| !takes(cfg, p) && *p != ".gitignore").map(|p| {
+        let why = if crate::moves::is_file(p) {
+            "the other PCs learn there which folders have another name".into()
+        } else {
+            format!("{} changed who keeps this workspace", crate::keeper::TOOL)
+        };
+        format!("{p} is committed although [commit] paths does not list it: {why}")
+    });
     // the exported entry files: compared with the store, not the audit log
     skipped.extend(memory.skipped);
     if !memory.files.is_empty() {

@@ -22,6 +22,7 @@ the room before an answer, and what to do when a tool fails. Open a new chat aft
 A chat for another room: open a **New Chat** and rename its tab to exactly the name of the room. The bot finds the room by the title that
 `orca bot chats --bot <bot>` shows. Or let seogo open it: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with that name.
 On a new PC `seogo setup --open-chats` does this for every room without a chat; in each the bot answers once.
+After a [changed name](../config.md#changing-a-name) `seogo setup --tell-chats <number>` tells the open chats of its rooms; in each the bot prepares the room again and answers once.
 `seogo doctor` names chats whose title is nearly the name of a room.
 
 By hand:

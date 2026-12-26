@@ -6,6 +6,7 @@
 use crate::config::{Config, ResourceKind, ResourcesConfig};
 use crate::git;
 use crate::graph::{self, Graph, Node};
+use crate::parts::{Entry, entries_of, paths_of};
 use crate::places;
 use crate::store::{Snapshot, Workspace};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -192,7 +193,7 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> Vec<String> {
 
 pub(crate) fn found(s: &Snapshot, ws: &Workspace) -> Found {
     let files = in_use(&s.cfg, &s.graph, |_| true);
-    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
+    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(e, k)| (e.path.as_str(), *k)).collect();
     if files.is_empty() {
         return Found::default();
     }
@@ -202,12 +203,14 @@ pub(crate) fn found(s: &Snapshot, ws: &Workspace) -> Found {
     }
 }
 
-/// The registered files in use whose kind says something of git.
-fn in_use<'a>(cfg: &'a Config, graph: &'a Graph, which: impl Fn(&ResourceKind) -> bool) -> Vec<(String, &'a ResourceKind, &'a Node)> {
+/// The registered files in use whose kind says something of git, with what belongs to
+/// them.
+fn in_use<'a>(cfg: &'a Config, graph: &'a Graph, which: impl Fn(&ResourceKind) -> bool) -> Vec<(Entry, &'a ResourceKind)> {
     let Some(rc) = &cfg.resources else { return Vec::new() };
     let of = |n: &Node| wanted(rc, &n.get_str("kind")).filter(|k| which(k));
     let active = graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
-    active.filter_map(|n| Some((n.get_str("path"), of(n)?, n))).filter(|(p, ..)| crate::txn::plain_path(p).is_ok()).collect()
+    let all = active.filter_map(|n| Some((entries_of(n), of(n)?))).flat_map(|(all, k)| all.into_iter().map(move |e| (e, k)));
+    all.filter(|(e, _)| crate::txn::plain_path(&e.path).is_ok()).collect()
 }
 
 /// Why a file is not put into git although it is registered.
@@ -231,20 +234,20 @@ pub(crate) fn absent(ws: &Workspace, cfg: &Config) -> Result<Vec<Absent>, String
     let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(which)) else { return Ok(Vec::new()) };
     let graph = graph::resources(ws, rc)?;
     let all = in_use(cfg, &graph, which);
-    let files: Vec<(&str, &ResourceKind)> = all.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
+    let files: Vec<(&str, &ResourceKind)> = all.iter().map(|(e, k)| (e.path.as_str(), *k)).collect();
     if files.is_empty() {
         return Ok(Vec::new());
     }
     let w = look(None, ws, &files)?;
     let mut left: HashMap<&str, bool> = w.absent.into_iter().map(|p| (p, false)).chain(w.taken_out.into_iter().map(|p| (p, true))).collect();
-    let one = |(p, k, n): &(String, &ResourceKind, &Node)| {
+    let one = |(e, k): &(Entry, &ResourceKind)| {
         // (two lines may name one file)
-        left.remove(p.as_str()).map(|taken_out| Absent {
-            path: p.clone(),
+        left.remove(e.path.as_str()).map(|taken_out| Absent {
+            path: e.path.clone(),
             taken_out,
             kind: k.name.clone(),
-            sha256: n.get_str("sha256"),
-            bytes: n.get_str("bytes").parse().unwrap_or(0),
+            sha256: e.sha256.clone(),
+            bytes: e.bytes.parse().unwrap_or(0),
         })
     };
     Ok(all.iter().filter_map(one).collect())
@@ -275,6 +278,35 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 
+/// Whether git leaves out a new file of a kind with `local_only = true`, asked
+/// before it is written. `pattern`: the places of all such files. A folder that is
+/// in no repository has nothing to leave out.
+pub(crate) fn stays_out(ws: &Workspace, kind: &ResourceKind, file: &str, pattern: &str) -> Result<(), String> {
+    if !ws.root.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(());
+    }
+    let look = git::within(LIMIT, || look(None, ws, &[(file, kind)]));
+    let w = look.map_err(|e| {
+        format!(
+            "files of the kind {} stay out of git (local_only = true), and git could not be asked whether it leaves this one out ({e}); nothing was kept",
+            kind.name
+        )
+    })?;
+    if !w.waiting.is_empty() {
+        return Err(format!(
+            "files of the kind {} stay out of git (local_only = true). There is a rule for that in .seogo/setup.toml, but it is not in place yet, so `git add` would take the file; nothing was kept. Run `seogo setup --apply` (`seogo setup` alone shows what it will do), then call again",
+            kind.name
+        ));
+    }
+    if !w.open.is_empty() || !w.tracked.is_empty() {
+        return Err(format!(
+            "files of the kind {} stay out of git (local_only = true), but nothing keeps git from taking {file}; nothing was kept. Add to .seogo/setup.toml: [[resources.tracking]] path = \"{pattern}\", store = \"exclude\"; then `seogo setup --apply`, then call again",
+            kind.name
+        ));
+    }
+    Ok(())
+}
+
 /// The registered files that stay out of git, used or archived.
 pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
@@ -282,7 +314,7 @@ pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
     Ok(graph::resources(ws, rc)?
         .of_type(&rc.node_type)
         .filter(|(_, n)| wanted(rc, &n.get_str("kind")).is_some_and(|k| k.local_only == Some(true)))
-        .map(|(_, n)| n.get_str("path"))
+        .flat_map(|(_, n)| paths_of(n))
         .collect())
 }
 
@@ -328,5 +360,5 @@ pub(crate) fn gone(ws: &Workspace, cfg: &Config, written: bool) -> Option<String
 pub(crate) fn secret(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
     let Some(rc) = &cfg.resources else { return Ok(HashSet::new()) };
-    Ok(graph::resources(ws, rc)?.of_type(&rc.node_type).map(|(_, n)| n.get_str("path")).filter(|p| crate::files::private(p)).collect())
+    Ok(graph::resources(ws, rc)?.of_type(&rc.node_type).flat_map(|(_, n)| paths_of(n)).filter(|p| crate::files::private(p)).collect())
 }

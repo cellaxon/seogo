@@ -182,6 +182,7 @@ impl Text {
                 if private > 0 { format!("{s} {}", self.n("check_private", private)) } else { s }
             }
             "mirror_failed" | "receive_refused" => self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]),
+            "chats_old_name" => self.say(&what, &[("n", number(&a["count"]).to_string()), ("commands", value_str(&a["detail"]))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
     }

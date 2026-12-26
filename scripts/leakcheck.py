@@ -78,11 +78,12 @@ HANGUL_OK_FILES = (
     "locales/init/ko/closed/unknown.md",
     "locales/init/ko/personal/ask.md",
     "locales/init/ko/personal/unknown.md",
-    # what `seogo setup --connect` and `--open-chat` write in Korean
+    # what `seogo setup --connect` and `--open-chat` write in Korean, and what `--tell-chats` sends
     "adapters/orca/hello.ko.md",
     "adapters/orca/nightly.ko.md",
     "adapters/orca/people.ko.md",
     "adapters/orca/plain.ko.md",
+    "adapters/orca/renamed.ko.md",
 )
 # README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
 HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")

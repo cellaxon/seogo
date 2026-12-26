@@ -20,16 +20,22 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
   answer names such files (`left`). `git pull` still deletes them.
 - **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
-  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs.
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs. Where somebody writes every few seconds it lets
+  them wait the third time, so it ends.
 - **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
 - `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
+- A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
 - An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
+- `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
+- A full disk is said as that. The hint was to look for another name.
+- `purge` of a copy over 64 MiB is refused at once, with what to do instead. It took three times its size in memory and failed.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ### Changed
 
+- `max_bytes` in `[resources]` is only about files that are copied. One that is registered where it lies may have any size. A big copy no longer goes through memory: 200 MB were refused before, whatever the limit.
 - **`seogo commit` stops when the list of registered files is broken or gone** and a kind has `local_only = true`: a photo that is to stay out of git could get in.
   [config.md](docs/config.md#resources).
 - **A person without a style document no longer stops the room.** With `require_docs = true` only the first of `docs` is needed: without it nobody knows who
@@ -38,6 +44,19 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
+  every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. A whole name that is one word ("Home")
+  is asked about where it may be just that word. Other PCs move the photos that git does not have by themselves, by a list of the old and new paths, and never over another file. [config.md](docs/config.md#changing-a-name).
+- **Open chats hear of a changed name.** `next` in the answer of `node_rename` is a command that tells the open chats of its rooms to prepare the room again; the yes to the new name counts
+  for that too. `seogo summary` names what is left, also on the other PCs. [config.md](docs/config.md#changing-a-name).
+- **"Keep this photo" in one call.** `resource_register` with `source` makes a smaller copy (webp) of a photo, also of one from the chat, gives it a name and a folder, registers it and writes down
+  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. When it is registered but its file is not on this PC, it goes back to its place, or the answer says that it is not kept. The original stays where it is. Up to 20 at once
+  (`pictures`). It needs a `store` in the kind. [config.md](docs/config.md#keeping-a-photo).
+- **Videos.** A folder of videos is registered as videos (`media="video"`; before, only the pictures in it got in), with their length and size (mp4, m4v, mov, webm; `where` takes `media.seconds`), a description that is
+  checked like that of a picture, and `preview`, a small picture that others made of the file. The preview goes along when a name changes and stays out of git with its video. "Keep this video" copies one in one call.
+  [config.md](docs/config.md#videos).
+- The hook `on_change` gets the number, kind and path of newly registered files.
+- **People are found by a former name**, with a note who it is now. A message that calls somebody by the old name reaches them.
 - **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
   folder a question to everyone ("What does everyone think?", "What do you guys think?") brings everyone in the room, and three people in a room of more than five. A task ("translate all comments") is still done by one. Rooms you have stay as they are; one line in the
   room's document turns it on. [config.md](docs/config.md#who-speaks).
@@ -62,6 +81,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   window is closed or the command is ended with all it started, and a run that was cut off goes on when it is called again. One that hangs is said after two minutes, with how to end it and go on. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
   Servers started by hand and stdio servers are named and left alone. A server that was told to end is never left off without a word: it is waited for and
   started again, and one that does not answer at the end is named with the command that starts it. The plan says whether it was checked who built the program. On macOS it replaces the program and says how to restart. [README](README.md#quick-start).
+  An installed file that another program has open for a moment is waited for, and nothing is put over one that stays unreadable. When the plan is not the same any more, it says what is different.
 - **The installers take over from an installed seogo** with `seogo update`, so also 0.4.0 and 0.3.x are upgraded by the usual line. Without a terminal they install
   nothing, print the plan and end with an error; a script that only wants the files uses `-ProgramOnly` or `--program-only`. They check the attestation when `gh` is logged in, and refuse to put an older version
   over a newer one (`-Older` and `--older` do it).

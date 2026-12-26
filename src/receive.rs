@@ -180,8 +180,16 @@ pub(crate) fn bring(ws: &Workspace, next: Next, tool: &str, up: &str, tracking: 
     let here = in_workspace(root, &next.files)?;
     let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": tool, "targets": [up], "pulled": here});
     txn::append_audit(root, &ws.config()?.write.audit_log, &entry)?;
-    let done = swap::begin(root, next.ready, tracking, next.moved);
+    let mut done = swap::begin(root, next.ready, tracking, next.moved);
     ws.invalidate();
+    if let Ok(d) = &mut done {
+        // files that git does not have go after a folder that got another name
+        d.follow = match ws.config().and_then(|cfg| crate::moves::settle(root, &cfg)) {
+            Ok(s) => crate::moves::said(ws, &s),
+            Err(e) => Some(e),
+        };
+        ws.invalidate();
+    }
     done
 }
 
@@ -191,9 +199,10 @@ pub(crate) fn in_workspace(root: &Path, paths: &[String]) -> Result<Vec<String>,
     Ok(paths.iter().filter_map(|p| p.strip_prefix(&prefix)).map(String::from).collect())
 }
 
-/// What a person can do about [`Got::Unfit`]. (What cannot be on Windows says it itself.)
+/// What a person can do about [`Got::Unfit`]. (A name that no folder should get says itself
+/// that it is put right where it was made: git by hand would only bring it here.)
 pub(crate) fn by_hand(why: &str) -> &'static str {
-    if why.contains("cannot be on Windows") { "" } else { "; `git pull --rebase` by hand does it" }
+    if why.ends_with("on the PC that made it") { "" } else { "; `git pull --rebase` by hand does it" }
 }
 
 /// Said of files that stay although git has them no more.
@@ -501,6 +510,7 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
             note["left"] = json!(done.left);
             tell(left_note(&done.left));
         }
+        done.follow.iter().for_each(|f| tell(f.clone()));
         if !done.theirs.is_empty() {
             tell(theirs_note(&done.theirs));
         }
@@ -676,6 +686,7 @@ pub(crate) fn tick(ws: &Arc<Workspace>, now: i64) {
         let _ = swap::go_on(root, Duration::ZERO);
         return;
     }
+    let _ = crate::moves::tidy(ws, Duration::ZERO);
     let Ok(Some(minutes)) = every(root) else { return };
     let s = state(root);
     // (a clock that was set back says nothing)

@@ -706,7 +706,7 @@ fn kill(pid: u32) {
 /// `<name>.pid` the process it has. `disabled`: somebody turned it off. `ends_after_ms`: how long that takes to end.
 /// `asks_fail`: so many questions whether it runs fail after it was told to.
 #[cfg(feature = "fault-injection")]
-mod test {
+pub mod test {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -738,10 +738,14 @@ mod test {
     }
 
     pub fn pid(dir: &Path, s: &Server) -> Option<u32> {
-        let file = dir.join(format!("{}.pid", s.name));
-        let pid = std::fs::read_to_string(&file).ok()?.trim().parse().ok()?;
+        noted(&dir.join(format!("{}.pid", s.name)))
+    }
+
+    /// The process whose number is in `file`, unless that is a later one.
+    pub fn noted(file: &Path) -> Option<u32> {
+        let pid = std::fs::read_to_string(file).ok()?.trim().parse().ok()?;
         #[cfg(windows)]
-        if began_after(pid, std::fs::metadata(&file).ok()?.modified().ok()?) {
+        if began_after(pid, std::fs::metadata(file).ok()?.modified().ok()?) {
             return None;
         }
         Some(pid)

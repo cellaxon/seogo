@@ -10,7 +10,7 @@ use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
 use crate::store::{Workspace, going_on};
-use crate::{catalog, files, pictures, resources, tools, wiki, write};
+use crate::{catalog, files, keep, pictures, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -403,6 +403,31 @@ write_req! {
 }
 
 write_req! {
+    pub struct NodeRenameReq {
+        /// Who gets another name, all in one call (up to 20; two who swap names must be together).
+        pub changes: Vec<crate::rename::Change>,
+        /// Numbers of the places in `choose` to change too, or "all" or "none".
+        #[serde(default)]
+        pub choose: Option<Value>,
+        /// Files, folders and memory ids that stay as they are.
+        #[serde(default)]
+        pub skip: Vec<String>,
+        /// Records of the past to change as well: paths, or "dated" for all of them.
+        #[serde(default)]
+        pub past: Vec<String>,
+        /// "memory": change only the memories on this PC, by a change of the name that came from another PC.
+        #[serde(default)]
+        pub scope: Option<String>,
+        /// The user says that every other PC has synced (or has a seogo that moves files outside git): go on where the answer asked for that.
+        #[serde(default)]
+        pub old_pcs: bool,
+        /// Go on in the long lists of the answer.
+        #[serde(default)]
+        pub offset: Option<usize>,
+    }
+}
+
+write_req! {
     pub struct KeeperReq {
         /// The new keeper: exact id or alias of a person who works now.
         pub id: String,
@@ -459,22 +484,55 @@ write_req! {
         #[serde(default)]
         pub id: Option<String>,
         pub kind: String,
-        /// Workspace-relative path (link kinds). A folder (its images) or a pattern like
+        /// Workspace-relative path (link kinds). A folder or a pattern like
         /// "photos/ada/*cafe*" registers many at once: up to 500 a call, `left` says how many remain.
         #[serde(default)]
         pub path: Option<String>,
+        /// Which files of a folder or pattern: "image", "video", "audio" or "pdf". Without it those the kind has already, else images.
+        #[serde(default)]
+        pub media: Option<String>,
+        /// A small picture that others made of the file, e.g. of a video: its path. For many files a pattern: "{dir}/thumbs/{stem}.webp".
+        #[serde(default)]
+        pub preview: Option<String>,
         /// Name of a catalog: register the files it lists, for the owners it names.
         #[serde(default)]
         pub catalog: Option<String>,
         /// Values for the fields of the kind (workspace_types: resource_kinds), e.g. {"scene": "cafe"}.
         #[serde(default)]
         pub fields: Map<String, Value>,
-        /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
+        /// A new file to keep a copy of (kinds with mode copy or `keeps`): workspace-relative, or absolute inside `[resources] import_roots`.
         #[serde(default)]
         pub source: Option<String>,
+        /// A short name for the file of a kept picture; else the name of the original.
+        #[serde(default)]
+        pub name: Option<String>,
+        /// What it shows.
         #[serde(default)]
         pub text: String,
+        /// true: you opened the picture (of a video: looked at stills of all of it) and `text` is what it shows.
+        #[serde(default)]
+        pub checked: bool,
+        /// Up to 20 pictures to keep at once, instead of source; id and fields count for those without their own.
+        #[serde(default)]
+        pub pictures: Vec<PictureReq>,
     }
+}
+
+/// One of the pictures to keep.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PictureReq {
+    pub source: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default)]
+    pub fields: Map<String, Value>,
 }
 
 write_req! {
@@ -491,6 +549,9 @@ write_req! {
         /// Changed values of the fields of the kind.
         #[serde(default)]
         pub fields: Map<String, Value>,
+        /// Path of a small picture of the file, as in resource_register; with `ids` a pattern. "" takes it away.
+        #[serde(default)]
+        pub preview: Option<String>,
         /// "active" brings an archived file back.
         #[serde(default)]
         pub status: Option<String>,
@@ -706,8 +767,12 @@ write_req! {
 
 // ------------------------------------------------------------------ answers
 
-/// Compact JSON.
-fn ok(v: Value) -> Result<String, String> {
+/// Compact JSON, with what there is to say about names that were asked for.
+fn ok(mut v: Value) -> Result<String, String> {
+    let names = crate::names::noted();
+    if let Some(o) = v.as_object_mut().filter(|_| !names.is_empty()) {
+        o.insert("name_note".into(), json!(names.join("; ")));
+    }
     Ok(serde_json::to_string(&v).unwrap())
 }
 
@@ -740,6 +805,8 @@ pub fn error_json(message: &str) -> String {
         ("conflict", "the target changed since it was read; read it again and retry")
     } else if has(&[crate::txn::HELD]) {
         ("busy", "close the file in the program that has it open (an editor, a backup, a viewer), then send the same request again")
+    } else if has(&["no space left", "not enough space", "os error 112)", "disk full", "database or disk is full"]) {
+        ("unavailable", "the disk of this PC is full and nothing was written: tell the user, free some space, then send the same request again")
     } else if has(&["protected path"]) {
         ("forbidden_path", "this path is never written by seogo tools")
     } else if has(&["timed out"]) {
@@ -1090,7 +1157,10 @@ impl Seogo {
         if self.hooks.on_change.is_empty() {
             return;
         }
-        let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        let mut v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        if tool == "resource_register" {
+            v["resources"] = write::registered(&self.ws, answer);
+        }
         let (root, argv) = (self.ws.root.clone(), self.hooks.on_change.clone());
         let run = move || crate::schedule::spawn_hook(&root, argv, "SEOGO_CHANGE", v.to_string());
         // a hook looks at the files: it has to wait for them
@@ -1366,13 +1436,15 @@ impl Seogo {
                 // the card comes whole: only behind it the two texts are the same
                 let max = if max == 0 { 0 } else { max.max(c.card) };
                 let (part, next) = text_part(&c.text, r.offset.unwrap_or(0), max);
-                Ok(match next.map(|n| c.steady_offset(n)) {
+                let names: String = crate::names::noted().iter().map(|n| format!("\n<!-- seogo: {} -->\n", n.replace("--", "-"))).collect();
+                let text = match next.map(|n| c.steady_offset(n)) {
                     None => part.to_string(),
                     Some(n) => format!(
                         "{part}\n<!-- seogo: truncated at byte {n} of {}. Call context_bundle again with {same} and offset={n} for the rest, or mode=\"toc\". -->\n",
                         c.steady.len()
                     ),
-                })
+                };
+                Ok(text + &names)
             }
             m => Err(fail(format!("mode must be \"full\", \"toc\" or \"size\", not {m:?}"))),
         }
@@ -1539,12 +1611,51 @@ impl Seogo {
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
         let tool = "node_update";
         let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &r.date);
+        let renames = !r.replace && crate::rename::is_name(&self.ws, &ty, r.fields.keys());
         let v = if r.replace {
             write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
         } else {
             write::node_update(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
         };
+        let v = v.map(|mut v| {
+            if renames {
+                v["rename_hint"] = json!("only this field changes. node_rename changes the name in the folder, the photos, the texts and the memories too");
+            }
+            v
+        });
         self.wrote(&c, tool, r.diff, v)
+    }
+
+    #[tool(
+        description = "Give people, rooms or other nodes another name everywhere: fields, folder, photos and files named after them, texts, registry and memories; the id stays. Nothing is written before `confirm`. First call: id, name and slug; the answer lists every word that is part of the name and what is still open. Show the user those words and places, then call with all of `words` and, for the numbered places, `choose`. That answer has the code; ask once, then call the same with `confirm`.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn node_rename(&self, Parameters(r): Parameters<NodeRenameReq>) -> Result<String, String> {
+        let who = r.who();
+        let mut c = None;
+        for x in &r.changes {
+            let ty = self.node_type_of(&x.id, x.ty.as_deref()).map_err(fail)?;
+            c = Some(self.auth("persona", Some(&ty), &who, true).map_err(fail)?);
+        }
+        let c = c.ok_or_else(|| fail("changes needs at least one entry with id and what is to change".into()))?;
+        let tool = crate::rename::TOOL;
+        let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &None);
+        let req = crate::rename::Req {
+            changes: r.changes,
+            choose: r.choose,
+            skip: r.skip,
+            past: r.past,
+            scope: r.scope,
+            old_pcs: r.old_pcs,
+            offset: r.offset.unwrap_or(0),
+        };
+        let may = |g: &str, t: Option<&str>| self.auth(g, t, &who, true).map(|_| ());
+        let mut v = crate::rename::rename(&self.ws, &req, &may, &o).map_err(fail)?;
+        if v["ok"] == true {
+            self.changed(&c, tool, &v["changed"], &v);
+        }
+        crate::rename::shorten(&mut v);
+        ok(dry_view(v, r.diff))
     }
 
     #[tool(
@@ -1599,7 +1710,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images or videos, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
@@ -1607,16 +1718,45 @@ impl Seogo {
         let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm, &None);
         let many = |from| {
             let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
-            resources::register_many(&self.ws, &m, &o, resources::READING)
+            resources::register_some(&self.ws, &m, resources::Which { media: r.media.as_deref(), preview: r.preview.as_deref() }, &o, resources::READING)
         };
+        let keeps = || self.ws.config().is_ok_and(|c| c.resources.as_ref().is_some_and(|rc| rc.kinds.iter().any(|k| k.name == r.kind && k.mode == "link")));
+        if r.checked && (r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
+            return Err(fail("checked is for one picture or video at a time".into()));
+        }
+        if r.media.is_some() && !(r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
+            return Err(fail("media is for a folder or a pattern as path".into()));
+        }
+        if r.preview.is_some() && !r.pictures.is_empty() {
+            return Err(fail("preview is for one video at a time (source), not for pictures".into()));
+        }
         let v = match (&r.catalog, &r.path, &r.source, &r.id) {
+            (None, None, None, id) if !r.pictures.is_empty() => {
+                let all: Vec<Map<String, Value>> =
+                    r.pictures.iter().map(|p| r.fields.iter().chain(&p.fields).map(|(k, v)| (k.clone(), v.clone())).collect()).collect();
+                let one = |(p, fields)| -> Option<keep::Picture> {
+                    let p: &PictureReq = p;
+                    let owner = p.id.as_deref().or(id.as_deref())?;
+                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields, preview: None })
+                };
+                let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
+                pictures
+                    .ok_or("give the owner as `id`, of each picture or of all".to_string())
+                    .and_then(|p| keep::keep(&self.ws, &r.kind, &p, true, &o, resources::READING))
+            }
+            _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
+            (None, None, Some(source), Some(id)) if keeps() => {
+                let (name, preview) = (r.name.as_deref(), r.preview.as_deref());
+                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview };
+                keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
+            }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
             (Some(_), ..) => Err("catalog: give no path and no source with it".into()),
             (None, Some(path), None, _) if resources::is_many(&self.ws, path) => many(resources::From::Files(path)),
             (None, _, _, None) => Err("give the owner as `id`".into()),
             (None, path, source, Some(id)) => {
                 let a = write::RegisterArgs { owner: id, kind: &r.kind, path: path.as_deref(), source: source.as_deref(), description: &r.text };
-                write::resource_register_with(&self.ws, &a, &r.fields, &o)
+                write::resource_register_as(&self.ws, &a, &write::Also { fields: Some(&r.fields), checked: r.checked, preview: r.preview.as_deref() }, &o)
             }
         };
         self.wrote(&c, "resource_register", r.diff, v)
@@ -1639,6 +1779,7 @@ impl Seogo {
             add: r.add.as_deref(),
             checked: r.checked,
             expect_sha: r.expect_sha.as_deref(),
+            preview: r.preview.as_deref(),
         };
         self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
@@ -1654,7 +1795,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) in your answer. Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
@@ -1996,6 +2137,14 @@ impl Seogo {
             let needs = crate::undo::needs(&self.ws, &s("id").unwrap_or_default())?;
             return needs.into_iter().try_for_each(|(g, t)| self.auth(&g, t.as_deref(), &who, true).map(|_| ()));
         }
+        if tool == crate::rename::TOOL {
+            for x in args.get("changes").and_then(Value::as_array).into_iter().flatten() {
+                // (by its old name it is not found any more)
+                let ty = x["type"].as_str().map(String::from).or_else(|| self.node_type_of(x["id"].as_str()?, None).ok());
+                self.auth("persona", ty.as_deref(), &who, true)?;
+            }
+            return Ok(());
+        }
         self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
     }
 
@@ -2073,6 +2222,8 @@ impl Seogo {
             let _ = &tool;
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
+            // (of a call before, on this thread)
+            crate::names::noted();
             // a lookup may run again, see below
             let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
@@ -2389,6 +2540,7 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
         }
     }
     let http = attempt.is_some();
+    keep::sweep(&ws.root);
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
@@ -2410,6 +2562,12 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             }
             Err(e) => eprintln!("seogo: {e}"),
         }
+    }
+    if cfg.write.enabled
+        && !second
+        && let Some(n) = crate::moves::tidy(&ws, std::time::Duration::ZERO)
+    {
+        eprintln!("seogo: {n}");
     }
     let ws = Arc::new(ws);
     let log = crate::calllog::CallLog::open_default().map(Arc::new);

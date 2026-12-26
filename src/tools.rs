@@ -15,16 +15,23 @@ pub fn snap(ws: &Workspace) -> Result<Arc<Snapshot>, String> {
     ws.snapshot()
 }
 
+/// What the registry of files notes for seogo itself.
+const NOTES: [&str; 4] = [crate::pictures::CHECKED, crate::keep::FROM, crate::media::MEDIA, crate::parts::PARTS];
+
 pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_rel: bool) -> Value {
     let n = &g.nodes[i];
     let mut f = Map::new();
     for (k, v) in &n.fields {
-        // (told as `checked` and `checked_by`)
-        if fields.contains(k) || (fields.is_empty() && k != crate::pictures::CHECKED) {
+        // (told as `checked`, `media` and `preview`)
+        if fields.contains(k) || (fields.is_empty() && !NOTES.contains(&k.as_str())) {
             f.insert(k.clone(), v.clone());
         }
     }
     let mut out = json!({"type": n.ty, "id": n.id, "label": n.label, "fields": f});
+    let old = g.former_names(i);
+    if !old.is_empty() && (fields.is_empty() || fields.iter().any(|f| f == "former_names")) {
+        out["former_names"] = json!(old);
+    }
     // a section whose id was repeated in its file: say so where it is read
     if let Some(note) = g.notes.get(&i) {
         out["warning"] = json!(note);
@@ -157,6 +164,7 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
     match g.lookup(id, &types) {
         Lookup::Found(i) => {
+            crate::names::note(g.name_note(id, &types, i));
             let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
             let mut v = node_json(g, i, fields, &docs, true);
             presence(ws, &s, i, &mut v);
@@ -343,7 +351,28 @@ pub fn related_of_type(
         }
         frontier = next;
     }
-    Ok(json!({"from": {"type": g.nodes[start].ty, "id": g.nodes[start].id, "label": g.nodes[start].label}, "count": out.len(), "related": out}))
+    let hint = match rel {
+        Some(rel) if out.is_empty() => why_none(&s, start, rel, dir == Some(true)),
+        _ => None,
+    };
+    let mut v = json!({"from": {"type": g.nodes[start].ty, "id": g.nodes[start].id, "label": g.nodes[start].label}, "count": out.len(), "related": out});
+    if let Some(h) = hint {
+        v["hint"] = json!(h);
+    }
+    Ok(v)
+}
+
+/// Why a node has nothing of this relation, when the question itself is the reason.
+fn why_none(s: &Snapshot, node: usize, rel: &str, outgoing: bool) -> Option<String> {
+    let g = &s.graph;
+    let has = |list: &[usize]| list.iter().filter(|e| g.edges[**e].rel == rel).count();
+    let (n, call) = if outgoing { (has(&g.inc[node]), format!("<-{rel}")) } else { (has(&g.out[node]), rel.to_string()) };
+    if n > 0 {
+        return Some(format!("this relation goes the other way here, to {n} node(s): call it with relation={call:?}"));
+    }
+    let known: std::collections::BTreeSet<&str> = s.cfg.relations.iter().map(|r| r.name()).chain(g.edges.iter().map(|e| e.rel.as_str())).collect();
+    let names = known.iter().copied().collect::<Vec<_>>().join(", ");
+    (!known.contains(rel)).then(|| format!("there is no relation {rel:?} here (known: {names}; \"<-\" before a name asks the other way)"))
 }
 
 pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {

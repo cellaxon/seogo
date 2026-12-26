@@ -2111,10 +2111,14 @@ fn seogo_read(a: &Path, env: &[(&str, &Path)]) -> (std::process::Child, std::syn
 }
 
 /// `cond` within half a minute.
-fn soon(mut cond: impl FnMut() -> bool) -> bool {
+fn soon(cond: impl FnMut() -> bool) -> bool {
+    within(30, cond)
+}
+
+fn within(secs: u64, mut cond: impl FnMut() -> bool) -> bool {
     let start = std::time::Instant::now();
     while !cond() {
-        if start.elapsed().as_secs() >= 30 {
+        if start.elapsed().as_secs() >= secs {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2364,7 +2368,8 @@ fn a_rebase_that_runs_when_seogo_is_ended_does_not_touch_the_folder() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let started = soon(|| a.join(".git/writing").exists());
+    // (all of a sync comes before it: on a busy PC that took more than half a minute)
+    let started = within(120, || a.join(".git/writing").exists());
     seogo.kill().unwrap();
     seogo.wait().unwrap();
     assert!(started, "the rebase did not start");

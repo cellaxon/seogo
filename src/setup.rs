@@ -422,7 +422,7 @@ fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String>
         && let Some(rc) = &cfg.resources
     {
         for (_, n) in s.graph.of_type(&rc.node_type) {
-            m.insert(n.get_str("path"), n.get_str("kind"));
+            m.extend(crate::parts::paths_of(n).into_iter().map(|p| (p, n.get_str("kind"))));
         }
     }
     m
@@ -675,6 +675,10 @@ pub fn allow_private_mirror(ws: &Workspace, yes: bool) -> Result<Value, String> 
 /// [`mirror`] with this folder.
 pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compare: bool) -> Result<Value, String> {
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
+    if !dry_run {
+        crate::moves::settle_mirror(&ws.root, &*ws.config()?, dir);
+    }
+    let behind = crate::moves::left_behind(&ws.root, &*ws.config()?);
     let mut up = Vec::new();
     let mut down = Vec::new();
     let mut differ = Vec::new();
@@ -746,7 +750,8 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
         if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() || waits(&rel) || private(&rel) {
             continue;
         }
-        if crate::txn::protected(&rel, &protected).is_some() {
+        // (its folder has another name by now, and the new place was not free)
+        if crate::txn::protected(&rel, &protected).is_some() || behind.iter().any(|b| crate::config::in_folder(&rel, b)) {
             continue;
         }
         let copied = crate::txn::safe_path(&ws.root, &rel).and_then(|dst| if dry_run { Ok(None) } else { copy_new(&dir.join(&rel), &dst).map(Some) });

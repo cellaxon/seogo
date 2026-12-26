@@ -285,7 +285,7 @@ pub fn member(g: &Graph, all: &[usize], name: &str) -> Option<usize> {
     let by_id = all.iter().copied().find(|i| g.nodes[*i].id == name);
     by_id.or_else(|| {
         let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-        bundle::resolve_exact(g, name, &types).ok().filter(|i| all.contains(i))
+        bundle::resolve_former(g, name, &types).filter(|i| all.contains(i))
     })
 }
 

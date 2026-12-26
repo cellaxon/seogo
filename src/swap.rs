@@ -114,7 +114,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
     // (on Linux too: another PC of theirs may take capitals for the same)
     let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?).to_lowercase();
     if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path.to_lowercase())) {
-        return Ok(Some(format!("{} is in the folder that seogo keeps for this PC alone", c.path)));
+        return Ok(Some(format!("{} is in the folder that seogo keeps for this PC alone; take it out on the PC that made it", c.path)));
     }
     for c in changes {
         for (mode, _) in c.old.iter().chain(&c.new) {
@@ -123,6 +123,9 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
                 "160000" => return Ok(Some(format!("{} is a submodule", c.path))),
                 _ => {}
             }
+        }
+        if let Err(e) = txn::plain_path(&c.path) {
+            return Ok(Some(format!("{e}; give it another name on the PC that made it")));
         }
         if let Err(e) = txn::safe_path(top, &c.path) {
             return Ok(Some(e));
@@ -390,6 +393,8 @@ pub(crate) struct Done {
     pub theirs: Vec<String>,
     /// Out of git, and still in the folder.
     pub left: Vec<String>,
+    /// What became of files that git does not have when a folder got another name.
+    pub follow: Option<String>,
 }
 
 /// Look at the folder once more and then change it. The caller has the writer lock.
@@ -565,7 +570,7 @@ pub(crate) fn finish(root: &Path) -> Result<Done, String> {
         return Err(format!("nothing was written: {why}"));
     }
     let top = top(root)?;
-    let mut done = Done { theirs: Vec::new(), left: j.left.clone() };
+    let mut done = Done { left: j.left.clone(), ..Default::default() };
     // once the branch is there, the files are too, and what they hold is somebody's
     if !has(root, &j, &git(root, &["rev-parse", "HEAD"])?) {
         let dir = txn::local_folder(root, &[STAGED], false)?;

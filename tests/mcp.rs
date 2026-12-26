@@ -122,6 +122,12 @@ fn stdio_lists_tools_and_answers_reads() {
     assert!(v["related"].as_array().unwrap().iter().all(|r| r["direction"] == "in"));
     let v = s.call("node_related", json!({"id": "01", "relation": "in_room"})).unwrap();
     assert_eq!(v["count"], 0, "outgoing only: {v}");
+    assert!(v["hint"].as_str().unwrap().contains("relation=\"<-in_room\""), "{v}");
+    let v = s.call("node_related", json!({"id": "0001", "relation": "<-in_room"})).unwrap();
+    assert!(v["count"] == 0 && v["hint"].as_str().unwrap().contains("relation=\"in_room\""), "{v}");
+    let v = s.call("node_related", json!({"id": "01", "relation": "members"})).unwrap();
+    assert!(v["count"] == 0 && v["hint"].as_str().unwrap().contains("known: ") && v["hint"].as_str().unwrap().contains("in_room"), "{v}");
+    assert!(s.call("node_related", json!({"id": "01", "type": "room", "relation": "<-in_room"})).unwrap()["hint"].is_null());
     let t = std::time::Instant::now();
     s.call("node_related", json!({"id": "01", "depth": 1_000_000})).unwrap();
     assert!(t.elapsed() < Duration::from_secs(2));
@@ -1137,6 +1143,10 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     };
     let v = s.call("resource_register", with(json!({"id": "0001", "path": "media", "fields": {"scene": "cafe"}}))).unwrap();
     assert_eq!((&v["registered"], &v["left"]), (&json!(2), &json!(0)), "{v}");
+    // one big file as well
+    fx.write("big/4.png", "4");
+    let v = s.call("resource_register", with(json!({"id": "0001", "path": "big/4.png"}))).unwrap();
+    assert!(v["ok"] == true && v["id"].is_string(), "{v}");
     let v = s.call("resource_list", json!({"kind": "photo", "where": {"scene": "cafe"}, "limit": 1})).unwrap();
     assert_eq!((&v["matches"], &v["count"], &v["next"]["offset"]), (&json!(2), &json!(1), &json!(1)), "{v}");
     // only what is shown is looked at; the numbers go on

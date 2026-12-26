@@ -61,6 +61,7 @@ pub fn isolate_state() -> PathBuf {
         std::fs::create_dir_all(&d).unwrap();
         d
     });
+    let _ = seogo::convert::PROGRAM.set(env!("CARGO_BIN_EXE_seogo").into());
     seogo::local::isolate_state(d.clone())
 }
 

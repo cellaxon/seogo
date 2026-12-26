@@ -601,6 +601,43 @@ In a workspace that is in use, do the same in this order: the type and `owner_ty
 - Where memory is read-only, leave the line about writing out of the rule.
 - No setting here is new, so seogo 0.3.1 reads such a workspace too.
 
+### Changing a name
+
+`node_rename` (or `seogo rename <id> --name "..." --slug ...`) gives somebody, a room or another node with an event log another name everywhere. The id stays, so memories, photos and
+relations stay with it. It changes:
+
+- the fields of the node that have the name, in one line of its log, and the fields of others that mention it;
+- its folder, the folders of its registered files, and the names of files and folders in them; the registry follows;
+- texts: documents of nodes, wiki pages that are not read-only, and files in `[files] roots`, with the Korean particle behind the name;
+- memories, also private ones (the answer only counts those). One new memory says when the name changed.
+
+**Nothing is written without a yes.** The first answer lists every word that is part of the name (the given name, the folder name, other spellings) and what is still open. seogo makes up no
+spelling in other letters. The second one shows every line, and has the code for `confirm`. A place that may mean somebody else has a number and stays as it is unless `choose` names it.
+
+**What stays:** records of the past, that is texts whose file name or folder begins with a date or that have `date` at their top (`past = ["dated"]` takes them in); read-only wiki pages and
+`raw_dir`; files outside these places; earlier lines of logs; git history. `skip` leaves out files, folders and memories. `seogo.toml` is never changed: the answer names the lines.
+
+A person is found by a former name from then on, with a note who it is now. When somebody else has that name today, both are named. Writes take no former name.
+
+**One word that may be any word.** A whole name with its surname, or of two words, is certain wherever it is. One of a single word, as most rooms have ("Meeting", "Home"), is certain in the log, in the folder of whoever has it
+and in paths; elsewhere each place has a number and is asked about. A file with records of another program (`kind = "records"`) is never written: `stays` and `afterwards` name it, and `lost_relations` the relations by name that end with it.
+
+**Folders without a number** (`photos/ada` instead of `photos/0001-ada`): two people cannot swap them or one take over that of the other at once, as another PC could not tell whose photos are in it. Change them one after the other and let every PC sync in between.
+A folder that has files of somebody else is not joined.
+
+Everything changes or nothing: when it is ended in the middle, the next command or start of the server puts the files back, or, when the files are done, finishes the memories. A photo that
+another program has open stops it before anything changes. `workspace_undo` takes it back for 7 days, unless something was written there since; then give the old name with `node_rename`.
+
+**Open chats** still have the old name. On a PC with a [connection](#connections) `next` in the answer is the command that tells them: `seogo setup --apply --tell-chats <number> --plan <code>`. It goes to
+the open chats of the rooms the person is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
+cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
+
+**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file, right after it receives, and later when something turns up
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
+only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
+
+`seogo rename <id> --left` counts where former names still are. Several at once, also two who swap names: up to 20 in `changes`, or `seogo rename --from names.json`.
+
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
@@ -802,7 +839,7 @@ files where they are ([the same for other files that go out of git](#receiving-f
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `node_rename` (also when only `node_update` is named), `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -843,8 +880,8 @@ programs running as the same OS user.
 | `registry` | string | required | Append-only registry (JSONL), workspace-relative. |
 | `kinds` | array of tables | `[]` | Resource kinds (below). |
 | `node_type` | string | `"resource"` | Type name of resource nodes. |
-| `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
-| `max_bytes` | integer | `104857600` (100 MiB) | Largest file a `copy` resource may import. |
+| `import_roots` | array of strings | `[]` | Folders outside the workspace that a `source` may lie in, e.g. where a chat program puts pictures (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
+| `max_bytes` | integer | `104857600` (100 MiB) | Largest file that is copied into the workspace (`mode = "copy"`, and what is [kept](#keeping-a-photo)). A file that is registered where it lies may have any size. |
 | `catalogs` | array of tables | `[]` | Lists of files that something else keeps, see below. |
 
 `[[resources.catalogs]]`: a JSON file that lists files, e.g. an index of photos a script writes. `resource_list`
@@ -886,7 +923,7 @@ names = { scene = "scenes" }
 |---|---|---|---|
 | `name` | string | required | Kind name. |
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
-| `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
+| `store` | string | none | Where new files go, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields): the copies of `copy`, and of `link` the photos that are [kept](#keeping-a-photo). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
 | `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Of a kind with `false` it also takes the files that are only registered (`mode = "link"`), and nothing that lies next to them; see below. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
@@ -895,7 +932,7 @@ names = { scene = "scenes" }
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
-takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
+takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `media.seconds`, `media.width`, `media.height`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
 `id` the files of those who left or rest are not drawn.
 
@@ -921,12 +958,57 @@ only those with `none`, `changed` or `done` (a description of the file that is t
 A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
 `checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file; when it is not, the description comes along and the picture is `changed`. So is one whose file is replaced (`replace_with`). Files that are registered already stay as they are.
 
-**Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
-(`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
+**Many files at once.** `resource_register` takes a folder as `path` (also what is in folders below) or a pattern
+(`media/photos/ada/*cafe*`), for kinds with `mode = "link"`. `media` says which files are meant: `image`, `video`, `audio` or `pdf`. Without it these are the ones that
+are like all that are registered of the kind, else images; a pattern whose last part has a dot (`*.pdf`) says it itself. The answer names it (`media`), and the others under `skipped`. With `catalog` = the name of a catalog it takes the files that catalog
 lists, with their owners and those of their values that the kind has in `fields`. The files stay where they are. One call
 registers up to 500 files in one write and, when a server does it, reads for at most 20 seconds; `left` says how many remain, and the same call again goes
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
 file with the same content, links, hidden files and protected paths. `dry_run` shows all this first.
+
+<a id="keeping-a-photo"></a>**Keeping a photo.** For a kind with `mode = "link"` and a `store`, `resource_register` also takes a picture that is somewhere else:
+
+```json
+{"id": "0001", "kind": "photo", "source": "inbox/IMG_1.jpg", "text": "Ada at a table by the window", "checked": true, "fields": {"scene": "cafe"}}
+```
+
+One call makes a smaller copy, puts it in its folder as `<date>-<name>-<hash>.webp` (`name`, or that of the original), registers it and writes down what it shows. The original is
+neither moved nor changed. A `store` with a field that the owner does not have is refused: it would be one folder for everybody. Up to 20 pictures go into `pictures`, each with `source` and, if they differ, `id`,
+`fields`, `text`, `checked` and `name`; one that fails does not stop the others. A server begins no new one after 20 seconds; the same call again goes on with those that say `left`.
+
+| the file | what is kept |
+|---|---|
+| JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
+| webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
+| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory) | Nothing. |
+
+- **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
+  cannot be converted. With `local_only = true` it is kept as it is.
+  seogo looks for coordinates. The name of a place that somebody wrote into a webp or a GIF as text (a city, a caption) is not looked at.
+- **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
+- **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
+  When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
+  is not written: the answer is an error that says the file is not here and the original must not be deleted. To know it again the registry has
+  the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
+- A picture from outside the workspace has to lie in one of the `import_roots`.
+
+<a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo
+does not play a video and makes no pictures of it.
+
+- **`preview`** is a small picture that others made of a file: a frame of a video, the cover of a document. `resource_register` and `resource_update` take its path in the workspace. For many files it is a pattern,
+  `"{dir}/thumbs/{stem}.webp"` (`{dir}`: the folder of the file, `{stem}`: its name without the ending, `{file}`: its name); files without one are named in `without_preview`. `""` takes it away; the picture stays. Answers have
+  `preview` with `absolute_path` and `exists`, and `old` when the file is another one than the preview was made of. It is no file of its own in lists and numbers, stays out of git with its file, and goes along when a name changes.
+- **What happens in it** is the `description`, with `describe`, `checked` and the rest as for a picture. A list never reads a video for this: it compares the size.
+- **Keeping one**: as a photo, one at a time, with `source` and, if there is one, `preview` (from the workspace or `import_roots`). It is copied as it is, up to `max_bytes`, with all that the camera wrote into it
+  (`metadata: "kept"`). So the kind needs `local_only = true`. The preview becomes a webp next to it (`<name of the video>.preview.webp`).
+
+```json
+{"id": "0001", "kind": "video", "source": "inbox/sea.mp4", "preview": "inbox/sea.jpg", "text": "Ada runs to the water, then she swims", "checked": true}
+```
+
+`replace_with` takes files of up to 64 MiB, and `purge` deletes such; register a bigger one anew, and archive the old one. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
+
+A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 
 **In git or not.** A few portraits and references are small and belong in git (`local_only = false`). Thousands of photos do not
 (`local_only = true`): git keeps every version for ever, and every clone gets them all. What keeps them out is a rule for their folder in
@@ -1305,7 +1387,7 @@ empty config; an invalid one is a `check` error.
 | key | type | default | meaning |
 |---|---|---|---|
 | `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
-| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
+| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. After `resource_register` it has `resources`: `id`, `kind` and `path` of each new file, but not those of a whole folder. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
 | `on_conflict` | array of strings | `[]` | When an [answered write](write-guarantees.md#writes-that-are-answered-first) was kept aside because someone else changed the same lines; a summary JSON (`op`, `tool`, `room`, `actor`, `at`, `files`) is in `SEOGO_CONFLICT`. An older seogo refuses a local config that has it. |
 
 `[mirror]`:
@@ -1441,6 +1523,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room (named here by its name or number) as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
 | `--open-chats` | The same for every room that has no chat, one after another. The plan starts with their number: **in each chat the agent answers once**, and that is usage. It stops at the first that fails; the same command again goes on and leaves out what is open. Rooms that ended are left out. |
+| `--tell-chats <number>` | After a [changed name](#changing-a-name): tell the open chats of its rooms to prepare the room again. The number is `id` in the answer of `node_rename`. **In each the agent answers once.** Whoever was told is noted, so the same command again goes only to those it missed. |
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
@@ -1480,7 +1563,7 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
 not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
 
-`--open-chat` and `--open-chats` alone do nothing but open chats: the other steps of `seogo setup` are not in that plan. seogo
+`--open-chat`, `--open-chats` and `--tell-chats` alone do nothing but that: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.
 When `node_create` makes a room on a PC with a connection, `next` in its answer is the command that opens the chat of this room,
 with the code of its plan. One yes to "make the room and open its chat" is enough then: the code fits this one chat, and when the

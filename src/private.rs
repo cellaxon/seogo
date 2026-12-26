@@ -301,7 +301,7 @@ impl Fence {
 
 /// Those of `files` that `git add -A` or `git commit -a` would take: no rule
 /// excludes them, or git has them already.
-fn not_ignored(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn not_ignored(root: &Path, files: &[String]) -> Result<Vec<String>, String> {
     let out = git::git_output(root, &["check-ignore", "-z", "--stdin"], &[], Some(files.join("\0").as_bytes()), GIT_LIMIT).map_err(|e| e.to_string())?;
     // 1: none of them
     if !matches!(out.code, Some(0 | 1)) {
@@ -538,6 +538,10 @@ const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat i
 pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&str>, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let cfg = ws.config()?;
     let waits = crate::swap::go_on(&ws.root, std::time::Duration::ZERO);
+    if !dry_run {
+        // texts that wait to be changed would come back
+        crate::rename::go_on(ws)?;
+    }
     let svc = ws.memory()?.ok_or("no [memory] store configured")?;
     if svc.read_only {
         return Err("memory store is read-only (set memory.read_only = false to allow writes)".into());

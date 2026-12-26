@@ -24,9 +24,56 @@ pub struct FileChange {
     pub after: Option<Vec<u8>>,
 }
 
+/// The folder of files that are written before the plan that puts them in their
+/// place ([`Moving`]): seogo's own, on the same drive, and never in git.
+pub(crate) const INCOMING: &str = "incoming";
+
+/// A new name in that folder, workspace-relative.
+pub(crate) fn incoming_name() -> String {
+    format!(".seogo/local/{INCOMING}/{}", util::random_hex())
+}
+
+/// Whether [`incoming_name`] made it. Nobody else may name a file there.
+pub(crate) fn is_incoming(rel: &str) -> bool {
+    let name = rel.strip_prefix(".seogo/local/").and_then(|r| r.strip_prefix(INCOMING)).and_then(|r| r.strip_prefix('/'));
+    name.is_some_and(is_incoming_name)
+}
+
+pub(crate) fn is_incoming_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A file that gets another path and keeps its content.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Move {
+    pub from: String,
+    pub to: String,
+}
+
+/// What a plan does besides new texts ([`crate::rename`]).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Moving {
+    /// All of them at once: two files may take each other's place.
+    pub files: Vec<Move>,
+    /// Their hashes, for the audit log and `seogo commit`. Files that git ignores
+    /// have none.
+    pub hashes: std::collections::HashMap<String, String>,
+    /// Folders that have nothing in them and are there all the same.
+    pub new_dirs: Vec<String>,
+    /// Folders that go once they are empty.
+    pub old_dirs: Vec<String>,
+    /// What is still to be done once the files are in place ([`aside`]).
+    pub aside: Option<String>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Plan {
     pub files: Vec<FileChange>,
+    pub(crate) moving: Moving,
+    /// Not in the files, and in the confirmation code all the same.
+    pub(crate) also: String,
+    /// What a dry run says in place of the files and their differences.
+    pub(crate) shown: Option<Value>,
     /// Values that differ on every call (record times, event ids, new
     /// resource ids). They are left out of the confirmation code so that the
     /// approved dry run and the real call agree.
@@ -361,6 +408,36 @@ impl Plan {
         self.files.iter().filter(|f| f.before != f.after).collect()
     }
 
+    /// Nothing is to be done.
+    pub fn is_empty(&self) -> bool {
+        self.changed().is_empty() && self.moving.files.is_empty()
+    }
+
+    /// It is not answered before it is in the files.
+    pub(crate) fn at_once(&self) -> bool {
+        self.moving.aside.is_some() || !self.moving.files.is_empty()
+    }
+
+    /// Every path that is there before or after it, and not both ways the same.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        let moved = self.moving.files.iter().flat_map(|m| [m.from.as_str(), m.to.as_str()]);
+        self.files.iter().filter(|f| f.before != f.after).map(|f| f.rel.as_str()).chain(moved)
+    }
+
+    /// [`Plan::paths`] without where seogo itself wrote a file first: what a plan
+    /// may be refused for.
+    pub(crate) fn named_paths(&self) -> impl Iterator<Item = &str> {
+        let own: std::collections::HashSet<&str> = self.moving.files.iter().map(|m| m.from.as_str()).filter(|f| is_incoming(f)).collect();
+        self.paths().filter(move |p| !own.contains(p))
+    }
+
+    /// Put a file that is written already ([`incoming_name`]) in its place. The place
+    /// is free, or the plan is refused.
+    pub(crate) fn place(&mut self, incoming: &str, to: &str, sha256: &str) {
+        self.moving.hashes.insert(incoming.into(), sha256.into());
+        self.moving.files.push(Move { from: incoming.into(), to: to.into() });
+    }
+
     /// Mark a value that is new on every call (see `volatile`).
     pub fn volatile(&mut self, value: impl Into<String>) {
         let v = value.into();
@@ -388,6 +465,12 @@ impl Plan {
             s.push_str(&after.unwrap_or_default());
             s.push('\n');
         }
+        for m in &self.moving.files {
+            // one that was written for this plan has another name each time
+            let from = self.moving.hashes.get(&m.from).filter(|_| is_incoming(&m.from)).unwrap_or(&m.from);
+            s.push_str(&format!("{from}\0{}\0moved\n", m.to));
+        }
+        s.push_str(&self.also);
         // 128 bits of SHA-256: two different plans never share a code
         sha256(s.as_bytes())[..32].to_string()
     }
@@ -432,7 +515,12 @@ impl Plan {
     }
 
     pub fn preview(&self) -> Value {
-        let files: Vec<Value> = self
+        if let Some(v) = &self.shown {
+            let mut v = v.clone();
+            (v["dry_run"], v["confirm"]) = (json!(true), json!(self.confirm_token()));
+            return v;
+        }
+        let mut files: Vec<Value> = self
             .changed()
             .iter()
             .map(|f| {
@@ -445,6 +533,7 @@ impl Plan {
                 json!({"path": f.rel, "action": action, "bytes": f.after.as_ref().map(|a| a.len()), "added_lines": d.added, "removed_lines": d.removed, "diff": d.text})
             })
             .collect();
+        files.extend(self.moving.files.iter().filter(|m| is_incoming(&m.from)).map(|m| json!({"path": m.to, "action": "create"})));
         json!({"dry_run": true, "files": files, "confirm": self.confirm_token()})
     }
 
@@ -458,7 +547,7 @@ impl Plan {
     /// `.seogo/local/txn/<id>/`, and the next write (or server start)
     /// rolls it back from the backups before doing anything else.
     pub fn apply(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
-        if self.changed().is_empty() {
+        if self.is_empty() {
             return Ok(json!({"changed": []}));
         }
         let _lock = lock_when_free(ctx.root, self, None, || write_lock(ctx.root))?;
@@ -491,14 +580,15 @@ impl Plan {
         verify: impl FnOnce() -> Result<(), String>,
     ) -> Result<Value, String> {
         let changed = self.changed();
-        for f in &changed {
-            if let Some(p) = protected(&f.rel, ctx.protected) {
-                return Err(format!("{} is inside protected path {p}", f.rel));
+        let moves = &self.moving.files;
+        for f in self.named_paths() {
+            if let Some(p) = protected(f, ctx.protected) {
+                return Err(format!("{f} is inside protected path {p}"));
             }
         }
         // an earlier write whose files are not back yet must not be built on
         for rel in not_undone(ctx.root) {
-            if changed.iter().any(|f| f.rel.to_lowercase() == rel.to_lowercase()) {
+            if self.paths().any(|f| f.to_lowercase() == rel.to_lowercase()) {
                 return Err(format!(
                     "{rel} {HELD}, so an earlier write to it is not undone yet; close it there, then send the request again; nothing was written"
                 ));
@@ -511,10 +601,16 @@ impl Plan {
                 return Err(changed_meanwhile(&f.rel));
             }
         }
+        self.free_places(ctx.root)?;
         // folders this transaction creates (removed again on failure)
         let mut new_dirs: Vec<PathBuf> = Vec::new();
-        for f in &changed {
-            let mut d = safe_path(ctx.root, &f.rel)?.parent().map(Path::to_path_buf);
+        let (made, moved_in) = (changed.iter().filter(|f| f.after.is_some() || moves.is_empty()).map(|f| &f.rel), moves.iter().map(|m| &m.to));
+        for rel in made.chain(moved_in).cloned().chain(self.moving.new_dirs.iter().map(|d| format!("{d}/."))) {
+            let mut d = safe_path(ctx.root, rel.trim_end_matches("/."))?;
+            if !rel.ends_with("/.") {
+                d.pop();
+            }
+            let mut d = Some(d);
             while let Some(x) = d {
                 if x.exists() || x == ctx.root || new_dirs.contains(&x) {
                     break;
@@ -543,6 +639,9 @@ impl Plan {
                 })
                 .collect(),
             new_dirs: new_dirs.iter().filter_map(|d| d.strip_prefix(ctx.root).ok()).map(|d| d.to_string_lossy().replace('\\', "/")).collect(),
+            moves: moves.clone(),
+            step: 0,
+            old_dirs: self.moving.old_dirs.clone(),
         };
         let abort = |j: &Journal, err: String| -> Result<Value, String> {
             discard(ctx.root, &dir, j, false);
@@ -573,6 +672,16 @@ impl Plan {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
         }
+        for d in &new_dirs {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                return abort(&journal, format!("{}: {e}", util::display_path(d)));
+            }
+        }
+        if let Some(text) = &self.moving.aside
+            && let Err(e) = util::write_new_file(&aside(ctx.root, &stamp), text.as_bytes())
+        {
+            return abort(&journal, e.to_string());
+        }
         fault::run("txn_staged");
         // opened by another program since [`lock_when_free`] looked? Rare, and the
         // last moment to stop with nothing to take back. A write that is answered
@@ -582,7 +691,13 @@ impl Plan {
             return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
-        let files: Vec<Value> = changed.iter().map(|f| audit_file(&f.rel, f.before.as_deref(), f.after.as_deref())).collect();
+        let mut files: Vec<Value> = changed.iter().map(|f| audit_file(&f.rel, f.before.as_deref(), f.after.as_deref())).collect();
+        for (m, h) in moves.iter().filter_map(|m| Some((m, self.moving.hashes.get(&m.from)?))) {
+            if !is_incoming(&m.from) {
+                files.push(json!({"path": m.from, "before": h, "after": null}));
+            }
+            files.push(json!({"path": m.to, "before": null, "after": h}));
+        }
         if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
             // some of several entries may be there, also after a failed flush
             return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp, &never(&stamp))) {
@@ -591,7 +706,7 @@ impl Plan {
             };
         }
         fault::run("txn_audited");
-        journal.state = "committing".into();
+        journal.state = journal.under_way().into();
         let named = || if lasting { sync_name(&dir.join("journal.json")) } else { Ok(()) };
         if let Err(e) = journal.save(&dir).and_then(|()| named()) {
             // the audit entry is already written: mark it as never applied
@@ -605,7 +720,13 @@ impl Plan {
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
         let until = std::time::Instant::now() + busy;
-        for (n, f) in changed.iter().enumerate() {
+        if !moves.is_empty()
+            && let Err(e) = move_files(ctx.root, &dir, &mut journal, until, lasting)
+        {
+            failure = Some(e);
+            journal.files.iter_mut().for_each(|f| f.settled = true);
+        }
+        for (n, f) in changed.iter().enumerate().filter(|_| failure.is_none()) {
             fault::run("txn_replace");
             if let Err(e) = replace(ctx.root, f, journal.files[n].tmp.as_deref(), until) {
                 failure = Some(e);
@@ -617,9 +738,14 @@ impl Plan {
         }
         if lasting
             && failure.is_none()
-            && let Err(e) = keep_names(ctx.root, changed.iter().map(|f| f.rel.as_str()), &new_dirs, true)
+            && let Err(e) = keep_names(ctx.root, self.paths(), &new_dirs, true)
         {
             failure = Some(format!("the new files could not be brought to disk, rolled back: {e}"));
+        }
+        // (an empty folder of somebody would be found as theirs)
+        if failure.is_none() {
+            remove_empty(ctx.root, &journal.old_dirs);
+            fault::run("txn_folders");
         }
         if failure.is_none()
             && let Err(e) = verify()
@@ -643,7 +769,7 @@ impl Plan {
         let failed = |point: &str| if fault::hit_at(point, &file) { Err("injected failure".to_string()) } else { Ok(()) };
         let says_so = marked.is_ok();
         if let Err(e) = marked.and_then(|()| failed("flush_committed")).and_then(|()| flush()) {
-            journal.state = "committing".into();
+            journal.state = journal.under_way().into();
             // the journal says `committed`: a kill while the old files are put back
             // would leave them for the new ones. First it has to say otherwise
             if says_so && let Err(j) = failed("mark_taken_back").and_then(|()| journal.save(&dir)).and_then(|()| flush()) {
@@ -666,6 +792,152 @@ impl Plan {
                 json!(format!("committed; the journal folder {} could not be removed ({e}) and is removed by the next write", util::display_path(&dir)));
         }
         Ok(out)
+    }
+}
+
+impl Plan {
+    /// Whether every file that is moved is a plain one with a free place to go to.
+    fn free_places(&self, root: &Path) -> Result<(), String> {
+        let leaves: std::collections::HashSet<&str> = self.moving.files.iter().map(|m| m.from.as_str()).collect();
+        let mut taken = std::collections::HashSet::new();
+        for Move { from, to } in &self.moving.files {
+            let is = |rel: &str| safe_path(root, rel).map(|p| std::fs::symlink_metadata(p).ok());
+            if !is(from)?.is_some_and(|m| m.is_file()) {
+                return Err(format!("conflict: {from} is no file any more; nothing written"));
+            }
+            // (where the case of the letters says nothing, the file itself is there)
+            let same = || from != to && from.to_lowercase() == to.to_lowercase() && one_place(&root.join(from), &root.join(to));
+            if !taken.insert(to.to_lowercase()) || (is(to)?.is_some() && !leaves.contains(to.as_str()) && !same()) {
+                return Err(format!("{to} is there already, and {from} would take its place; nothing was written"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether two names lead to one file.
+fn one_place(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Where the rest of a transaction is written down: what is done, and never taken
+/// back, once its files are in place. It counts when the transaction does
+/// ([`counts`]).
+pub(crate) fn aside(root: &Path, stamp: &str) -> PathBuf {
+    local_dir(root).join(format!("{ASIDE}{stamp}.json"))
+}
+
+/// How the names of these files begin.
+pub(crate) const ASIDE: &str = "rename-";
+
+/// Whether the transaction with this number is in place for good: its journal is
+/// gone or says so.
+pub(crate) fn counts(root: &Path, stamp: &str) -> bool {
+    let dir = txn_root(root).join(stamp);
+    match read_regular(&dir.join("journal.json")) {
+        Ok(j) => serde_json::from_slice::<Journal>(&j).is_ok_and(|j| j.state == "committed"),
+        Err(_) => !dir.exists(),
+    }
+}
+
+/// The name a file has while it is moved.
+fn on_the_way(to: &str, stamp: &str, n: usize) -> String {
+    let dir = to.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+    format!("{dir}.seogo-move-{stamp}-{n}")
+}
+
+/// Give a file another name; nothing is ever put in the place of another file.
+fn rename_free(root: &Path, from: &str, to: &str, until: std::time::Instant) -> Result<(), std::io::Error> {
+    let (a, b) = (safe_path(root, from).map_err(std::io::Error::other)?, safe_path(root, to).map_err(std::io::Error::other)?);
+    fault::run("txn_move");
+    while_busy(&a, until, || match put_new(&a, &b)? || one_file(&a, &b) && std::fs::remove_file(&a).is_ok() {
+        true => Ok(()),
+        false => Err(std::io::Error::other(format!("{to} is there already"))),
+    })
+}
+
+/// Move the files, in two steps that the journal knows: first each to a name of its
+/// own next to its new place, then all of them in. So two can take each other's
+/// place, and from what is there it can always be told how far it came.
+fn move_files(root: &Path, dir: &Path, j: &mut Journal, until: std::time::Instant, lasting: bool) -> Result<(), String> {
+    let names: Vec<String> = j.moves.iter().enumerate().map(|(n, m)| on_the_way(&m.to, &j.txn, n)).collect();
+    let step = |j: &mut Journal, step: u8| -> Result<(), String> {
+        j.step = step;
+        j.save(dir)?;
+        if lasting { sync_name(&dir.join("journal.json")) } else { Ok(()) }
+    };
+    step(j, 1)?;
+    for (m, name) in j.moves.iter().zip(&names) {
+        rename_free(root, &m.from, name, until).map_err(|e| not_replaced(&m.from, &root.join(&m.from), &e))?;
+    }
+    if lasting {
+        keep_names(root, names.iter().map(String::as_str), &[], true)?;
+    }
+    step(j, 2)?;
+    for (m, name) in j.moves.iter().zip(&names) {
+        rename_free(root, name, &m.to, until).map_err(|e| not_replaced(&m.to, &root.join(name), &e))?;
+    }
+    Ok(())
+}
+
+/// Move the files back, from wherever they are. Returns those that cannot be yet,
+/// each with whether only another program is in the way.
+fn move_back(root: &Path, dir: &Path, j: &mut Journal, until: std::time::Instant) -> Vec<(String, bool)> {
+    let there = |rel: &str| safe_path(root, rel).is_ok_and(|p| std::fs::symlink_metadata(p).is_ok());
+    let names: Vec<String> = j.moves.iter().enumerate().map(|(n, m)| on_the_way(&m.to, &j.txn, n)).collect();
+    let mut failed = Vec::new();
+    let go = |from: &str, to: &str, failed: &mut Vec<(String, bool)>| {
+        if let Err(e) = rename_free(root, from, to, until) {
+            let held = open_elsewhere(&root.join(from), &e);
+            failed.push((if held { format!("{from} {HELD}") } else { format!("{from}: {e}") }, held));
+        }
+    };
+    if j.step == 2 {
+        // (it ended while a file had both names, [`link_new`])
+        for (m, name) in j.moves.iter().zip(&names).filter(|(m, name)| there(name) && there(&m.to)) {
+            if one_file(&root.join(name), &root.join(&m.to)) {
+                let _ = std::fs::remove_file(root.join(&m.to));
+            }
+        }
+        // (one that is nowhere was deleted by somebody)
+        for (m, name) in j.moves.iter().zip(&names).filter(|(m, name)| !there(name) && there(&m.to)) {
+            go(&m.to, name, &mut failed);
+        }
+        if !failed.is_empty() {
+            return failed;
+        }
+        j.step = 1;
+        if let Err(e) = j.save(dir) {
+            return vec![(e, false)];
+        }
+    }
+    for (m, name) in j.moves.iter().zip(&names).filter(|(_, name)| there(name)) {
+        go(name, &m.from, &mut failed);
+    }
+    failed
+}
+
+/// Files that wait under a name of seogo's own for their old place, which is taken. No
+/// backup has them, so it is said where they are.
+fn still_moving(root: &Path, j: &Journal) -> Option<String> {
+    let there = |rel: &str| safe_path(root, rel).is_ok_and(|p| std::fs::symlink_metadata(p).is_ok());
+    let on = j.moves.iter().enumerate().map(|(n, m)| (on_the_way(&m.to, &j.txn, n), &m.from)).filter(|(name, _)| there(name));
+    let all: Vec<String> = on.map(|(name, from)| format!("{name} is {from}")).collect();
+    let more = if all.len() > 10 { format!(", and {} more in the same folders", all.len() - 10) } else { String::new() };
+    (!all.is_empty()).then(|| {
+        format!(
+            "these files were on their way and are in NO backup: {}{more}. Move away what took the place of each, and the next write puts them back; do not delete the journal folder before that",
+            all[..all.len().min(10)].join(", ")
+        )
+    })
+}
+
+/// Remove folders that have nothing in them, the inner ones first.
+pub(crate) fn remove_empty(root: &Path, dirs: &[String]) {
+    let mut dirs: Vec<PathBuf> = dirs.iter().filter_map(|d| safe_path(root, d).ok()).collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let _ = std::fs::remove_dir(d);
     }
 }
 
@@ -844,8 +1116,10 @@ fn not_replaced(rel: &str, path: &Path, e: &std::io::Error) -> String {
 /// `point` is where the tests step in while it waits.
 fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration, point: &str) -> Result<(), String> {
     let until = std::time::Instant::now() + wait;
-    for f in plan.changed().iter().filter(|f| f.before.is_some()) {
-        let path = safe_path(root, &f.rel)?;
+    let changed = plan.changed();
+    let there = changed.iter().filter(|f| f.before.is_some()).map(|f| &f.rel).chain(plan.moving.files.iter().map(|m| &m.from));
+    for rel in there {
+        let path = safe_path(root, rel)?;
         let free = || {
             if !held(&path) {
                 return Ok(());
@@ -853,7 +1127,7 @@ fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration, point: &str) -
             fault::run(point);
             Err(std::io::Error::from_raw_os_error(32))
         };
-        while_busy(&path, until, free).map_err(|e| format!("{}; nothing was written", not_replaced(&f.rel, &path, &e)))?;
+        while_busy(&path, until, free).map_err(|e| format!("{}; nothing was written", not_replaced(rel, &path, &e)))?;
     }
     Ok(())
 }
@@ -1056,7 +1330,7 @@ fn rename_new(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
 fn exchange(new: &Path, path: &Path, was: &[u8]) -> Option<std::io::Result<bool>> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     let turn = || renameat_with(CWD, new, CWD, path, RenameFlags::EXCHANGE);
-    let ours = std::fs::read(new).ok()?;
+    let mut placed = std::fs::read(new).ok()?;
     match turn() {
         Ok(()) => {}
         // deleted just now
@@ -1066,14 +1340,21 @@ fn exchange(new: &Path, path: &Path, was: &[u8]) -> Option<std::io::Result<bool>
     if std::fs::read(new).is_ok_and(|d| d == was) {
         return Some(std::fs::remove_file(new).map(|()| true));
     }
-    // and if it is saved once more meanwhile, the newest one goes back
-    for _ in 0..5 {
+    fault::run("txn_exchanged");
+    // What came out goes back. When that brings out what was put there last, nobody saved
+    // in between; else it is a newer one, and goes back in its turn
+    for _ in 0..100 {
+        let back = match std::fs::read(new) {
+            Ok(d) => d,
+            Err(e) => return Some(Err(e)),
+        };
         if let Err(e) = turn() {
             return Some(Err(e.into()));
         }
-        if std::fs::read(new).is_ok_and(|d| d == ours) {
+        if std::fs::read(new).is_ok_and(|d| d == placed) {
             break;
         }
+        placed = back;
     }
     Some(Ok(false))
 }
@@ -1410,10 +1691,21 @@ pub(crate) mod fault {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Journal {
     txn: String,
-    /// staging | committing | committed | rollback_failed
+    /// staging | committing | committed | rollback_failed; with files that are
+    /// moved `moving` and `moving_back` in place of the second and the last: seogo
+    /// before 0.5.0 does not know these two, and so does not act on half of it
     state: String,
     files: Vec<JournalFile>,
     new_dirs: Vec<String>,
+    /// Files that get another path ([`move_files`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<Move>,
+    /// How far that is: 1, they are on their way; 2, they go in.
+    #[serde(default)]
+    step: u8,
+    /// Folders that go when they are empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    old_dirs: Vec<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1436,6 +1728,16 @@ struct JournalFile {
 }
 
 impl Journal {
+    /// The state while files change.
+    fn under_way(&self) -> &'static str {
+        if self.moves.is_empty() { "committing" } else { "moving" }
+    }
+
+    /// The state when they could not all be put back.
+    fn not_back(&self) -> &'static str {
+        if self.moves.is_empty() { "rollback_failed" } else { "moving_back" }
+    }
+
     /// Written under a fresh random name (never an existing file, so never
     /// through a hard link someone placed there) and renamed into place.
     fn save(&self, dir: &Path) -> Result<(), String> {
@@ -1466,7 +1768,12 @@ fn discard(root: &Path, dir: &Path, j: &Journal, recovered: bool) {
         }
     }
     remove_new_dirs(root, j);
+    remove_aside(root, j);
     let _ = remove_txn_dir(dir);
+}
+
+fn remove_aside(root: &Path, j: &Journal) {
+    let _ = std::fs::remove_file(aside(root, &j.txn));
 }
 
 /// Remove what a stopped transaction left next to its files: staged ones and
@@ -1527,7 +1834,8 @@ fn validate(root: &Path, dir: &Path, j: &Journal, extra: &[String]) -> Result<()
     if j.txn != name || !valid_stamp(&j.txn) {
         return Err(format!("journal id {:?} does not match its folder {name:?}", j.txn));
     }
-    if !matches!(j.state.as_str(), "staging" | "committing" | "committed" | "rollback_failed") {
+    let moving = matches!(j.state.as_str(), "moving" | "moving_back") && !j.moves.is_empty();
+    if !moving && !matches!(j.state.as_str(), "staging" | "committing" | "committed" | "rollback_failed") {
         return Err(format!("unknown journal state {:?}", j.state));
     }
     let mut seen = std::collections::HashSet::new();
@@ -1550,10 +1858,18 @@ fn validate(root: &Path, dir: &Path, j: &Journal, extra: &[String]) -> Result<()
             return Err(format!("{}: bad hash", f.path));
         }
     }
+    for path in j.moves.iter().flat_map(|m| [&m.from, &m.to]).chain(&j.old_dirs) {
+        if let Some(p) = protected(path, extra).filter(|_| !j.moves.iter().any(|m| m.from == *path && is_incoming(path))) {
+            return Err(format!("{path} is inside protected path {p}"));
+        }
+        safe_path(root, path)?;
+    }
     for d in &j.new_dirs {
         safe_path(root, d)?;
         let prefix = format!("{d}/");
-        if protected(d, extra).is_some() || !j.files.iter().any(|f| f.path.starts_with(&prefix)) {
+        // (an empty one goes along with files that are moved)
+        let parent = !j.moves.is_empty() || j.files.iter().any(|f| f.path.starts_with(&prefix));
+        if protected(d, extra).is_some() || !parent {
             return Err(format!("new folder {d} is not a parent of a file in the journal"));
         }
     }
@@ -1591,9 +1907,14 @@ fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> s
     if path.is_dir() {
         return Ok((Undo::Changed, NOT_READ));
     }
+    // It ended while the two files took each other's place ([`swap`]), and what came out is
+    // no text of seogo: somebody saved it at that moment, and it goes back
+    let theirs = |t: &String| safe_path(root, t).ok().and_then(|p| read_regular(&p).ok()).filter(|d| old.as_ref() != Some(d));
+    let saved = old.as_ref().and(f.tmp.as_ref()).and_then(theirs);
     let now = read(&path)?;
     let undo = match &now.data {
-        data if *data == old => Undo::Nothing,
+        data if *data == old || saved.is_some() && *data == saved => Undo::Nothing,
+        data if saved.is_some() && data.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(saved),
         data if data.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
         _ => Undo::Changed,
     };
@@ -1612,10 +1933,13 @@ struct Unfinished {
 /// that another program has open are tried for `wait`. What is back is noted in
 /// the journal, so a later try does not look at it again.
 fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovered: bool, wait: std::time::Duration) -> Result<(), Unfinished> {
-    let again = j.state == "rollback_failed";
+    let again = j.state == j.not_back();
     let until = std::time::Instant::now() + wait;
     let (mut failed, mut held_only) = (Vec::new(), true);
     let txn = j.txn.clone();
+    for d in j.old_dirs.iter().filter_map(|d| safe_path(root, d).ok()) {
+        let _ = std::fs::create_dir_all(d);
+    }
     for f in j.files.iter_mut().rev() {
         let path = root.join(&f.path);
         let writers = (std::time::Instant::now() + BUSY_LOCKED).min(until);
@@ -1667,9 +1991,12 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             }
         }
     }
+    let stuck = move_back(root, dir, j, until);
+    held_only &= stuck.iter().all(|(_, held)| *held);
+    failed.extend(stuck.into_iter().map(|(why, _)| why));
     let done = failed.is_empty();
     // first what is settled, then the staged files that say so too
-    j.state = if done { "committing" } else { "rollback_failed" }.into();
+    j.state = if done { j.under_way() } else { j.not_back() }.into();
     let _ = j.save(dir);
     for t in j.files.iter().filter(|f| f.settled).filter_map(|f| f.tmp.as_ref()) {
         if let Ok(p) = safe_path(root, t) {
@@ -1686,7 +2013,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     } else if done {
         // the old files are on disk before the note says so; some may be what
         // another process or a person put back
-        keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[], false).and_then(|()| append_audit(root, audit_log, &note))
+        let back = j.files.iter().map(|f| f.path.as_str()).chain(j.moves.iter().map(|m| m.from.as_str()));
+        keep_names(root, back, &[], false).and_then(|()| append_audit(root, audit_log, &note))
     } else if again {
         // the note may have failed the first time, or a kill came before it
         unaudit(root, audit_log, &j.txn, &note)
@@ -1703,6 +2031,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             return Err(Unfinished { why: format!("the old files are back, but this could not be recorded ({e}); the next write tries again"), held: false });
         }
         remove_new_dirs(root, j);
+        remove_aside(root, j);
         let _ = remove_txn_dir(dir);
         return Ok(());
     }
@@ -1710,6 +2039,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         held_only = false;
         failed.push(e);
     }
+    failed.extend(still_moving(root, j));
     let what = if again { "an earlier rollback did not finish" } else { "rollback incomplete" };
     // the only copy of the old content is never deleted
     Err(Unfinished { why: format!("{what} ({}), backup kept in {}; the next write tries again", failed.join("; "), util::display_path(dir)), held: held_only })
@@ -1720,8 +2050,12 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 pub(crate) fn not_undone(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Vec::new() };
     let journals = rd.flatten().filter_map(|e| serde_json::from_slice::<Journal>(&read_regular(&e.path().join("journal.json")).ok()?).ok());
-    let open = journals.filter(|j| matches!(j.state.as_str(), "committing" | "rollback_failed"));
-    open.flat_map(|j| j.files).filter(|f| !f.settled).map(|f| f.path).collect()
+    let open = journals.filter(|j| matches!(j.state.as_str(), "committing" | "rollback_failed" | "moving" | "moving_back"));
+    open.flat_map(|j| {
+        let files = j.files.into_iter().filter(|f| !f.settled).map(|f| f.path);
+        files.chain(j.moves.into_iter().flat_map(|m| [m.from, m.to])).collect::<Vec<_>>()
+    })
+    .collect()
 }
 
 /// Finish transactions a crash left behind: staging ones are dropped,
@@ -1738,8 +2072,7 @@ pub(crate) fn not_undone(root: &Path) -> Vec<String> {
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
-    let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
-    if nothing() {
+    if !unfinished(root) {
         // files that were just being replaced, by a seogo that is at it or was ended
         if let Some(why) = crate::swap::go_on(root, std::time::Duration::from_secs(10)) {
             eprintln!("seogo: {why}");
@@ -1749,6 +2082,12 @@ pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec
     // also while answered writes wait: they start from what was there before
     let _lock = writer::hold(root, command_wait())?;
     recover_locked(root, audit_log, protected)
+}
+
+/// Whether there is a journal: of a write under way, or of one that was ended.
+pub(crate) fn unfinished(root: &Path) -> bool {
+    let d = txn_root(root);
+    d.exists() && !std::fs::read_dir(d).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)))
 }
 
 /// The mark that answered writes wait ([`crate::accept_place`]) is no journal.
@@ -1821,7 +2160,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
                 discard(root, &dir, &j, true);
                 out.push(format!("{}: dropped (nothing was written)", j.txn));
             }
-            "committing" | "rollback_failed" => match roll_back(root, audit_log, &dir, &mut j, true, BUSY_LOCKED) {
+            "committing" | "rollback_failed" | "moving" | "moving_back" => match roll_back(root, audit_log, &dir, &mut j, true, BUSY_LOCKED) {
                 Ok(()) => out.push(format!("{}: rolled back", j.txn)),
                 Err(e) if e.held => out.push(format!("{}: {}", j.txn, e.why)),
                 Err(e) => bad.push(format!("{}: {}", j.txn, e.why)),
@@ -1990,7 +2329,7 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
                         Ok(Undo::Restore(_)) => f.stuck.as_ref().map(|e| format!("{} could not be put back: {e}; the next write tries again", f.path)),
                         _ => None,
                     });
-                    let what = if state == "rollback_failed" { "an earlier rollback did not finish" } else { "an interrupted write cannot be rolled back" };
+                    let what = if state == j.not_back() { "an earlier rollback did not finish" } else { "an interrupted write cannot be rolled back" };
                     stops.map_or(Leftover::Recoverable, |why| Leftover::NeedsPerson(format!("{what}: {why}")))
                 }
             })
@@ -2116,4 +2455,27 @@ pub fn line_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> LineDiff {
         text.push_str("\n…(diff truncated)\n");
     }
     LineDiff { added, removed, text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also where the path is longer than Windows takes without its full form.
+    #[test]
+    fn a_new_name_never_takes_the_place_of_a_file() {
+        let d = tempfile::tempdir().unwrap();
+        let deep = d.path().join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        for dir in [d.path(), &deep] {
+            let (new, path) = (dir.join("new \u{e9}.md"), dir.join("page.md"));
+            std::fs::write(&new, "one").unwrap();
+            assert!(put_new(&new, &path).unwrap() && !new.exists());
+            std::fs::write(&new, "two").unwrap();
+            assert!(!put_new(&new, &path).unwrap());
+            assert!(!put_new(&new, dir).unwrap(), "a folder");
+            assert_eq!((std::fs::read(&path).unwrap(), std::fs::read(&new).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+            assert!(put_new(&dir.join("nowhere"), &dir.join("x")).is_err());
+        }
+    }
 }

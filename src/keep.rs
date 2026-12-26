@@ -1,0 +1,601 @@
+//! "Keep this photo": one call puts a copy of a picture where the pictures of its
+//! kind go, registers it and writes down what it shows. For kinds with
+//! `mode = "link"` and a `store`; the original is neither moved nor changed.
+//!
+//! The pictures are read and converted before the write and without a lock
+//! ([`crate::convert`]). What comes out lies in seogo's own folder until the write
+//! only has to give it its name ([`crate::txn::Plan::place`]).
+//!
+//! A video is kept as it is, with a preview that others made of it ([`crate::parts`]).
+
+use crate::config::{ResourceKind, ResourcesConfig};
+use crate::convert::{self, Made};
+use crate::graph::Node;
+use crate::parts::Incoming;
+use crate::resources::{self, File};
+use crate::store::{Snapshot, Workspace};
+use crate::util::{self, value_str};
+use crate::write::{self, Opts};
+use crate::{accept, bundle, files, media, parts, pictures, txn};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Most pictures of one call.
+pub const MOST: usize = 20;
+
+/// Longest name of a file without its date, in characters.
+const MOST_NAME: usize = 60;
+
+/// How old a file in seogo's own folder is when nobody works on it any more.
+const LEFT_BEHIND: Duration = Duration::from_secs(3600);
+
+/// The file a registered one was made from: its hash, and `of` which file that is
+/// said. A program that changes the file without knowing this leaves it there.
+pub(crate) const FROM: &str = "_from";
+
+pub struct Picture<'a> {
+    pub owner: &'a str,
+    pub source: &'a str,
+    /// For the name of the file; else that of the original.
+    pub name: Option<&'a str>,
+    pub description: &'a str,
+    /// The writer looked at the picture and the description is of what it shows.
+    pub checked: bool,
+    pub fields: &'a Map<String, Value>,
+    /// Of a video: a small picture of it, somewhere like `source`.
+    pub preview: Option<&'a str>,
+}
+
+/// Whether files are kept in this way for a kind.
+pub(crate) fn takes(kind: &ResourceKind) -> bool {
+    kind.mode == "link" && kind.store.is_some()
+}
+
+/// A file that only needs its name.
+struct Copy {
+    file: Incoming,
+    made: Made,
+    /// Where it goes.
+    to: String,
+}
+
+impl Copy {
+    /// Give it its name. `Err`: another file has it.
+    fn put(&self, ws: &Workspace, plan: &mut txn::Plan) -> Result<Result<(), String>, String> {
+        let there = txn::safe_path(&ws.root, &self.to)?;
+        if std::fs::symlink_metadata(&there).is_ok() {
+            // left there by a registration that is gone: the same file, or it stays
+            let same = resources::read(&there, u64::MAX).map(|(h, ..)| h).as_ref() == Ok(&self.made.sha256);
+            return Ok(if same { Ok(()) } else { Err(format!("{} is there already and is another file", self.to)) });
+        }
+        if !self.file.abs.is_file() {
+            return Err(format!("the copy for {} is gone; call again", self.to));
+        }
+        plan.place(&self.file.rel, &self.to, &self.made.sha256);
+        Ok(Ok(()))
+    }
+}
+
+struct Ready {
+    copy: Copy,
+    /// Type and id.
+    owner: (String, String),
+    /// Of the original.
+    was: u64,
+    video: bool,
+    /// What the head of a video says.
+    media: Option<Value>,
+    preview: Option<Copy>,
+}
+
+enum Outcome {
+    Ready(Box<Ready>),
+    /// There is one already, in use or taken out: what the answer says.
+    Known(Value),
+    /// It is registered, and its file is not on this PC: this is the very same one, and goes
+    /// back to its place. (The number, the owner, the copy.)
+    Back(String, (String, String), Box<Copy>),
+    Failed(String),
+    /// There was no time for it.
+    Left,
+}
+
+fn of_kind<'c>(s: &'c Snapshot, name: &str) -> Result<(&'c ResourcesConfig, &'c ResourceKind), String> {
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let kind = rc.kinds.iter().find(|k| k.name == name).ok_or_else(|| format!("unknown resource kind {name}"))?;
+    if kind.mode != "link" {
+        return Err(format!("{name} copies its files as they are; register them one at a time (source)"));
+    }
+    let store = kind.store.as_deref().ok_or_else(|| {
+        format!("{name} has no place for new files: give the path of one that is in the workspace, or set `store` of the kind in seogo.toml, e.g. \"photos/{{_name}}/{{file}}\"")
+    })?;
+    if !store.contains("{file}") {
+        return Err(format!("the `store` of {name} needs {{file}}, so that every picture has a file of its own"));
+    }
+    Ok((rc, kind))
+}
+
+/// Where a kind keeps a file of this owner, and the pattern of all such places.
+fn place(kind: &ResourceKind, owner: &Node, file: &str) -> Result<(String, String), String> {
+    let store = kind.store.as_deref().unwrap_or_default();
+    let missing = std::cell::RefCell::new(None);
+    let value = |k: &str| {
+        let v = owner.get(k).map(|v| value_str(&v)).filter(|v| !v.trim().is_empty());
+        if v.is_none() {
+            missing.borrow_mut().get_or_insert_with(|| k.to_string());
+        }
+        v
+    };
+    let to = util::render_template(store, |k| if k == "file" { Some(file.into()) } else { value(k) });
+    let any = |v: String| v.rsplit_once('/').map_or("*".to_string(), |(up, _)| format!("{up}/*"));
+    let pattern = util::render_template(store, |k| if k == "file" { Some("*".into()) } else { value(k).map(any) });
+    if let Some(k) = missing.take() {
+        // blank, it would be one folder for the pictures of everybody
+        return Err(format!("the `store` of {} is {store:?}, and {} {} has no {k:?}; nothing was kept", kind.name, owner.ty, owner.id));
+    }
+    txn::plain_path(&to)?;
+    Ok((to, pattern))
+}
+
+/// `<date>-<name>-<hash>.<ending>`: always a new one.
+fn file_name(date: &str, name: &str, kind: &str, made: &Made) -> String {
+    let plain = |name: &str| {
+        let mut out = String::new();
+        for c in util::nfc(name).chars() {
+            let fine = c.is_alphanumeric()
+                || "-_.+()".contains(c)
+                || !(c.is_ascii() || c.is_whitespace() || c.is_control() || txn::alias_name(&c.to_string()).is_some());
+            match fine {
+                true => out.push(c),
+                false if out.ends_with('-') => {}
+                false => out.push('-'),
+            }
+        }
+        let out: String = out.trim_matches(['-', '.']).chars().take(MOST_NAME).collect();
+        out.trim_matches(['-', '.']).to_string()
+    };
+    let name = Some(plain(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| plain(kind));
+    format!("{date}-{name}-{}.{}", &made.sha256[..8], made.ext)
+}
+
+/// A picture of this owner and kind that is, or was made from, one of these files.
+fn known<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, (ty, id): &(String, String), files: &[&str]) -> Option<&'s Node> {
+    let is = |hash: &str| files.contains(&hash);
+    let from = |n: &Node| resources::of_now(n, FROM).and_then(|f| f.get("sha256")).is_some_and(|h| is(&value_str(h)));
+    let same = |n: &Node| {
+        n.get_str("kind") == kind.name
+            && n.get_str("owner") == *id
+            && n.get_str("owner_type") == *ty
+            && n.get_str("status") != "purged"
+            && (is(&n.get_str("sha256")) || from(n))
+    };
+    let all = || s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| same(n));
+    all().find(|n| n.get_str("status") == "active").or_else(|| all().next())
+}
+
+/// It is in use, and its file is not on this PC.
+fn is_gone(ws: &Workspace, n: &Node) -> bool {
+    n.get_str("status") == "active" && std::fs::symlink_metadata(ws.root.join(n.get_str("path"))).is_err()
+}
+
+/// Its file is not here, and what was made now is not the same file: nothing here may
+/// sound as if the picture were safe.
+fn say_gone(n: &Node) -> String {
+    format!(
+        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this PC, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the PC that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, resource_update with id = \"{}\" and replace_with puts this one in its place",
+        n.id,
+        n.get_str("path"),
+        n.id
+    )
+}
+
+fn say_known(ws: &Workspace, n: &Node) -> Value {
+    let path = n.get_str("path");
+    let abs = ws.root.join(&path);
+    let mut one = json!({"id": n.id, "path": path, "absolute_path": util::slash_path(&abs), "exists": abs.is_file()});
+    if n.get_str("status") == "active" {
+        return json!({"already": one, "note": "this file is kept already; nothing was written, and its description is the one from before"});
+    }
+    one["reason"] = json!(n.get_str("reason"));
+    let gone = if abs.is_file() { "" } else { ". Its file is NOT on this PC, so the original must not be deleted" };
+    let note = format!(
+        "this file was kept before and then taken out; nothing was written. Tell the user the reason. resource_update with id = \"{}\" and status = \"active\" brings it back{gone}",
+        n.id
+    );
+    json!({"removed_before": one, "note": note})
+}
+
+/// Remove what a stopped seogo left in its folder.
+pub(crate) fn sweep(root: &Path) {
+    let Ok(dir) = txn::local_folder(root, &[txn::INCOMING], false) else { return };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|t| t > LEFT_BEHIND)));
+        let ours = e.file_name().to_str().is_some_and(txn::is_incoming_name);
+        if old && ours {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// What git says of a place that a kind keeps out of it, once for each folder and ending.
+type Asked = HashMap<(String, String), Result<(), String>>;
+
+struct Work<'a> {
+    ws: &'a Workspace,
+    s: &'a Snapshot,
+    rc: &'a ResourcesConfig,
+    kind: &'a ResourceKind,
+    date: String,
+    asked: Asked,
+}
+
+impl Work<'_> {
+    fn stays_out(&mut self, to: &str, pattern: &str) -> Result<(), String> {
+        if self.kind.local_only != Some(true) {
+            return Ok(());
+        }
+        let key = (to.rsplit_once('/').map_or("", |(d, _)| d).to_string(), to.rsplit_once('.').map_or("", |(_, e)| e).to_string());
+        self.asked.entry(key).or_insert_with(|| crate::ingit::stays_out(self.ws, self.kind, to, pattern)).clone()
+    }
+
+    fn one(&mut self, p: &Picture, alone: bool) -> Result<Outcome, String> {
+        let (ws, s, rc, kind) = (self.ws, self.s, self.rc, self.kind);
+        resources::check_fields(kind, p.fields)?;
+        if p.checked && p.description.trim().is_empty() {
+            return Err(NO_TEXT.into());
+        }
+        let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, p.owner, &kind.owner_types)?];
+        let who = (owner.ty.clone(), owner.id.clone());
+        let source = write::import_path(ws, rc, p.source)?;
+        if let Some(rel) = source.strip_prefix(&ws.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+            && crate::files::waits(&ws.unsaved(), &rel).is_some()
+        {
+            return Err("an answered write that is not in the file yet changes it; call workspace_flush, then again".into());
+        }
+        let name = p.name.map(String::from).unwrap_or_else(|| Path::new(p.source).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        if let Some(ext) = media::video(&source) {
+            if !alone {
+                return Err("a video is kept in a call of its own, with source".into());
+            }
+            return self.video(p, owner, &source, &name, ext);
+        }
+        if files::media(p.source) == Some("video") {
+            return Err("this is no video that seogo knows; nothing was kept".into());
+        }
+        if p.preview.is_some() {
+            return Err("preview is for a video; of a picture leave it out".into());
+        }
+        let (from, was, _) = resources::read(&source, rc.max_bytes)?;
+        if let Some(n) = known(s, rc, kind, &who, &[&from]).filter(|n| !is_gone(ws, n)) {
+            return Ok(Outcome::Known(say_known(ws, n)));
+        }
+        // before the work: whether there is a place for it at all
+        self.may_go(owner, &name, "webp")?;
+        let file = Incoming::new(ws)?;
+        let made = convert::run(&source, &file.abs, kind.local_only != Some(true), rc.max_bytes)?;
+        if made.from != from {
+            return Err(resources::CHANGED.into());
+        }
+        if let Some(n) = known(s, rc, kind, &who, &[&made.sha256, &from]) {
+            return Ok(self.again(n, who, file, made));
+        }
+        let (to, pattern) = place(kind, owner, &file_name(&self.date, &name, &kind.name, &made))?;
+        self.stays_out(&to, &pattern)?;
+        Ok(Outcome::Ready(Box::new(Ready { copy: Copy { file, made, to }, owner: who, was, video: false, media: None, preview: None })))
+    }
+
+    /// What to do with a file that is registered already, now that there is a copy of it.
+    fn again(&self, n: &Node, who: (String, String), file: Incoming, made: Made) -> Outcome {
+        match is_gone(self.ws, n) {
+            false => Outcome::Known(say_known(self.ws, n)),
+            true if n.get_str("sha256") != made.sha256 => Outcome::Failed(say_gone(n)),
+            true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") })),
+        }
+    }
+
+    /// Whether a file with this ending may go where the kind keeps those of the owner.
+    fn may_go(&mut self, owner: &Node, name: &str, ext: &str) -> Result<(), String> {
+        let guess = Made { from: String::new(), sha256: "0".repeat(64), bytes: 0, ext: ext.into(), converted: true, kept_metadata: false };
+        let (to, pattern) = place(self.kind, owner, &file_name(&self.date, name, &self.kind.name, &guess))?;
+        if let Some(p) = txn::protected(&to, &write::protected_paths(self.ws, &self.s.cfg)) {
+            return Err(format!("{to} is inside protected path {p}"));
+        }
+        self.stays_out(&to, &pattern)
+    }
+
+    fn video(&mut self, p: &Picture, owner: &Node, source: &Path, name: &str, ext: String) -> Result<Outcome, String> {
+        let (ws, s, rc, kind) = (self.ws, self.s, self.rc, self.kind);
+        if kind.local_only != Some(true) {
+            return Err(format!(
+                "a video is kept as it is, and says where it was taken when the camera wrote that down. So it is only kept in a kind that stays out of git: {} has no local_only = true. One that is in the workspace can be registered where it lies (path)",
+                kind.name
+            ));
+        }
+        self.may_go(owner, name, &ext)?;
+        let who = (owner.ty.clone(), owner.id.clone());
+        let known = |hash: &str| known(s, rc, kind, &who, &[hash]);
+        if let Some(n) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)).filter(|n| !is_gone(ws, n)) {
+            return Ok(Outcome::Known(say_known(ws, n)));
+        }
+        let preview = p.preview.filter(|p| !p.is_empty()).map(|p| self.preview(p, owner, name)).transpose().map_err(|e| format!("preview: {e}"))?;
+        let (file, sha256, bytes) = parts::copy_in(ws, source, rc.max_bytes)?;
+        let made = Made { from: sha256.clone(), sha256, bytes, ext, converted: false, kept_metadata: true };
+        if let Some(n) = known(&made.sha256) {
+            return Ok(self.again(n, who, file, made));
+        }
+        let media = media::probe(&file.abs).and_then(|m| m.note(&made.sha256));
+        let (to, pattern) = place(kind, owner, &file_name(&self.date, name, &kind.name, &made))?;
+        self.stays_out(&to, &pattern)?;
+        let preview = preview.map(|(file, made)| {
+            let to = format!("{}.preview.{}", to.rsplit_once('.').map_or(to.as_str(), |(stem, _)| stem), made.ext);
+            Copy { file, made, to }
+        });
+        Ok(Outcome::Ready(Box::new(Ready { copy: Copy { file, made, to }, owner: who, was: bytes, video: true, media, preview })))
+    }
+
+    /// The preview of a video, smaller like every other picture.
+    fn preview(&mut self, path: &str, owner: &Node, name: &str) -> Result<(Incoming, Made), String> {
+        let source = write::import_path(self.ws, self.rc, path)?;
+        let file = Incoming::new(self.ws)?;
+        let made = convert::run(&source, &file.abs, false, self.rc.max_bytes)?;
+        self.may_go(owner, name, &made.ext)?;
+        Ok((file, made))
+    }
+}
+
+pub(crate) const NO_TEXT: &str = "checked says that the description is of what the picture or video shows: give that as text";
+
+/// Keep these pictures. `many`: the answer tells of each one, and one that fails
+/// does not stop the others.
+pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, most: Duration) -> Result<Value, String> {
+    if all.is_empty() || all.len() > MOST {
+        return Err(format!("give 1 to {MOST} pictures"));
+    }
+    sweep(&ws.root);
+    // the last one may begin right before the end
+    let outcomes = accept::reading(most + convert::LIMIT, |stop| -> Result<Vec<Outcome>, String> {
+        let s = ws.snapshot()?;
+        write::writable(&s.cfg)?;
+        let (rc, kind) = of_kind(&s, kind)?;
+        let mut w = Work { ws, s: &s, rc, kind, date: write::today(&s.cfg), asked: Asked::new() };
+        let stop = stop.map(|_| Instant::now() + most);
+        let mut out = Vec::new();
+        for p in all {
+            let over = !out.is_empty() && stop.is_some_and(|stop| Instant::now() >= stop);
+            out.push(if over { Outcome::Left } else { w.one(p, all.len() == 1).unwrap_or_else(Outcome::Failed) });
+        }
+        Ok(out)
+    })?;
+    if let ([Outcome::Failed(e)], false) = (&outcomes[..], many) {
+        return Err(e.clone());
+    }
+    let places: Vec<&str> = outcomes
+        .iter()
+        .flat_map(|o| match o {
+            Outcome::Ready(r) => [Some(&r.copy), r.preview.as_ref()],
+            Outcome::Back(_, _, copy) => [Some(&**copy), None],
+            _ => [None, None],
+        })
+        .flatten()
+        .map(|c| c.to.as_str())
+        .collect();
+    let git = crate::ingit::note(ws, kind, &places);
+    accept::op_on_all(ws, || write_down(ws, kind, all, &outcomes, many, git.as_deref(), o))
+}
+
+fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome], many: bool, git: Option<&str>, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    write::writable(cfg)?;
+    write::current_records(ws, cfg)?;
+    let (rc, kind) = of_kind(&s, kind)?;
+    let mut plan = write::records_plan();
+    let mut told: Vec<Value> = Vec::new();
+    let (mut ids, mut lines, mut same) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen: HashSet<(&(String, String), &str)> = HashSet::new();
+    let mut chosen: HashSet<&(String, String)> = HashSet::new();
+    let mut archived: Vec<String> = Vec::new();
+    let mut silent = false;
+    // what goes back to its place, and the place of every file of this call
+    let mut back = 0;
+    let mut places: HashMap<String, String> = HashMap::new();
+    for (p, outcome) in all.iter().zip(outcomes) {
+        let failed = |why: &str| json!({"source": p.source, "ok": false, "error": why});
+        let r = match outcome {
+            Outcome::Ready(r) => r,
+            Outcome::Known(v) => {
+                let mut v = v.clone();
+                (v["source"], v["ok"]) = (json!(p.source), json!(true));
+                told.push(v);
+                continue;
+            }
+            Outcome::Back(id, owner, copy) => {
+                // (it may have come in since, or another one took its place)
+                let n = known(&s, rc, kind, owner, &[&copy.made.sha256]).filter(|n| n.id == *id && n.get_str("path") == copy.to);
+                let v = match n {
+                    None => failed("what is registered was changed meanwhile; call again"),
+                    Some(_) if txn::protected(&copy.to, &write::protected_paths(ws, cfg)).is_some() => {
+                        failed(&format!("{} is inside a protected path", copy.to))
+                    }
+                    Some(n) if !is_gone(ws, n) => {
+                        let mut v = say_known(ws, n);
+                        (v["source"], v["ok"]) = (json!(p.source), json!(true));
+                        v
+                    }
+                    Some(_) if places.contains_key(&copy.to.to_lowercase()) => failed("the same picture is in this call twice"),
+                    Some(n) => match copy.put(ws, &mut plan)? {
+                        Err(why) => failed(&why),
+                        Ok(()) => {
+                            places.insert(copy.to.to_lowercase(), copy.made.sha256.clone());
+                            back += 1;
+                            json!({
+                                "source": p.source, "ok": true, "id": n.id, "path": copy.to, "absolute_path": util::slash_path(&ws.root.join(&copy.to)), "restored": true,
+                                "note": "this was registered already, but its file was not on this PC: it is back at its place now. Nothing new was registered, and the description is the one from before"
+                            })
+                        }
+                    },
+                };
+                told.push(v);
+                continue;
+            }
+            Outcome::Failed(e) => {
+                told.push(failed(e));
+                continue;
+            }
+            Outcome::Left => {
+                told.push(json!({"source": p.source, "ok": false, "left": true}));
+                continue;
+            }
+        };
+        let Copy { made, to, .. } = &r.copy;
+        // it may have come in since, and the owner may have another name
+        if let Some(n) = known(&s, rc, kind, &r.owner, &[&made.from, &made.sha256]) {
+            if is_gone(ws, n) {
+                told.push(failed(&say_gone(n)));
+                continue;
+            }
+            let mut v = say_known(ws, n);
+            (v["source"], v["ok"]) = (json!(p.source), json!(true));
+            told.push(v);
+            continue;
+        }
+        if !seen.insert((&r.owner, &made.sha256)) {
+            told.push(failed("the same picture is in this call twice"));
+            continue;
+        }
+        if kind.single && !chosen.insert(&r.owner) {
+            told.push(failed(&format!("an owner has one {}, and this call gives another one before it", kind.name)));
+            continue;
+        }
+        let (ty, id) = &r.owner;
+        let owner = &s.graph.nodes[s.graph.node(ty, id).ok_or_else(|| format!("{ty} {id} is not there any more"))?];
+        let file = to.rsplit('/').next().unwrap_or_default();
+        if place(kind, owner, file)?.0 != *to {
+            told.push(failed("where it goes was changed meanwhile; call again"));
+            continue;
+        }
+        // two people in one picture, where the place says nothing of the owner: one file
+        // for both, as when they come one after the other
+        match places.get(&to.to_lowercase()) {
+            Some(sha256) if *sha256 == made.sha256 && r.preview.is_none() => {}
+            Some(_) => {
+                told.push(failed(&format!("another picture of this call goes to {to}; give one of them another name")));
+                continue;
+            }
+            None => {
+                if let Err(why) = r.copy.put(ws, &mut plan)?.and(r.preview.as_ref().map_or(Ok(Ok(())), |p| p.put(ws, &mut plan))?) {
+                    told.push(failed(&why));
+                    continue;
+                }
+                places.insert(to.to_lowercase(), made.sha256.clone());
+            }
+        }
+        let new = format!("r-{}", util::ulid());
+        let old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
+        let (date, recorded) = resources::after(&s, &old);
+        let checked = p.checked.then(|| json!({"on": write::today(cfg), "by": o.caller.actor, "sha256": made.sha256, "bytes": made.bytes}));
+        let from = made.converted.then(|| json!({"sha256": made.from, "of": made.sha256}));
+        let file = File { rel: to, hash: &made.sha256, bytes: made.bytes };
+        let parts = r.preview.as_ref().map(|p| parts::new((&p.to, &p.made.sha256, p.made.bytes), &(made.sha256.clone(), made.bytes)));
+        let more = [(pictures::CHECKED, &checked), (FROM, &from), (media::MEDIA, &r.media), (parts::PARTS, &parts)];
+        let more: Vec<(&str, &Value)> = more.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))).collect();
+        let line = |id: &str, recorded: &str| resources::register_event(kind, owner, &file, p.description, (p.fields, &more), id, (&date, recorded));
+        lines.push(line(&new, &recorded));
+        same.push(line("", ""));
+        for id in &old {
+            let ev = |recorded: &str, new: &str| {
+                write::event_line(
+                    json!({"date": date, "recorded": recorded, "op": "archive", "id": id, "reason": format!("{new} was chosen")})
+                        .as_object()
+                        .expect("an object"),
+                )
+            };
+            lines.push(ev(&recorded, &new));
+            same.push(ev("", ""));
+        }
+        archived.extend(old);
+        let mut v = json!({
+            "source": p.source, "ok": true, "id": new, "owner": bundle::target_json(owner), "path": to, "absolute_path": util::slash_path(&ws.root.join(to)),
+            "converted": made.converted, "metadata": if made.kept_metadata { "kept" } else { "removed" },
+            "size": util::size_text(made.bytes), "size_of_original": util::size_text(r.was),
+        });
+        if let Some(p) = &r.preview {
+            v[parts::PREVIEW] = json!({"path": p.to, "absolute_path": util::slash_path(&ws.root.join(&p.to))});
+        }
+        if r.video {
+            v.as_object_mut().expect("an object").extend(pictures::of_new_video(r.media.as_ref(), r.preview.is_some(), p.description));
+        }
+        silent |= !r.video && p.description.trim().is_empty();
+        told.push(v);
+        ids.push(new);
+    }
+    let left = told.iter().filter(|v| v["left"] == true).count();
+    let kept = ids.len();
+    let mut says = Map::new();
+    if many {
+        says.insert("kept".into(), json!(kept));
+        says.insert("pictures".into(), json!(told));
+        if left > 0 {
+            says.insert("left".into(), json!(left));
+            says.insert("next".into(), json!("there was no time for all of them: call again with those that say left"));
+        }
+    } else {
+        let one = told.remove(0);
+        if one["ok"] != true {
+            return Err(value_str(&one["error"]));
+        }
+        says.extend(one.as_object().expect("an object").iter().filter(|(k, _)| !["ok", "source"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())));
+    }
+    if back > 0 && many {
+        says.insert("restored".into(), json!(back));
+    }
+    if kept + back > 0 {
+        says.insert(
+            "originals".into(),
+            json!("the original is where it was and unchanged; what is kept is a copy, smaller and with a little less detail where converted is true"),
+        );
+    }
+    if silent && left == 0 {
+        says.insert(
+            "next".into(),
+            json!("without a description nobody finds it again: open it and write what it shows (resource_update with text and checked=true)"),
+        );
+    }
+    if !archived.is_empty() {
+        says.insert("archived".into(), json!(archived));
+    }
+    if let Some(note) = git.filter(|_| kept + back > 0) {
+        says.insert("git".into(), json!(note));
+    }
+    if kept + back == 0 {
+        let mut v = json!({"ok": true, "changed": []});
+        v.as_object_mut().expect("an object").extend(says);
+        return Ok(v);
+    }
+    if !lines.is_empty() {
+        write::add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    }
+    plan.says.extend(says);
+    write::finish(ws, cfg, plan, o, "resource_register", ids, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_gets_a_name_that_every_system_takes() {
+        let made = Made { from: String::new(), sha256: "0123456789abcdef".repeat(4), bytes: 1, ext: "webp".into(), converted: true, kept_metadata: false };
+        let of = |name: &str| file_name("2026-01-02", name, "photo", &made);
+        assert_eq!(of("cafe"), "2026-01-02-cafe-01234567.webp");
+        assert_eq!(of("At the  cafe: 1/2 ~1?"), "2026-01-02-At-the-cafe-1-2-1-01234567.webp");
+        assert_eq!(of("\u{ce74}\u{d398} \u{1112}\u{1161}"), "2026-01-02-\u{ce74}\u{d398}-\u{d558}-01234567.webp");
+        for none in ["", "...", " / ", "\u{200b}"] {
+            assert_eq!(of(none), "2026-01-02-photo-01234567.webp", "{none:?}");
+        }
+        let long = of(&"\u{ce74}".repeat(300));
+        assert!(long.len() < 255 && txn::plain_path(&long).is_ok(), "{long}");
+    }
+}

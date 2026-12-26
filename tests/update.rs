@@ -238,7 +238,7 @@ impl Pc {
     }
 
     fn pid(&self, root: &Path) -> Option<u32> {
-        std::fs::read_to_string(self.pid_file(root)).ok()?.parse().ok()
+        seogo::update::servers::test::noted(&self.pid_file(root))
     }
 
     fn start(&self, root: &Path) {
@@ -390,6 +390,9 @@ fn a_plan_is_shown_and_then_carried_out() {
     pc.answers("off");
     let (code, v, _) = pc.run(pc.install(&new(), &["--plan", &plan]));
     assert!(code == 1 && v["plan"] != json!(plan) && pc.version() == OLD, "{v}");
+    let why = v["error"].as_str().unwrap();
+    let (was, now) = why.split_once("the servers to restart were: ").and_then(|(_, w)| w.split_once("; now: ")).unwrap();
+    assert!(!was.contains("off") && now.contains("off") && !why.contains("installed files"), "{why}");
     kill(pc.pid(&pc.root("off")).unwrap());
     // and one of a person is not
     drop(hand_server);
@@ -778,6 +781,42 @@ fn when_going_back_fails_it_says_what_is_left() {
 fn program_over(pc: &Pc, says: &Value) {
     std::fs::rename(pc.exe(), pc.exe().with_extension("old-test")).unwrap();
     program(&pc.exe(), says);
+}
+
+/// Another program has the installed file open for a moment: that is waited for. For
+/// longer: nothing is put over what cannot be kept.
+#[cfg(windows)]
+#[test]
+fn an_installed_file_that_cannot_be_read_is_no_missing_one() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let pc = Pc::new(&["first"]);
+    let hold = || std::fs::File::options().read(true).share_mode(0).open(pc.exe()).unwrap();
+    let held = hold();
+    let before = pc.pid(&pc.root("first"));
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert!(code != 0 && format!("{v} {e}").contains("is there but cannot be read"), "{v} {e}");
+    drop(held);
+    assert_eq!((pc.version().as_str(), pc.pid(&pc.root("first"))), (OLD, before));
+    std::thread::scope(|s| {
+        let held = hold();
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            drop(held);
+        });
+        let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+        assert_eq!((code, &v["from"]), (0, &json!(OLD)), "{v} {e}");
+    });
+    pc.all_on(NEW, &["first"]);
+}
+
+/// One that does not run cannot be kept, and `--yes` says so.
+#[test]
+fn no_way_back_is_said_without_a_question_too() {
+    let pc = Pc::new(&[]);
+    std::fs::write(pc.exe(), "not a program").unwrap();
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert!(code == 0 && e.contains("so there is no going back: "), "{v} {e}");
+    assert_eq!(pc.version(), NEW);
 }
 
 /// A server that reads for long is no failure, and past the limit nothing goes back.

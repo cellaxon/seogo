@@ -99,6 +99,10 @@ fn a_tool_answers_conflict_for_an_edit_right_before_the_rename() {
     before_file(0, move || std::fs::write(path, "# Alpha\n\nby hand\n").unwrap());
     let e = seogo::wiki::page_update(&fx.ws, page, "# Alpha\n\nseogo\n", &o).unwrap_err();
     assert!(seogo::server::error_json(&e).contains("\"code\":\"conflict\""), "{e}");
+    // a full disk is no name that was not found
+    for full in ["No space left on device (os error 28)", "a.md: There is not enough space on the disk. (os error 112)"] {
+        assert!(seogo::server::error_json(full).contains("\"code\":\"unavailable\""), "{full}");
+    }
     assert_eq!((fx.read(page).as_str(), fx.read("wiki/index.md")), ("# Alpha\n\nby hand\n", index));
     assert!(txn::leftovers(fx.root()).is_empty());
     seogo::wiki::page_update(&fx.ws, page, "# Alpha\n\nby hand\nseogo\n", &o).unwrap();

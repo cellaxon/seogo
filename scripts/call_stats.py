@@ -31,7 +31,7 @@ from pathlib import Path
 
 WRITE_TOOLS = {
     "memory_add", "memory_update", "memory_forget",
-    "node_create", "node_update", "node_end", "node_restore", "node_suspend", "node_resume",
+    "node_create", "node_update", "node_end", "node_restore", "node_suspend", "node_resume", "node_rename",
     "resource_register", "resource_update", "resource_delete",
     "wiki_page_create", "wiki_page_update", "wiki_page_archive", "wiki_page_move", "wiki_ingest",
     "workspace_keeper",

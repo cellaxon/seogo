@@ -12,7 +12,7 @@ use crate::store::{Snapshot, Workspace};
 use crate::txn;
 use crate::util::{self, nfc};
 use crate::write::{self, Opts};
-use crate::{accept, bundle, catalog, pictures};
+use crate::{accept, bundle, catalog, media, parts, pictures};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,12 +40,17 @@ const NAMED: usize = 5;
 
 /// What `workspace_types` says of a kind with settings an agent has to know.
 pub(crate) fn about(k: &ResourceKind) -> Option<Value> {
-    if !k.single && k.fields.is_empty() && k.owner_fields.is_empty() {
+    let keeps = crate::keep::takes(k);
+    if !k.single && k.fields.is_empty() && k.owner_fields.is_empty() && !keeps {
         return None;
     }
     let mut v = json!({"name": k.name, "mode": k.mode, "single": k.single, "fields": k.fields});
     if let Some(what) = &k.used_for {
         v["use"] = json!(what);
+    }
+    if keeps {
+        let video = if k.local_only == Some(true) { ", or a video as it is" } else { "" };
+        v["keeps"] = json!(format!("resource_register with source keeps a smaller copy of a new picture in its place{video}"));
     }
     v["where"] = json!(catalog::of_kind(k).open());
     Some(v)
@@ -118,6 +123,12 @@ pub(crate) fn same_content<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &
     same().find(|n| n.get_str("status") == "active").or_else(|| same().next()).filter(|_| kind.single)
 }
 
+/// What the registry notes of a file under `key`, when that is of the file as it is
+/// registered now (`of`): seogo before 0.5.0 changes the file and leaves the note.
+pub(crate) fn of_now<'n>(n: &'n Node, key: &str) -> Option<&'n Map<String, Value>> {
+    n.fields.get(key)?.as_object().filter(|o| o.get("of").is_some_and(|of| util::value_str(of) == n.get_str("sha256")))
+}
+
 /// A file as the registry describes it.
 pub(crate) struct File<'a> {
     pub rel: &'a str,
@@ -131,7 +142,7 @@ pub(crate) fn register_event(
     owner: &Node,
     file: &File,
     description: &str,
-    (fields, checked): (&Map<String, Value>, Option<&Value>),
+    (fields, more): (&Map<String, Value>, &[(&str, &Value)]),
     id: &str,
     (date, recorded): (&str, &str),
 ) -> String {
@@ -139,8 +150,8 @@ pub(crate) fn register_event(
     for (k, v) in fields {
         ev[k] = v.clone();
     }
-    if let Some(c) = checked {
-        ev[pictures::CHECKED] = c.clone();
+    for (k, v) in more {
+        ev[k] = (*v).clone();
     }
     write::event_line(ev.as_object().unwrap())
 }
@@ -170,12 +181,14 @@ pub struct Change<'a> {
     pub checked: bool,
     /// The description that the writer read ([`pictures::sha`]).
     pub expect_sha: Option<&'a str>,
+    /// Where the preview of the file is ([`parts`]); "" takes it away.
+    pub preview: Option<&'a str>,
 }
 
 impl Default for Change<'_> {
     fn default() -> Self {
         static NONE: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
-        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None, add: None, checked: false, expect_sha: None }
+        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None, add: None, checked: false, expect_sha: None, preview: None }
     }
 }
 
@@ -231,6 +244,18 @@ pub struct Many<'a> {
     pub fields: &'a Map<String, Value>,
 }
 
+/// What else there is to say of [`Many`].
+#[derive(Default, Clone, Copy)]
+pub struct Which<'a> {
+    /// One of [`CLASSES`]: the files of a folder that are meant.
+    pub media: Option<&'a str>,
+    /// Where the preview of each file is ([`parts`]).
+    pub preview: Option<&'a str>,
+}
+
+/// What a folder may be asked for.
+const CLASSES: [&str; 4] = ["image", "video", "audio", "pdf"];
+
 /// Whether a `path` stands for many files.
 pub(crate) fn is_many(ws: &Workspace, path: &str) -> bool {
     path.contains(['*', '?']) || txn::safe_path(&ws.root, path.trim_end_matches('/')).is_ok_and(|p| p.is_dir())
@@ -252,6 +277,9 @@ struct Read {
     hash: String,
     bytes: u64,
     changed: SystemTime,
+    /// What its head says.
+    media: Option<Value>,
+    preview: Option<parts::Seen>,
 }
 
 /// Files that are left out, by the reason: how many, and one of them.
@@ -284,17 +312,36 @@ fn kind_of<'c>(cfg: &'c Config, name: &str) -> Result<(&'c ResourcesConfig, &'c 
     Ok((rc, kind))
 }
 
+/// Whether a pattern says by an ending which files are meant, as in `*.pdf`.
+fn names_an_ending(pattern: &str) -> bool {
+    pattern.contains(['*', '?']) && pattern.rsplit('/').next().is_some_and(|last| last.contains('.'))
+}
+
+/// Which files of a folder are meant when nobody says it: those that are like all
+/// that are registered of the kind, else images.
+fn usual_class(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind) -> &'static str {
+    let mut all = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("kind") == kind.name && n.get_str("status") == "active");
+    let class = |n: &Node| crate::files::media(&n.get_str("path"));
+    let first = all.next().and_then(class);
+    first.filter(|c| CLASSES.contains(c) && all.all(|n| class(n) == Some(*c))).unwrap_or("image")
+}
+
 /// Files of a folder or a pattern, without links, hidden files and what is
-/// protected.
-fn in_folder(ws: &Workspace, protected: &[String], pattern: &str) -> Result<Vec<String>, String> {
+/// protected. `class`: only those of one of the [`CLASSES`]; `others` hears of the
+/// rest of them.
+fn in_folder(
+    ws: &Workspace,
+    protected: &[String],
+    pattern: &str,
+    class: Option<&str>,
+    mut others: impl FnMut(&'static str, &str),
+) -> Result<Vec<String>, String> {
     let pattern = pattern.trim_end_matches('/');
     let (base, rest) = match pattern.find(['*', '?']) {
         Some(i) => pattern[..i].rfind('/').map_or(("", pattern), |cut| (&pattern[..cut], &pattern[cut + 1..])),
         None => (pattern, ""),
     };
     let base = &settled(ws, base);
-    // `*cafe*` means pictures; who wants others says which, as in `*.pdf`
-    let any = rest.rsplit('/').next().is_some_and(|last| last.contains('.'));
     let pattern = if base.is_empty() { rest.to_string() } else { format!("{base}/{rest}") };
     let start = if base.is_empty() { ws.root.clone() } else { txn::safe_path(&ws.root, base)? };
     if let Some(p) = txn::protected(base, protected).or_else(|| write::protected_on_disk(ws, &start, protected)) {
@@ -320,11 +367,15 @@ fn in_folder(ws: &Workspace, protected: &[String], pattern: &str) -> Result<Vec<
             if seen > MOST_IN_FOLDER {
                 return Err(format!("{base} holds more than {MOST_IN_FOLDER} files; name a smaller folder"));
             }
-            let wanted = || (rest.is_empty() || re.is_match(&nfc(&rel))) && (any || crate::files::media(&rel) == Some("image"));
             if ty.is_dir() {
                 dirs.push((e.path(), rel));
-            } else if wanted() {
-                out.push(rel);
+            } else if rest.is_empty() || re.is_match(&nfc(&rel)) {
+                match (class, crate::files::media(&rel)) {
+                    (None, _) => out.push(rel),
+                    (Some(want), Some(is)) if want == is => out.push(rel),
+                    (_, Some(is)) if CLASSES.contains(&is) => others(is, &rel),
+                    _ => {}
+                }
             }
         }
     }
@@ -372,7 +423,8 @@ pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, photo:
     let protected = write::protected_paths(ws, &s.cfg);
     let mut out: BTreeMap<String, Waiting> = BTreeMap::new();
     // no such folder: nothing waits
-    let files: std::collections::BTreeSet<String> = folders.iter().flat_map(|f| in_folder(ws, &protected, f).unwrap_or_default()).collect();
+    let files: std::collections::BTreeSet<String> =
+        folders.iter().flat_map(|f| in_folder(ws, &protected, f, Some("image"), |_, _| {}).unwrap_or_default()).collect();
     for rel in files.iter().filter(|rel| !known.contains_key(nfc(rel).as_ref())) {
         let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let bytes = std::fs::metadata(ws.root.join(rel)).map_or(0, |m| m.len());
@@ -408,7 +460,15 @@ pub(crate) fn relative(root: &Path, path: &str) -> Option<String> {
 }
 
 /// The files to look at, before any of them is read.
-fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: &[String], skipped: &mut Skipped) -> Result<Vec<Found>, String> {
+fn find(
+    ws: &Workspace,
+    s: &Snapshot,
+    kind: &ResourceKind,
+    m: &Many,
+    class: Option<&str>,
+    protected: &[String],
+    skipped: &mut Skipped,
+) -> Result<Vec<Found>, String> {
     let g = &s.graph;
     let who = |i: usize| (g.nodes[i].ty.clone(), g.nodes[i].id.clone());
     let owner = m.owner.map(|o| bundle::resolve_exact(g, o, &kind.owner_types).map(who)).transpose()?;
@@ -416,7 +476,8 @@ fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: 
     match m.from {
         From::Files(pattern) => {
             let owner = owner.ok_or("give the owner as `id`")?;
-            for rel in in_folder(ws, protected, pattern)? {
+            let known = |class: &'static str, rel: &str| skipped.add(format!("{class}: media=\"{class}\" registers those"), rel);
+            for rel in in_folder(ws, protected, pattern, class, known)? {
                 out.push(Found { rel, owner: owner.clone(), fields: m.fields.clone(), about: None });
             }
         }
@@ -452,20 +513,36 @@ fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: 
     Ok(out)
 }
 
-/// Paths the registry has, with whether they are in use.
-fn known(s: &Snapshot, rc: &ResourcesConfig) -> HashMap<String, bool> {
+/// What the registry has a path for. Of several the greatest counts.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum As {
+    Archived,
+    /// Of another file that is in use.
+    Preview,
+    Used,
+}
+
+/// Paths the registry has.
+fn known(s: &Snapshot, rc: &ResourcesConfig) -> HashMap<String, As> {
     let mut m = HashMap::new();
     for (_, n) in s.graph.of_type(&rc.node_type) {
-        *m.entry(nfc(&n.get_str("path")).into_owned()).or_default() |= n.get_str("status") == "active";
+        let used = n.get_str("status") == "active";
+        let mut add = |path: &str, is: As| {
+            let was = m.entry(nfc(path).into_owned()).or_insert(is);
+            *was = is.max(*was);
+        };
+        add(&n.get_str("path"), if used { As::Used } else { As::Archived });
+        parts::previews(n).filter(|_| used).for_each(|p| add(&p, As::Preview));
     }
     m
 }
 
-fn not_known(known: &HashMap<String, bool>, rel: &str, skipped: &mut Skipped) -> bool {
+fn not_known(known: &HashMap<String, As>, rel: &str, skipped: &mut Skipped) -> bool {
     match known.get(nfc(rel).as_ref()) {
         None => return true,
-        Some(true) => skipped.add("already registered", rel),
-        Some(false) => skipped.add("archived before (resource_update with status \"active\" brings one back)", rel),
+        Some(As::Used) => skipped.add("already registered", rel),
+        Some(As::Preview) => skipped.add("the preview of a registered file", rel),
+        Some(As::Archived) => skipped.add("archived before (resource_update with status \"active\" brings one back)", rel),
     }
     false
 }
@@ -502,10 +579,10 @@ pub(crate) fn read(p: &Path, max: u64) -> Result<(String, u64, SystemTime), Stri
     Ok((hash, n, changed))
 }
 
-const CHANGED: &str = "changed while it was read; call again";
+pub(crate) const CHANGED: &str = "changed while it was read; call again";
 
 /// Size and time of a regular file.
-fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
+pub(crate) fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
     let m = std::fs::symlink_metadata(p).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "not on this PC".to_string() } else { e.to_string() })?;
     if !m.is_file() {
         return Err("not a regular file".into());
@@ -514,7 +591,7 @@ fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
 }
 
 /// Why this file may not be registered, or where it is.
-fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
+pub(crate) fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
     if txn::protected(rel, protected).is_some() {
         return Err("in a protected path".into());
     }
@@ -528,7 +605,22 @@ fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protect
 /// Register the files of a folder, a pattern or a catalog that are not
 /// registered yet: at most [`MOST`], and as many as can be read in `most`.
 pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Result<Value, String> {
+    register_some(ws, m, Which::default(), o, most)
+}
+
+/// [`register_many`], of those files that `which` says.
+pub fn register_some(ws: &Workspace, m: &Many, which: Which, o: &Opts, most: Duration) -> Result<Value, String> {
+    if let Some(p) = which.preview {
+        parts::for_many(p)?;
+    }
+    if let Some(c) = which.media.filter(|c| !CLASSES.contains(c)) {
+        return Err(format!("media {c:?}: use one of {}", CLASSES.join(", ")));
+    }
+    if which.media.is_some() && matches!(m.from, From::Catalog(_)) {
+        return Err("media is for a folder or a pattern; a catalog names its files".into());
+    }
     let mut skipped = Skipped::default();
+    let mut said = Told::default();
     let (read, left) = accept::reading(most, |stop| -> Result<(Vec<Read>, usize), String> {
         let s = ws.snapshot()?;
         let cfg = &s.cfg;
@@ -539,7 +631,13 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         let waiting = ws.unsaved();
         let known = known(&s, rc);
         let mut seen = HashSet::new();
-        let mut found = find(ws, &s, kind, m, &protected, &mut skipped)?;
+        let class = match m.from {
+            // `*cafe*` means what is usual; who wants others says which, as in `*.pdf`
+            From::Files(p) => which.media.or_else(|| (!names_an_ending(p)).then(|| usual_class(&s, rc, kind))),
+            From::Catalog(_) => None,
+        };
+        said.media = class.map(String::from);
+        let mut found = find(ws, &s, kind, m, class, &protected, &mut skipped)?;
         found.retain(|f| not_known(&known, &f.rel, &mut skipped));
         let over = || stop.is_some_and(|stop| std::time::Instant::now() >= stop);
         // what was read is known by the name on the disk
@@ -588,18 +686,37 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
                     std::thread::sleep(Duration::from_millis(ms));
                 }
             }
-            match allowed(ws, &waiting, &file.rel, &protected).map_err(Cow::into_owned).and_then(|p| before.map_or_else(|| read(&p, rc.max_bytes), Ok)) {
+            match allowed(ws, &waiting, &file.rel, &protected).map_err(Cow::into_owned).and_then(|p| before.map_or_else(|| read(&p, u64::MAX), Ok)) {
                 Ok((hash, ..)) if !hashes.insert((file.owner.clone(), hash.clone())) => skipped.add(SAME, &file.rel),
-                Ok((hash, bytes, changed)) => out.push(Read { file, hash, bytes, changed }),
-                // the same reason for all of them
-                Err(e) => skipped.add(if e.contains("-byte limit") { format!("over [resources] max_bytes = {}", rc.max_bytes) } else { e }, &file.rel),
+                Ok((hash, bytes, changed)) => {
+                    let media = media::note(&ws.root.join(&file.rel), &hash);
+                    let preview = which.preview.and_then(|p| match parts::look(ws, rc, (&waiting, &protected), p, &file.rel) {
+                        Ok(seen) => Some(seen),
+                        Err(why) => {
+                            said.without_preview.get_or_insert((0, why)).0 += 1;
+                            None
+                        }
+                    });
+                    out.push(Read { file, hash, bytes, changed, media, preview });
+                }
+                Err(e) => skipped.add(e, &file.rel),
             }
         }
         Ok((out, left))
     })?;
-    let files: Vec<&str> = read.iter().map(|r| r.file.rel.as_str()).collect();
-    let git = crate::ingit::note(ws, m.kind, &files);
-    accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), git.as_deref(), o))
+    let files: Vec<&str> = read.iter().flat_map(|r| std::iter::once(r.file.rel.as_str()).chain(r.preview.as_ref().map(parts::Seen::rel))).collect();
+    said.git = crate::ingit::note(ws, m.kind, &files);
+    accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), &said, o))
+}
+
+/// What the answer of [`register_some`] says that is known before the write.
+#[derive(Default)]
+struct Told {
+    git: Option<String>,
+    /// Which files of the folder were meant.
+    media: Option<String>,
+    /// How many have none, and why the first one has not.
+    without_preview: Option<(usize, String)>,
 }
 
 const SAME: &str = "a file with the same content is registered already";
@@ -612,7 +729,7 @@ fn hashes(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind) -> HashSet<((
 
 /// The write of [`register_many`]: only whether the files are still the ones
 /// that were read, and not registered meanwhile, is looked at again.
-fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, git: Option<&str>, o: &Opts) -> Result<Value, String> {
+fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, said: &Told, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     write::writable(cfg)?;
@@ -641,8 +758,12 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let file = File { rel, hash: &r.hash, bytes: r.bytes };
         let about = r.file.about.as_ref();
         let checked = about.and_then(|a| a.checked(&r.hash, r.bytes));
+        // (one that changed since is left out alone)
+        let parts = r.preview.as_ref().filter(|p| p.still(ws)).map(|p| p.new_parts(&(r.hash.clone(), r.bytes)));
+        let more = [(pictures::CHECKED, &checked), (media::MEDIA, &r.media), (parts::PARTS, &parts)];
+        let more: Vec<(&str, &Value)> = more.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))).collect();
         let description = about.map_or(m.description, |a| &a.description);
-        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, checked.as_ref()), id, (&date, recorded));
+        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, &more), id, (&date, recorded));
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));
@@ -663,7 +784,13 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     if !skipped.0.is_empty() {
         says["skipped"] = skipped.json();
     }
-    if let Some(note) = git {
+    if let Some(class) = &said.media {
+        says["media"] = json!(class);
+    }
+    if let Some((n, first)) = &said.without_preview {
+        says["without_preview"] = json!({"count": n, "first": first});
+    }
+    if let Some(note) = &said.git {
         says["git"] = json!(note);
     }
     let says = says.as_object().expect("an object").clone();
