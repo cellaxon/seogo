@@ -941,3 +941,104 @@ fn a_summary_names_nothing_private() {
     let (_, v, err) = run(&fx, &["check"], "");
     assert!(format!("{v}{err}").contains(OWNER), "{err}");
 }
+
+// ------------------------------------------ a list of deleted entries that cannot be read
+
+/// Where a workspace with Markdown entries notes what was deleted for good.
+const DELETED: &str = "memories/.locks/purged";
+
+/// Make a list unreadable as text and keep what it says.
+fn damage(list: &Path) {
+    let mut b = std::fs::read(list).unwrap();
+    b.extend_from_slice(b"\xff\xfe\n");
+    std::fs::write(list, b).unwrap();
+}
+
+/// The next deletion must not forget the earlier ones: it stops, or keeps them.
+#[test]
+fn a_list_that_cannot_be_read_is_not_written_anew() {
+    let fx = world(Markdown);
+    let (first, second) = (add(&fx, OWNER, "The Zanzibar matter."), add(&fx, OWNER, "Zanzibar again."));
+    forget(&fx, &first);
+    let list = fx.root().join(DELETED);
+    damage(&list);
+    let ask = ok(&fx, "memory_forget", hr(&fx, json!({"id": second, "reason": "asked to", "purge": true})));
+    let args = hr(&fx, json!({"id": second, "reason": "asked to", "purge": true, "confirm": ask["confirm"]}));
+    let (code, v, _) = call(&fx, "memory_forget", &args, &[]);
+    assert!(holds(&std::fs::read(&list).unwrap(), &first), "the deletion of the first entry was forgotten (code {code}): {v}");
+    let there = fx.root().join("memories").join(OWNER).join(format!("{second}.md")).exists();
+    assert_eq!(there, code != 0, "deleted when it says so, and only then: {v}");
+}
+
+/// A workspace with a mirror that may have private entries, and one that is in both.
+fn mirrored_entry() -> (common::Fx, PathBuf, String) {
+    let fx = world(Markdown);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    fx.write(".seogo/setup.toml", "[resources.mirror]\nenabled = true\n[[resources.tracking]]\npath = \"memories/me-private/**\"\nstore = \"exclude\"\n");
+    let local = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let local = fx.dir.path().join("config/workspaces").join(local);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    cli(&fx, &["mirror", "--private", "yes"]);
+    assert_eq!(cli(&fx, &["mirror"])["private"]["to_mirror"], 1);
+    // another PC deletes it for good: there is only its id left in the mirror
+    let there = nas.join("memories").join(OWNER);
+    std::fs::remove_file(there.join(format!("{id}.md"))).unwrap();
+    std::fs::write(there.join("purged"), format!("{id}\n")).unwrap();
+    let m = cli(&fx, &["mirror"]);
+    assert_eq!((&m["private"]["deleted_elsewhere"], files_with(&nas, MARK).len()), (&json!([id]), 0), "{m}");
+    (fx, there.join("purged"), id)
+}
+
+#[test]
+fn an_entry_deleted_elsewhere_stays_out_of_a_mirror_whose_list_is_damaged() {
+    let (fx, list, id) = mirrored_entry();
+    damage(&list);
+    let (_, m, _) = run(&fx, &["mirror"], "");
+    assert_eq!(files_with(&fx.dir.path().join("nas"), MARK), Vec::<String>::new(), "it is in the mirror again: {m}");
+    assert!(holds(&std::fs::read(&list).unwrap(), &id));
+}
+
+/// As a cloud program does it while it brings the file up to date.
+#[cfg(windows)]
+#[test]
+fn an_entry_deleted_elsewhere_stays_out_of_a_mirror_whose_list_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (fx, list, _) = mirrored_entry();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&list).unwrap();
+    let (_, m, _) = run(&fx, &["mirror"], "");
+    assert_eq!(files_with(&fx.dir.path().join("nas"), MARK), Vec::<String>::new(), "it is in the mirror again: {m}");
+    assert!(m.to_string().contains("purged"), "it says which list: {m}");
+    // it is the mirror that waits, and not who writes here
+    let more = add(&fx, OWNER, "Something else.");
+    // the next run is like every other
+    drop(held);
+    let v = cli(&fx, &["mirror"]);
+    assert!(v["private"]["deleted_elsewhere"].is_array() && v["private"]["to_mirror"] == 1 && v["private"]["problems"].is_null(), "{v}");
+    // one that can be read and not written is waited for too
+    ok(&fx, "memory_forget", {
+        let args = |confirm: Value| hr(&fx, json!({"id": more, "reason": "asked to", "purge": true, "confirm": confirm}));
+        args(ok(&fx, "memory_forget", args(Value::Null))["confirm"].clone())
+    });
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&list).unwrap();
+    let v = cli(&fx, &["mirror"]);
+    assert!(v["private"]["problems"][0].as_str().is_some_and(|p| p.contains("left out")) && v["error"].is_null(), "{v}");
+    drop(held);
+    cli(&fx, &["mirror"]);
+    assert!(holds(&std::fs::read(&list).unwrap(), &more));
+}
+
+#[test]
+fn a_copy_brings_nothing_back_when_the_list_cannot_be_read() {
+    let fx = world(Markdown);
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let copy = format!("markdown:{}", fx.dir.path().join("copy").to_string_lossy());
+    cli(&fx, &["export", "--private-only", "--to", &copy]);
+    forget(&fx, &id);
+    damage(&fx.root().join(DELETED));
+    let store = format!("markdown:{}", fx.root().join("memories").display());
+    let (code, v, _) = run(&fx, &["migrate", "--from", &copy, "--to", &store, "--merge"], "");
+    assert_eq!(anywhere(&fx), Vec::<String>::new(), "it is back (code {code}): {v}");
+}

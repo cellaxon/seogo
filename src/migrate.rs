@@ -365,7 +365,7 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
         Some(root) => crate::private::Fence::at(&root, &crate::config::Config::load_for(&root, &root.join("seogo.toml"))?, &tk, &tp),
         None => None,
     };
-    let (gone, before) = (fence.as_ref().map(|f| f.gone()).unwrap_or_default(), result.len());
+    let (gone, before) = (fence.as_ref().map(|f| f.gone()).transpose()?.unwrap_or_default(), result.len());
     result.retain(|m| !gone.contains(&m.id));
     let purged = before - result.len();
     let mut report = json!({

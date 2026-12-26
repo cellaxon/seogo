@@ -225,9 +225,9 @@ fn hold_alive(f: &File) -> std::io::Result<()> {
 
 /// The rows in the pending files of every server of this database, running
 /// or ended, and a note for each file that could not be read.
-fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
+fn unwritten(path: &Path) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
     let (mut items, mut notes): (Vec<MemoryItem>, Vec<String>) = (Vec::new(), Vec::new());
-    let gone = crate::private::gone(&state_dir(path));
+    let gone = crate::private::gone(&state_dir(path))?;
     for (p, tag) in pending_files(path) {
         let mut tries = 0;
         let text = loop {
@@ -263,7 +263,7 @@ fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
         }
     }
     items.retain(|m| !gone.contains(&m.id));
-    (items, notes)
+    Ok((items, notes))
 }
 
 /// `read` (every row of the database) plus the rows servers accepted but have
@@ -271,10 +271,10 @@ fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
 /// only after its rows are in the database, so the pending files are read
 /// first; if they changed meanwhile, both are read again.
 pub(super) fn with_unwritten(path: &Path, read: impl Fn() -> Result<Vec<MemoryItem>, String>) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
-    let mut before = unwritten(path);
+    let mut before = unwritten(path)?;
     for _ in 0..50 {
         let mut rows = read()?;
-        let after = unwritten(path);
+        let after = unwritten(path)?;
         if after == before {
             let mut at: HashMap<String, usize> = rows.iter().enumerate().map(|(i, m)| (m.id.clone(), i)).collect();
             for m in before.0 {
@@ -329,7 +329,7 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
         }
         let f = Locked::of(f);
         let (mut items, bad) = read_pending(&f);
-        let gone = crate::private::gone(&state_dir(path));
+        let gone = crate::private::gone(&state_dir(path))?;
         items.retain(|m| !gone.contains(&m.id));
         let w = upsert_newer(file, &items)?;
         if w > 0 || bad > 0 {
@@ -547,7 +547,7 @@ impl Inner {
         let mut conflicts = 0u64;
         let mut written: Vec<MemoryItem> = Vec::new();
         // changed here, and deleted for good by another process
-        let gone = if rows.is_empty() { HashSet::new() } else { crate::private::gone(&state_dir(&self.path)) };
+        let gone = if rows.is_empty() { HashSet::new() } else { crate::private::gone(&state_dir(&self.path))? };
         for r in rows {
             if gone.contains(&r.id) {
                 external.insert(r.id.clone(), None);

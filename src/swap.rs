@@ -237,7 +237,10 @@ pub(crate) fn stays(root: &Path, copy: &Path, changes: &[Change], theirs: &str, 
     // (a database has the texts itself, and git has no part in it)
     let markdown = || sides.iter().filter(|c| c.memory.as_ref().is_some_and(|m| m.backend == "markdown"));
     let places: Vec<String> = markdown().flat_map(private::places).collect();
-    let dead: HashSet<String> = markdown().filter_map(private::base).flat_map(|b| private::gone(&root.join(format!("{b}/.locks")))).collect();
+    let mut dead: HashSet<String> = HashSet::new();
+    for b in markdown().filter_map(private::base) {
+        dead.extend(private::gone(&root.join(format!("{b}/.locks")))?);
+    }
     let mut stay = Vec::new();
     for c in gone {
         let rel = c.path.strip_prefix(&prefix);
