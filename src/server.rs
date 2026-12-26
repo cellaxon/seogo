@@ -6,6 +6,7 @@
 //! opts in: `[commit.schedule]` runs git, and hooks run only from the per-PC
 //! local config (argv, no shell, in the workspace, with a timeout).
 
+use crate::fail::{Fail, Kind};
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
@@ -2110,11 +2111,11 @@ impl Seogo {
             }
             return r;
         };
-        match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
-            Err(e) if request.name == crate::undo::TOOL && e.starts_with(crate::requests::REUSED) => {
+        match Request::new(id, &request.name, args).map_err(Fail::from).and_then(|r| start(&self.ws, &r)) {
+            Err(e) if request.name == crate::undo::TOOL && e.is(Kind::Reused) => {
                 Ok(tool_error(&format!("{e}. The number of the write to undo goes in `id`; request_id is a new number for the undo")))
             }
-            Err(e) => Ok(tool_error(&e)),
+            Err(e) => Ok(tool_error(&e.text)),
             Ok(Start::Done(answer)) => Ok(match self.may_repeat(&request.name, args) {
                 Ok(()) => CallToolResult::success(vec![ContentBlock::text(answer)]).into(),
                 Err(e) => tool_error(&e),

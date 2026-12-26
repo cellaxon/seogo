@@ -192,7 +192,11 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
             // one that was stopped keeps its note: should the commit be there after
             // all, the next run looks at what is in it ([`held::settle`])
             if e.stopped() {
-                return if made { Fail { text: format!("{e}; a commit was made meanwhile, the next `seogo commit` or `seogo sync` looks at it"), ..e } } else { e };
+                return if made {
+                    Fail { text: format!("{e}; a commit was made meanwhile, the next `seogo commit` or `seogo sync` looks at it"), ..e }
+                } else {
+                    e
+                };
             }
             if !made {
                 let _ = held::cancel(root);

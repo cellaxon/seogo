@@ -21,7 +21,7 @@ use crate::store::{Snapshot, Workspace};
 use crate::txn::{self, Plan};
 use crate::util::{self, value_str};
 use crate::wiki::WriteOpts;
-use crate::{accept, requests, saver};
+use crate::{accept, fail, requests, saver};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
@@ -901,8 +901,7 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
         }
         let (mut plan, back) = match r.group.as_str() {
             "wiki" => crate::wiki::undo_plan(ws, &s, &r, &texts, o.caller)?,
-            _ => crate::write::undo_plan(ws, &s, &r, &texts, o.caller)
-                .map_err(|e| if e.starts_with("cannot undo") { not(e["cannot undo: ".len()..].into()) } else { e })?,
+            _ => crate::write::undo_plan(ws, &s, &r, &texts, o.caller).map_err(|e| if e.is(fail::Kind::NotBack) { not(e.text) } else { e.text })?,
         };
         if !lists.is_empty() {
             let say = format!("these lists of people were made again since and stay as they are; run the script that makes them: {}", lists.join(", "));

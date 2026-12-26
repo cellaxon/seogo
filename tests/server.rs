@@ -1177,3 +1177,38 @@ fn commit_from_head_when_the_copy_has_something_else() {
         assert!(why.as_str().unwrap().starts_with("wiki/index.md (repository path) appeared"), "{why}");
     }
 }
+
+/// The codes that agents go by. The texts are those of the errors as they are today: when one
+/// of them is changed, its code has to stay.
+#[test]
+fn every_kind_of_error_keeps_its_code() {
+    for (code, texts) in [
+        (
+            "not_accepted",
+            &["not_accepted: timed out after 4.8s waiting for lock a/write.lock, held by the HTTP server (pid 7, since x); nothing was written"][..],
+        ),
+        ("unreadable", &["the workspace cannot be read: people.jsonl: line 3 is not JSON"]),
+        ("request_id_reused", &["request_id was already used for a different request; nothing was written"]),
+        (
+            "conflict",
+            &[
+                "conflict: people.jsonl changed since it was read; nothing written",
+                "conflict: memory 01A was changed concurrently",
+                "conflict: another write came first; nothing written",
+            ],
+        ),
+        ("busy", &["timed out after 5s waiting for lock a/0001.lock (another seogo write or commit is running)"]),
+        ("not_found", &["person not found: Nobody", "no page matches x", "unknown type \"x\""]),
+        ("ambiguous", &["Mira matches several person nodes"]),
+        ("approval_required", &["not approved yet: 12"]),
+        ("permission_denied", &["room Design may not use node_update"]),
+        ("check_failed", &["verification failed, nothing written: x"]),
+        ("forbidden_path", &["protected path: .git"]),
+        ("invalid_argument", &["memory 01A already exists", "bundle work: no case for person 0001"]),
+    ] {
+        for text in texts {
+            let v: serde_json::Value = serde_json::from_str(&seogo::server::error_json(text)).unwrap();
+            assert_eq!((v["error"]["code"].as_str(), v["error"]["message"].as_str()), (Some(code), Some(*text)), "{v}");
+        }
+    }
+}

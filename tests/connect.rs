@@ -1,8 +1,8 @@
 //! `seogo setup --connect`: the tools and the section of an agent program.
 //! The program is played by [`Client`]; its folders are in a temp folder.
 mod common;
-use seogo::fail::{Fail, Kind};
 use seogo::connect::{self, Ask, Host};
+use seogo::fail::{Fail, Kind};
 use seogo::server;
 use seogo::setup::{Go, setup_connected};
 use seogo::store::Workspace;

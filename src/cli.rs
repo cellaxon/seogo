@@ -6,8 +6,8 @@
 //! which the same write can be sent again. Only `memory add` keeps the entry
 //! in its queue, under the same number.
 
-use seogo::accept::NOT_ACCEPTED;
 use seogo::client::{self, Caller, Reach};
+use seogo::fail::Kind;
 use seogo::requests::{self, Request, Start};
 use seogo::server::{self, Seogo};
 use seogo::store::Workspace;
@@ -137,8 +137,8 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
         Ok(Start::Done(answer)) => return Ok((0, serde_json::from_str(&answer).map_err(|e| e.to_string())?)),
         Ok(Start::Run(t)) => t,
         // the number cannot be recorded: the state folder cannot be written
-        Err(e) if e.starts_with(NOT_ACCEPTED) => return queue(ws, a, &request, &e),
-        Err(e) => return Err(e),
+        Err(e) if e.is(Kind::NotAccepted) => return queue(ws, a, &request, &e.text),
+        Err(e) => return Err(e.text),
     };
     // every check first (a refused entry is never queued)
     let planned = match plan(ws, a) {

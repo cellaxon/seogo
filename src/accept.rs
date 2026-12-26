@@ -205,19 +205,19 @@ pub(crate) fn look_until(part: f64) -> Option<Instant> {
 /// again) it waits as long as other commands do.
 pub(crate) fn lock_file(path: &Path) -> Result<txn::Locked, String> {
     let Some(g) = gate() else { return Ok(txn::lock_file(path, txn::LOCK_TIMEOUT)?) };
-    txn::lock_file(path, g.until().saturating_duration_since(Instant::now())).map_err(refused)
+    Ok(txn::lock_file(path, g.until().saturating_duration_since(Instant::now())).map_err(refused)?)
 }
 
 /// Of a request that waited for a lock in vain nothing is written.
-fn refused(e: Fail) -> String {
-    if e.is(Kind::Locked) { not_accepted(&e.text) } else { e.text }
+fn refused(e: Fail) -> Fail {
+    if e.is(Kind::Locked) { Kind::NotAccepted.with(not_accepted(&e.text)) } else { e }
 }
 
 /// Become the writer of the workspace for a plan, once no other program has its
 /// files open. A server's request stops waiting a moment before its time limit,
 /// so that its error says which file is open.
 pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan, alone: bool) -> Result<writer::Held, String> {
-    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws, alone))
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || Ok(writer(ws, alone)?))
 }
 
 /// Whether no writes are answered first here: asked before a write looks for those
@@ -228,21 +228,22 @@ pub(crate) fn alone(ws: &Workspace) -> bool {
 
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
-pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, String> {
+pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, Fail> {
+    let not = |why: &str| Kind::NotAccepted.with(not_accepted(why));
     let left = || look_until(0.95).map(|u| u.saturating_duration_since(Instant::now()));
-    settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not_accepted(&e))?;
+    settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not(&e))?;
     txn::fault::run("writer_lock");
     let held = match left() {
         None => txn::write_lock(&ws.root)?,
         Some(left) => {
             let held = writer::hold(&ws.root, left).map_err(refused)?;
-            crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+            crate::accept_place::nobody_left(&ws.root).map_err(|e| not(&e))?;
             held
         }
     };
     if alone && ws.saver().is_some() {
         // planned without the writes that were answered since
-        return Err(not_accepted("the server took over answered writes just now"));
+        return Err(not("the server took over answered writes just now"));
     }
     Ok(held)
 }

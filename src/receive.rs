@@ -67,7 +67,7 @@ pub(crate) enum Got {
     /// memory, which no commit has.
     Errors(Vec<String>, bool),
     /// It cannot be done file by file.
-    Unfit(String),
+    Unfit(swap::Unfit),
     /// Files that git does not have are where new ones go.
     InTheWay(Vec<String>),
 }
@@ -200,10 +200,9 @@ pub(crate) fn in_workspace(root: &Path, paths: &[String]) -> Result<Vec<String>,
     Ok(paths.iter().filter_map(|p| p.strip_prefix(&prefix)).map(String::from).collect())
 }
 
-/// What a person can do about [`Got::Unfit`]. (A name that no folder should get says itself
-/// that it is put right where it was made: git by hand would only bring it here.)
-pub(crate) fn by_hand(why: &str) -> &'static str {
-    if why.ends_with("on the PC that made it") { "" } else { "; `git pull --rebase` by hand does it" }
+/// What a person can do about [`Got::Unfit`].
+pub(crate) fn by_hand(u: &swap::Unfit) -> &'static str {
+    if u.there { "" } else { "; `git pull --rebase` by hand does it" }
 }
 
 /// Said of files that stay although git has them no more.
@@ -471,7 +470,7 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
                 let why = format!("with what is on {up} the folder does not pass `seogo check`: {}", some(&errors));
                 return if private { refuse(why) } else { Err(lasts(why)) };
             }
-            Got::Unfit(why) => return refuse(format!("{why}. seogo does not receive that by itself{}", by_hand(&why))),
+            Got::Unfit(u) => return refuse(format!("{}. seogo does not receive that by itself{}", u.why, by_hand(&u))),
             Got::InTheWay(files) => {
                 return refuse(format!(
                     "new files of {up} would go where files are that git does not have here: {}; move them away or add them to git",

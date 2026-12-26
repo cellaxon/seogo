@@ -5,8 +5,8 @@ mod common;
 mod drawn;
 #[path = "common/running.rs"]
 mod running;
-use seogo::fail::{Fail, Kind};
 use seogo::connect::{self, Ask, Host};
+use seogo::fail::{Fail, Kind};
 use seogo::panel::{self, Want, call, install};
 use seogo::setup::{Go, doctor_connected, setup_connected};
 use seogo::store::Workspace;

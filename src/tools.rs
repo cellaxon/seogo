@@ -2,6 +2,7 @@
 //! Every function returns JSON (or Markdown for bundles).
 
 use crate::bundle::{self, LookupError};
+use crate::fail::{Fail, Kind};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::memory::{Change, ListFilter, MemoryItem};
@@ -487,7 +488,7 @@ pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bund
     let s = snap(ws)?;
     let g = &s.graph;
     let ty = bundle::find(&s.cfg, name)?.target.clone();
-    let size = |t: usize, detail: bool| -> Result<Value, String> {
+    let size = |t: usize, detail: bool| -> Result<Value, Fail> {
         let r = bundle::render_marked(&s.cfg, g, &bundle::Request { name, target: &g.nodes[t].id, ..*req })?;
         Ok(size_json(g, t, &r, bundle::warn_bytes(&s.cfg, g, name, t)?, detail))
     };
@@ -497,8 +498,8 @@ pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bund
             .of_type(&ty)
             .filter_map(|(i, n)| match size(i, false) {
                 Ok(v) => Some(v),
-                Err(e) if e.contains("no case for") => None,
-                Err(e) => Some(json!({"id": n.id, "label": n.label, "error": e})),
+                Err(e) if e.is(Kind::NoCase) => None,
+                Err(e) => Some(json!({"id": n.id, "label": n.label, "error": e.text})),
             })
             .collect(),
     };
@@ -821,7 +822,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
                             large.push(large_bundle(&b.name, n, &r, warn));
                         }
                     }
-                    Err(e) if e.contains("no case for") => {}
+                    Err(e) if e.is(Kind::NoCase) => {}
                     Err(e) => errors.push(format!("bundle {} {}: {e}", b.name, n.id)),
                 }
             }

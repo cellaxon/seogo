@@ -22,6 +22,14 @@ pub enum Kind {
     StillRuns,
     /// A program is not on this PC.
     NotInstalled,
+    /// The number of the request could not be looked up or written down: nothing was begun.
+    NotAccepted,
+    /// The number of the request belongs to another one.
+    Reused,
+    /// The bundle has no case for this node.
+    NoCase,
+    /// Why a write cannot be undone; the text is the reason alone.
+    NotBack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
