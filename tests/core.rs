@@ -29,6 +29,19 @@ fn search_finds_passages() {
     assert!(s.contains("0001"), "{s}");
 }
 
+/// Nothing found and nothing of that kind to look in are two answers.
+#[test]
+fn search_in_a_type_that_there_is_not() {
+    let fx = common::fixture();
+    let e = tools::search(&fx.ws, "analytical engine", Some("persons"), None, 5).unwrap_err();
+    assert!(e.contains("unknown type \"persons\"") && e.contains("person, "), "{e}");
+    // every one that the settings name can be asked, also one without a node
+    let known: Vec<String> = fx.ws.config().unwrap().types.iter().map(|t| t.name.clone()).chain(["memory".into(), "resource".into()]).collect();
+    for t in known {
+        assert!(tools::search(&fx.ws, "no such words", Some(&t), None, 5).unwrap()["count"] == 0, "{t}");
+    }
+}
+
 #[test]
 fn room_bundle_has_active_members_only() {
     let fx = common::fixture();

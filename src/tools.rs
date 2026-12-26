@@ -255,6 +255,12 @@ pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String]
 
 pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
     let s = snap(ws)?;
+    if let Some(t) = ty {
+        let known = type_names(&s);
+        if !known.iter().any(|k| k == t) {
+            return Err(format!("unknown type {t:?} (known: {})", known.join(", ")));
+        }
+    }
     let f = Filter::parse(filter)?;
     let private = crate::private::owners(&s.cfg);
     let wanted = |n: &Node| n.matches(&f) && !crate::private::hidden(&s.cfg, &private, &f, n);
