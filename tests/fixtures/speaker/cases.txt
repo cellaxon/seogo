@@ -197,6 +197,8 @@
 0025 | | Please call Sora
 0025 | | Thanks! Can you call Sora over?
 0025 | | could you please call sora?
+0025 | | Hey, would you call Sora?
+0025 | | 소라 불러줘 하고 싶은 말이 있어
 0009 | | Call Hope, please.
 0009 | | Call Hope please.
 # the same verb, and nobody is asked for
@@ -212,4 +214,11 @@
  | 0025 | Call Sora a taxi.
  | 0025 | I will call Sora tomorrow.
  | 0025 | They call Sora.
+ | 0025 | What would you call Sora?
+ | 0025 | Why would you call Sora?
+ | 0025 | When will you call Sora?
+ | 0025 | How could you call Sora?
+ | 0025 | 소라 불러줘 하고 쓰면 어떻게 돼?
+ | 0025 | 소라 불러와 달라는 말은 하지 마
+ | 0025 | 소라 불러줘 는 안 되네
  | | Call a taxi.

@@ -299,16 +299,21 @@ fn summoned(text: &[char], at: usize, end: usize) -> bool {
     let [korean, before, behind] = FORMS.get_or_init(|| {
         [
             // jom, jigeum, dasi, ppalli, eolleun, yeogi(ro), iri(ro), han beon; then bulleo with
-            // jwo(yo), juseyo, jura, jusipsio, jullae(yo), dao, wa(yo), bwa(yo); not "bulleojworago"
-            r"^ ?(?:\u{B2D8}|\u{C528})?(?:\u{C774}?\u{B97C}|\u{C744}|\u{C774}?\u{B3C4})? +(?:(?:\u{C880}|\u{C9C0}\u{AE08}|\u{B2E4}\u{C2DC}|\u{BE68}\u{B9AC}|\u{C5BC}\u{B978}|\u{C5EC}\u{AE30}\u{B85C}?|\u{C774}\u{B9AC}\u{B85C}?|\u{D55C} ?\u{BC88}) +)*\u{BD88}\u{B7EC} ?(?:\u{C918}\u{C694}?|\u{C8FC}\u{C138}\u{C694}|\u{C8FC}\u{B77C}|\u{C8FC}\u{C2ED}\u{C2DC}\u{C624}|\u{C904}\u{B798}\u{C694}?|\u{B2E4}\u{C624}|\u{C640}\u{C694}?|\u{BD10}\u{C694}?)(?:$|[.!?~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}]))",
-            r"(?:^|[.!?\n] *|(?:^|[^\p{L}])(?:please|(?:can|could|will|would) you(?: please)?|hey|okay|ok),? +)call +$",
+            // jwo(yo), juseyo, jura, jusipsio, jullae(yo), dao, wa(yo), bwa(yo); not "bulleojworago",
+            // nor where the words are only spoken of: "bulleojwo hago" (but "hago sip..." is a wish),
+            // "bulleowa dalla...", "bulleojwo neun"
+            r"^ ?(?:\u{B2D8}|\u{C528})?(?:\u{C774}?\u{B97C}|\u{C744}|\u{C774}?\u{B3C4})? +(?:(?:\u{C880}|\u{C9C0}\u{AE08}|\u{B2E4}\u{C2DC}|\u{BE68}\u{B9AC}|\u{C5BC}\u{B978}|\u{C5EC}\u{AE30}\u{B85C}?|\u{C774}\u{B9AC}\u{B85C}?|\u{D55C} ?\u{BC88}) +)*\u{BD88}\u{B7EC} ?(?:\u{C918}\u{C694}?|\u{C8FC}\u{C138}\u{C694}|\u{C8FC}\u{B77C}|\u{C8FC}\u{C2ED}\u{C2DC}\u{C624}|\u{C904}\u{B798}\u{C694}?|\u{B2E4}\u{C624}|\u{C640}\u{C694}?|\u{BD10}\u{C694}?)(?:$|[.!?~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}\u{D558}\u{B2EC}\u{B294}]|\u{D558}(?:$|[^\u{ACE0}]|\u{ACE0} \u{C2F6})|\u{B2EC}(?:$|[^\u{B77C}])))",
+            // "What would you call <name>?" asks for a name: "would you" only where the sentence starts
+            r"(?:^|[.!?\n] *|(?:^|[^\p{L}])(?:please|hey|okay|ok),? +|(?:^|[.!?\n]) *(?:(?:please|hey|okay|ok),? +)*(?:can|could|will|would) you(?: please)?,? +)call +$",
             r"^(?:$|[.!?~\n)\u{2026}]|,? +(?:please|here|over|in) *(?:$|[.!?~\n]))",
         ]
         .map(|p| regex::Regex::new(p).expect("a valid pattern"))
     });
     let stretch = |from: usize, to: usize| text[from..to.min(text.len())].iter().map(|c| low(*c)).collect::<String>();
     let next = stretch(end, end + 60);
-    korean.is_match(&next) || (behind.is_match(&next) && before.is_match(&stretch(at.saturating_sub(60), at)))
+    // (where it is cut no sentence starts)
+    let cut = if at > 60 { "x" } else { "" };
+    korean.is_match(&next) || (behind.is_match(&next) && before.is_match(&format!("{cut}{}", stretch(at.saturating_sub(60), at))))
 }
 
 fn is_comma(c: Option<&char>) -> bool {
