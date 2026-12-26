@@ -768,6 +768,31 @@ fn copies_never_read_protected_paths_and_custom_configs_are_protected() {
     }
 }
 
+/// A new file gets no name that a colleague with Windows cannot check out. What is there already
+/// is left alone.
+#[test]
+fn a_new_file_has_a_name_for_every_system() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    let page = |title: &str, dir: &str| {
+        let p = seogo::wiki::NewPage { title, body: "x", slug: Some(title), dir: Some(dir), ..Default::default() };
+        seogo::wiki::page_create_with(&fx.ws, &p, &o)
+    };
+    for (title, dir) in [("why?", "a"), ("a", "a\"b"), ("com\u{b9}", "a"), ("a|b", "a")] {
+        let e = page(title, dir).unwrap_err();
+        assert!(e.contains("Windows cannot have"), "{title} {dir}: {e}");
+    }
+    page("a", "what").unwrap();
+    #[cfg(unix)]
+    {
+        fx.write("wiki/pages/what?/old?.md", "# Old\n");
+        page("new", "what?").unwrap();
+        let old = seogo::wiki::page_update(&fx.ws, "wiki/pages/what?/old?.md", "# Old\n\nstill here\n", &o);
+        assert!(old.is_ok(), "{old:?}");
+    }
+}
+
 /// Windows 8.3 short names (`GIT~1`, `SEOGO~1.TOM`) and names with
 /// characters some file systems ignore (`.g\u{200c}it`) can name a
 /// protected path under another spelling. They are refused everywhere a

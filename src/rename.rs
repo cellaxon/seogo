@@ -837,6 +837,9 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
                 words.rewrite(name, place, |spot| asked.ask(json!({"file": path}), spot)).text
             };
             txn::portable_name(&new)?;
+            if let Some(why) = txn::not_on_windows(&new).filter(|_| new != name) {
+                return Err(format!("{new:?} is no name for a file on Windows: {why}"));
+            }
             inside += usize::from(new != name);
             let to = format!("{}/{new}", places[dir]);
             if file {
