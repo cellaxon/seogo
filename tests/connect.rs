@@ -1,6 +1,7 @@
 //! `seogo setup --connect`: the tools and the section of an agent program.
 //! The program is played by [`Client`]; its folders are in a temp folder.
 mod common;
+use seogo::fail::{Fail, Kind};
 use seogo::connect::{self, Ask, Host};
 use seogo::server;
 use seogo::setup::{Go, setup_connected};
@@ -35,9 +36,18 @@ struct Client {
     asked: RefCell<usize>,
 }
 
+/// A command of the client that failed like this.
+fn failed(says: &str) -> Fail {
+    match says {
+        s if s.contains("stopped after") => Kind::Stopped.with(s),
+        s if s.contains("not installed") => Kind::NotInstalled.with(s),
+        s => s.into(),
+    }
+}
+
 impl Client {
     /// The answer with a list, as the program gives it.
-    fn list(&self, name: &str, mut all: Vec<Value>) -> Result<String, String> {
+    fn list(&self, name: &str, mut all: Vec<Value>) -> Result<String, Fail> {
         let mut key = name;
         if let Some((_, field)) = self.without.borrow().filter(|(list, _)| *list == name) {
             match field.split_once('.') {
@@ -49,10 +59,10 @@ impl Client {
         Ok(json!({"ok": true, "result": {key: all}}).to_string())
     }
 
-    fn answer(&self, argv: &[String]) -> Result<String, String> {
+    fn answer(&self, argv: &[String]) -> Result<String, Fail> {
         *self.asked.borrow_mut() += 1;
         if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| argv.iter().any(|a| a == word)) {
-            return Err(says.into());
+            return Err(failed(says));
         }
         let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
         let has = |k: &str| argv.iter().any(|a| a == k);
@@ -879,7 +889,7 @@ fn a_chat_is_not_tried_again_right_after_a_client_that_did_not_answer() {
             v["at"] = json!(seogo::util::rfc3339_of(std::time::SystemTime::now() - std::time::Duration::from_secs(30)));
         }
         std::fs::write(&noted, all.to_string()).unwrap();
-        Err("stopped after 30s".to_string())
+        Err(failed("stopped after 30s"))
     };
     // each time another command
     let ask = Ask { open_chat: Some("Design".into()), ..Ask::default() };

@@ -8,6 +8,7 @@
 use super::{LABELS, Want, say, working};
 use crate::config::Config;
 use crate::connect::{self, Adapter, Ask, Host, PanelAct, Plan};
+use crate::fail::Kind;
 use crate::store::Workspace;
 use crate::summary::text;
 use crate::{local, txn, util};
@@ -409,8 +410,8 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
             let r = record(root)?.unwrap_or_default();
             match run(&a.panel.load) {
                 Ok(_) => Ok(format!("{} knows it", a.title)),
-                Err(e) if e.contains(&a.panel.off) => Err(off(a)),
-                Err(e) if e.contains(&format!(" exited {}:", a.panel.waits)) => Ok(turn_on(a, &r)),
+                Err(e) if e.text.contains(&a.panel.off) => Err(off(a)),
+                Err(e) if e.text.contains(&format!(" exited {}:", a.panel.waits)) => Ok(turn_on(a, &r)),
                 Err(_) => Err(silent(a)),
             }
         }
@@ -420,7 +421,7 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
                 match run(&a.panel.unload) {
                     Ok(_) => {}
                     // the client is gone, and the files are all that is left of it
-                    Err(e) if e.contains(connect::NOT_INSTALLED) => {}
+                    Err(e) if e.is(Kind::NotInstalled) => {}
                     Err(_) => return Err(format!("{} did not take the panel out; start it and run this again", a.title)),
                 }
             }

@@ -5,6 +5,7 @@ mod common;
 mod drawn;
 #[path = "common/running.rs"]
 mod running;
+use seogo::fail::{Fail, Kind};
 use seogo::connect::{self, Ask, Host};
 use seogo::panel::{self, Want, call, install};
 use seogo::setup::{Go, doctor_connected, setup_connected};
@@ -48,13 +49,22 @@ struct Client {
     slow: RefCell<Option<(u64, &'static str)>>,
 }
 
+/// A command of the client that failed like this.
+fn failed(says: &str) -> Fail {
+    match says {
+        s if s.contains("stopped after") => Kind::Stopped.with(s),
+        s if s.contains("not installed") => Kind::NotInstalled.with(s),
+        s => s.into(),
+    }
+}
+
 impl Client {
-    fn answer(&self, argv: &[String]) -> Result<String, String> {
+    fn answer(&self, argv: &[String]) -> Result<String, Fail> {
         let has = |k: &str| argv.iter().any(|a| a == k);
         let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
         self.ran.borrow_mut().push(argv[1..].join(" "));
         if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| has(word)) {
-            return if says.starts_with('{') { Ok(says.into()) } else { Err(says.into()) };
+            return if says.starts_with('{') { Ok(says.into()) } else { Err(failed(says)) };
         }
         let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
         match argv[1].as_str() {
@@ -73,7 +83,7 @@ impl Client {
                 let dir = after("load");
                 let v: Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(&dir).join(first_file())).unwrap()).unwrap();
                 *self.panel.borrow_mut() = Some((format!("local.{}", v["id"].as_str().unwrap()), "pending"));
-                return Err(format!("{} exited 3: {{\"error\": {{\"code\": \"approval_required\", \"approve\": \"{PRINT}\"}}}}", argv[0]));
+                return Err(format!("{} exited 3: {{\"error\": {{\"code\": \"approval_required\", \"approve\": \"{PRINT}\"}}}}", argv[0]).into());
             }
             "plugin" if has("unload") => *self.panel.borrow_mut() = None,
             "plugin" => {

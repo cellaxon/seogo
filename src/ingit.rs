@@ -4,6 +4,7 @@
 //! `.gitignore`; this only looks and tells, it changes nothing in git.
 
 use crate::config::{Config, ResourceKind, ResourcesConfig};
+use crate::fail::Fail;
 use crate::git;
 use crate::graph::{self, Graph, Node};
 use crate::parts::{Entry, entries_of, paths_of};
@@ -346,7 +347,7 @@ pub(crate) fn gone(ws: &Workspace, cfg: &Config, written: bool) -> Option<String
     }
     let paths = [file.as_str()];
     let in_git = || {
-        let has = |r: Result<HashMap<String, git::Entry>, String>| r.is_ok_and(|m| !m.is_empty());
+        let has = |r: Result<HashMap<String, git::Entry>, Fail>| r.is_ok_and(|m| !m.is_empty());
         (has(git::index_blobs(&ws.root, &paths, &[])), has(git::tree_blobs(&ws.root, "HEAD", &paths)))
     };
     let (index, head) = in_git();

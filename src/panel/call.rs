@@ -6,6 +6,7 @@
 
 use super::{Room, VERSION, rooms, say, working};
 use crate::connect::{self, Adapter, Chat, Connection, Host};
+use crate::fail::{Fail, Kind};
 use crate::graph::{self, Graph, Node};
 use crate::speaker;
 use crate::store::Workspace;
@@ -168,9 +169,9 @@ fn refused(said: &str) -> bool {
 }
 
 /// The same of a command that failed: only when it is certain that nothing arrived.
-fn nothing_arrived(e: &str) -> bool {
-    let bare: String = e.chars().filter(|c| !c.is_whitespace()).collect();
-    bare.contains("\"effectsApplied\":false") || e.contains(connect::NOT_INSTALLED)
+fn nothing_arrived(e: &Fail) -> bool {
+    let bare: String = e.text.chars().filter(|c| !c.is_whitespace()).collect();
+    bare.contains("\"effectsApplied\":false") || e.is(Kind::NotInstalled)
 }
 
 /// `seogo panel call`: call these people in a room, and bring its chat to the front.

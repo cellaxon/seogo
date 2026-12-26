@@ -3,6 +3,7 @@
 //! to such a commit is [`crate::held`]; sharing it is [`crate::sync`].
 
 use crate::config::Config;
+use crate::fail::{Fail, Kind};
 use crate::git::{
     Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy,
     starts_with_head, tree_blobs,
@@ -10,7 +11,7 @@ use crate::git::{
 use crate::store::Workspace;
 use crate::util::{self, value_str};
 use crate::write::protected_paths;
-use crate::{child, held, txn};
+use crate::{held, txn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -55,8 +56,8 @@ impl OwnIndex {
     }
 
     /// Remove it after its last git command, unless that may still run.
-    fn done<T>(self, last: &Result<T, String>) {
-        if !matches!(last, Err(e) if e.contains(child::STILL_RUNS)) {
+    fn done<T>(self, last: &Result<T, Fail>) {
+        if !matches!(last, Err(e) if e.is(Kind::StillRuns)) {
             self.remove();
         }
     }
@@ -137,7 +138,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let full: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
     let index = OwnIndex::new(&local);
     let env = [("GIT_INDEX_FILE", index.0.as_path())];
-    let build = |from: IndexFrom| -> Result<String, String> {
+    let build = |from: IndexFrom| -> Result<String, Fail> {
         fill_own_index(root, &prefix, &old_head, &paths, &index, &env, from)?;
         txn::fault::run("commit_before_add");
         for b in batches(&paths) {
@@ -148,20 +149,20 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
             // a plain file (not a link or a submodule) with the checked content
             let got = added.get(*p).filter(|(mode, _)| mode == "100644" || mode == "100755").map(|(_, b)| b);
             if got != expected[*p].as_ref() || (got.is_none() && added.contains_key(*p)) {
-                return Err(format!("{p} changed while it was being committed; nothing committed"));
+                return Err(format!("{p} changed while it was being committed; nothing committed").into());
             }
         }
         // nothing else changed: no path under these (a deleted file that
         // became a folder), no other path anywhere in the repository
         let wanted: std::collections::HashSet<&str> = paths.iter().copied().collect();
         if let Some(extra) = added.keys().find(|k| !wanted.contains(k.as_str())) {
-            return Err(format!("{extra} appeared while the commit was built; nothing committed"));
+            return Err(format!("{extra} appeared while the commit was built; nothing committed").into());
         }
         // the tree seogo's commit gets: what is in it, and how that commit is found afterwards
         let tree = git_env(root, &["write-tree"], &env)?;
         let raw = git_run(root, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", &old_head, &tree], &[])?;
         if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !full.contains(*s)) {
-            return Err(format!("{extra} (repository path) appeared while the commit was built; nothing committed"));
+            return Err(format!("{extra} (repository path) appeared while the commit was built; nothing committed").into());
         }
         Ok(tree)
     };
@@ -170,10 +171,10 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         // what a copy of the person's index brings along may be more than seogo
         // knows of. When anything is wrong with it, HEAD alone decides
         let tree = match build(IndexFrom::Copy) {
-            Err(e) if !e.contains(child::STOPPED) => {
+            Err(e) if !e.stopped() => {
                 index.remove();
                 let tree = build(IndexFrom::Head)?;
-                index_from_head = Some(e.trim_end_matches("; nothing committed").to_string());
+                index_from_head = Some(e.text.trim_end_matches("; nothing committed").to_string());
                 tree
             }
             built => built?,
@@ -186,12 +187,12 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         let action = held::begin(root, &old_head, msg, full.iter().cloned().collect())?;
         let env = [env[0], ("GIT_REFLOG_ACTION", Path::new(&action))];
         txn::fault::run("commit_noted");
-        not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).map_err(|e| {
+        not_busy(root).map_err(Fail::from).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).map_err(|e| {
             let made = git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h != old_head);
             // one that was stopped keeps its note: should the commit be there after
             // all, the next run looks at what is in it ([`held::settle`])
-            if e.contains(child::STOPPED) {
-                return if made { format!("{e}; a commit was made meanwhile, the next `seogo commit` or `seogo sync` looks at it") } else { e };
+            if e.stopped() {
+                return if made { Fail { text: format!("{e}; a commit was made meanwhile, the next `seogo commit` or `seogo sync` looks at it"), ..e } } else { e };
             }
             if !made {
                 let _ = held::cancel(root);
@@ -199,7 +200,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
             e
         })?;
         txn::fault::run("commit_after_commit");
-        settle_own_commit(root, &old_head, &tree)
+        Ok(settle_own_commit(root, &old_head, &tree)?)
     })();
     index.done(&result);
     let ours = result?;
@@ -373,7 +374,7 @@ enum IndexFrom {
 
 /// Fill seogo's index for a commit with `head`. Whatever else a copied index has
 /// (staged content, conflicts) becomes as in `head`.
-fn fill_own_index(root: &Path, prefix: &str, head: &str, paths: &[&str], index: &OwnIndex, env: &[(&str, &Path)], from: IndexFrom) -> Result<(), String> {
+fn fill_own_index(root: &Path, prefix: &str, head: &str, paths: &[&str], index: &OwnIndex, env: &[(&str, &Path)], from: IndexFrom) -> Result<(), Fail> {
     if from == IndexFrom::Head {
         return git_env(root, &["read-tree", head], env).map(|_| ());
     }
@@ -463,7 +464,7 @@ fn taken<'a>(
     now: &std::collections::HashMap<String, Entry>,
     env: &[(&str, &Path)],
     follow: impl Fn(&str) -> bool,
-) -> Result<std::collections::HashSet<&'a str>, String> {
+) -> Result<std::collections::HashSet<&'a str>, Fail> {
     let going: std::collections::HashSet<&str> = paths.iter().copied().filter(|p| follow(p)).collect();
     let folders = |p: &'a str| p.match_indices('/').map(move |(i, _)| &p[..i]);
     let below: std::collections::HashSet<&str> =
@@ -506,11 +507,11 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
     let copy = own.0.clone();
     let env = [("GIT_INDEX_FILE", copy.as_path()), literal()];
     // (kept paths, whether the copy was written to the lock file)
-    let result = (|| -> Result<(Vec<String>, bool), String> {
+    let result = (|| -> Result<(Vec<String>, bool), Fail> {
         match std::fs::copy(&real, &copy) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", util::display_path(&real))),
+            Err(e) => return Err(format!("{}: {e}", util::display_path(&real)).into()),
         }
         txn::fault::run("index_locked");
         let now = index_blobs(root, paths, &env)?;
@@ -554,7 +555,7 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
     if std::fs::symlink_metadata(&lock_path).is_ok() {
         let _ = std::fs::remove_file(&lock_path);
     }
-    done
+    Ok(done?)
 }
 
 /// Let the real index follow a commit whose seogo was stopped before it did

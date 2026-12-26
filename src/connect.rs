@@ -14,7 +14,7 @@
 
 use crate::agents::{self, Doc, Section};
 use crate::config::Config;
-use crate::fail::Kind;
+use crate::fail::{Fail, Kind};
 use crate::store::Workspace;
 use crate::{persona, util};
 use serde::{Deserialize, Serialize};
@@ -196,7 +196,7 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
 }
 
 /// How a command of a client is run: its words, and how long it may take.
-pub type Run<'a> = &'a dyn Fn(&[String], Duration) -> Result<String, String>;
+pub type Run<'a> = &'a dyn Fn(&[String], Duration) -> Result<String, Fail>;
 
 /// Where the clients of this PC are: the user's folder, and how to run one of
 /// their commands (for tests, which never touch the real ones).
@@ -212,13 +212,13 @@ impl<'a> Host<'a> {
         Host { home, run, silent: RefCell::default() }
     }
 
-    pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, String> {
+    pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, Fail> {
         let prog = argv.first().cloned().unwrap_or_default();
         if self.silent.borrow().contains(&prog) {
-            return Err(format!("{prog} did not answer in time before; it was not asked again"));
+            return Err(format!("{prog} did not answer in time before; it was not asked again").into());
         }
         let r = (self.run)(argv, timeout);
-        if r.as_ref().is_err_and(|e| e.contains(crate::child::STOPPED)) {
+        if r.as_ref().is_err_and(Fail::stopped) {
             self.silent.borrow_mut().insert(prog);
         }
         r
@@ -232,23 +232,20 @@ pub fn home() -> PathBuf {
     profile.map_or_else(|| PathBuf::from(crate::perms::expand("~/")), PathBuf::from)
 }
 
-/// What [`run`] says of a program that is not there.
-pub(crate) const NOT_INSTALLED: &str = "not installed on this PC";
-
 /// Run a command of an adapter outside the workspace, so nothing in there is
 /// taken for the client. The answer is its standard output.
-pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, String> {
+pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, Fail> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: {NOT_INSTALLED}"))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this PC")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
-    let out = util::run_command(cmd, timeout).map_err(|e| format!("{prog}: {e}"))?;
+    let out = util::run_command(cmd, timeout).map_err(|e| Fail::of_program(prog, &e))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     if out.code == Some(0) {
         return Ok(text);
     }
     let all = format!("{} {}", text.trim(), String::from_utf8_lossy(&out.stderr).trim());
-    Err(format!("{prog} exited {}: {}", out.code.unwrap_or(-1), all.trim()))
+    Err(format!("{prog} exited {}: {}", out.code.unwrap_or(-1), all.trim()).into())
 }
 
 /// The program in the `PATH`, without its relative folders and those inside the workspace.
@@ -691,7 +688,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             if let Err(e) = host.run(&o.cmd, TIMEOUT) {
                 // it may have waited as long as the note counts, and open the chat only now
                 chatting.note(&key, false)?;
-                return Err(e);
+                return Err(e.text);
             }
             chatting.note(&key, true)?;
             Ok("opened".into())

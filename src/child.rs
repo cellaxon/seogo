@@ -15,9 +15,32 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How the error of a program that was stopped starts.
-pub(crate) const STOPPED: &str = "stopped after ";
+const STOPPED: &str = "stopped after ";
 /// Said when some of its processes may go on.
-pub(crate) const STILL_RUNS: &str = "and a process it started may still run";
+const STILL_RUNS: &str = "and a process it started may still run";
+
+/// The error of a program that was ended because its time was over.
+#[derive(Debug)]
+struct Ended {
+    secs: u64,
+    /// Something it started may still run.
+    left: bool,
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{STOPPED}{}s", self.secs)?;
+        if self.left { write!(f, ", {STILL_RUNS}") } else { Ok(()) }
+    }
+}
+
+impl std::error::Error for Ended {}
+
+/// Of an error of [`run`]: whether the program was ended, and then whether something it
+/// started may still run.
+pub(crate) fn ended(e: &std::io::Error) -> Option<bool> {
+    e.get_ref()?.downcast_ref::<Ended>().map(|e| e.left)
+}
 
 /// How long ended processes are waited for: a read or write that is under way
 /// is finished first.
@@ -63,8 +86,8 @@ pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::
             break st;
         }
         if start.elapsed() >= timeout {
-            let left = if tree.end(&mut child) { String::new() } else { format!(", {STILL_RUNS}") };
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{STOPPED}{}s{left}", timeout.as_secs())));
+            let left = !tree.end(&mut child);
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, Ended { secs: timeout.as_secs(), left }));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -140,6 +163,8 @@ mod tests {
             c.args([if cfg!(windows) { "/c" } else { "-c" }, "exit 0"]);
             let e = run(c, Duration::ZERO, None).err().expect("stopped");
             assert!(e.kind() == std::io::ErrorKind::TimedOut && e.to_string().starts_with(STOPPED), "{e}");
+            // whatever a program says, only one that was ended is known as that
+            assert!(ended(&e).is_some() && ended(&std::io::Error::other(e.to_string())).is_none());
         }
     }
 }

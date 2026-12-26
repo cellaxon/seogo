@@ -16,6 +16,12 @@ pub enum Kind {
     Conflict,
     /// Something with this id or name is there already.
     Exists,
+    /// A program did not answer in its time and was ended.
+    Stopped,
+    /// The same, and something that it started may still run.
+    StillRuns,
+    /// A program is not on this PC.
+    NotInstalled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +37,23 @@ impl Kind {
 }
 
 impl Fail {
+    /// A program that could not be run to its end ([`crate::child::run`]).
+    pub(crate) fn of_program(what: &str, e: &std::io::Error) -> Fail {
+        let kind = match crate::child::ended(e) {
+            Some(true) => Kind::StillRuns,
+            Some(false) => Kind::Stopped,
+            None => Kind::Other,
+        };
+        kind.with(format!("{what}: {e}"))
+    }
+
     pub fn is(&self, kind: Kind) -> bool {
         self.kind == kind
+    }
+
+    /// A program was ended because its time was over.
+    pub fn stopped(&self) -> bool {
+        matches!(self.kind, Kind::Stopped | Kind::StillRuns)
     }
 }
 

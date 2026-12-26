@@ -590,7 +590,7 @@ fn asked(root: &Path, args: &[&str]) -> Result<String, String> {
         env.push(("GIT_SSH_COMMAND", Path::new("ssh -o BatchMode=yes")));
     }
     let args = [&["-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"], args].concat();
-    git_input(root, &args, &env, None).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+    Ok(String::from_utf8_lossy(&git_input(root, &args, &env, None)?).trim().to_string())
 }
 
 /// The version of the server that runs for this folder, when it is another one.

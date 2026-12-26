@@ -18,6 +18,7 @@
 //! ignored, private memory, or registered with `local_only = true`), stays where it is ([`stays`]).
 
 use crate::config::Config;
+use crate::fail::Fail;
 use crate::git::{self, Entry, git, git_input, git_names};
 use crate::{commit, private, txn, util};
 use serde::{Deserialize, Serialize};
@@ -347,7 +348,7 @@ pub(crate) fn get_ready(root: &Path, copy: &Path, changes: &[Change], stay: Vec<
 
 /// A blob as git would write it at `path`.
 fn as_checked_out(top: &Path, path: &str, blob: &str) -> Result<Vec<u8>, String> {
-    git_input(top, &["cat-file", "--filters", &format!("--path={path}"), blob], &[], None)
+    Ok(git_input(top, &["cat-file", "--filters", &format!("--path={path}"), blob], &[], None)?)
 }
 
 #[cfg(unix)]
@@ -378,6 +379,12 @@ pub(crate) enum No {
     /// Another program has them open.
     Open(Vec<String>),
     Failed(String),
+}
+
+impl From<Fail> for No {
+    fn from(e: Fail) -> No {
+        No::Failed(e.text)
+    }
 }
 
 impl From<String> for No {
@@ -706,7 +713,7 @@ fn remove_empty_folders(top: &Path, files: &[File]) {
 
 /// The branch and the remote-tracking branch in one step. When somebody fetched
 /// meanwhile, theirs is newer, and only the branch moves.
-fn move_branch(root: &Path, j: &Journal) -> Result<(), String> {
+fn move_branch(root: &Path, j: &Journal) -> Result<(), Fail> {
     let branch = format!("update {} {} {}\n", j.branch, j.after, j.before);
     let run = |input: &str| git_input(root, &["update-ref", "-m", "seogo: receive", "--stdin"], &[], Some(input.as_bytes())).map(|_| ());
     let same = |t: &&Tracking| git(root, &["rev-parse", "--verify", "-q", &t.name]).is_ok_and(|now| now == t.before);

@@ -17,6 +17,7 @@
 
 use crate::config::Config;
 use crate::connect;
+use crate::fail::{Fail, Kind};
 use crate::store::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1034,10 +1035,10 @@ impl Vars {
     }
 }
 
-/// Run argv in the workspace with a time limit. Err("not installed") when the program is missing.
+/// Run argv in the workspace with a time limit.
 /// A command may print its arguments, and `{url}` holds the server token: the
 /// output is masked, and masked before it is cut.
-fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i32, String), String> {
+fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i32, String), Fail> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
     let mut cmd = std::process::Command::new(prog);
     cmd.args(args).current_dir(root);
@@ -1046,8 +1047,8 @@ fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i32, String)
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             Ok((out.code.unwrap_or(-1), crate::calllog::scrub(text.trim(), secrets)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("{prog}: not installed on this PC")),
-        Err(e) => Err(format!("{prog}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Kind::NotInstalled.with(format!("{prog}: not installed on this PC"))),
+        Err(e) => Err(Fail::of_program(prog, &e)),
     }
 }
 
@@ -1454,8 +1455,8 @@ fn all_cmd_steps(setup: &Setup, v: &Vars) -> Result<Vec<CmdStep>, String> {
 fn run_step(root: &Path, s: &CmdStep, secrets: &[String]) -> (&'static str, String) {
     match run(root, &s.check, secrets) {
         Ok((0, _)) => ("ok", "already set up (check passed)".into()),
-        Err(e) if e.contains("not installed") => (if s.optional { "skipped" } else { "failed" }, e),
-        Err(e) if s.install.is_empty() => ("failed", e),
+        Err(e) if e.is(Kind::NotInstalled) => (if s.optional { "skipped" } else { "failed" }, e.text),
+        Err(e) if s.install.is_empty() => ("failed", e.text),
         _ => match run_all(root, &s.install_secret, secrets) {
             Ok(_) => ("done", s.install.iter().map(|a| a.join(" ")).collect::<Vec<_>>().join(" && ")),
             Err(e) => ("failed", e),
