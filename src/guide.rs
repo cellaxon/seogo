@@ -349,8 +349,10 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
         None => say(l, "personal.no-rules", &[]),
     };
     let kept = remembers(&s.cfg);
-    let texts: Vec<String> =
-        crate::starter::personal_rules(l, kept).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
+    let texts: Vec<String> = crate::starter::personal_rules(l, kept)
+        .iter()
+        .map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n{}\n```", text.trim_end(), crate::starter::CHOSEN))
+        .collect();
     let memories = say(l, if kept { "personal.kept" } else { "personal.not-kept" }, &[]);
     Ok(say(l, "personal", &[("now", &now), ("how", &how), ("memories", &memories), ("texts", &texts.join("\n\n"))]))
 }
@@ -507,7 +509,8 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         Some((_, true)) => format!("\n{}", say(l, "interview.private-settled", &[])),
         None => String::new(),
     };
-    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question), ("private", &private)]);
+    let personal = say(l, if personal_is_chosen(&cfg, &s.graph) { "interview.personal-settled" } else { "interview.personal" }, &[]);
+    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question), ("personal", &personal), ("private", &private)]);
     // an offer at the end for those who have pictures, not one more question
     let pictures = if cfg.write.enabled && person_type(&cfg).is_some() {
         let any = std::fs::read_dir(ws.root.join("photos")).is_ok_and(|mut d| d.next().is_some());
@@ -538,6 +541,17 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         ("pictures", &pictures),
     ];
     Ok(say(l, "interview", &values))
+}
+
+/// Whether the user chose already what people say about personal details that nobody wrote down: the
+/// rule says so, or it is another one than `seogo init` writes when nobody was asked.
+fn personal_is_chosen(cfg: &Config, g: &crate::graph::Graph) -> bool {
+    let (ty, _) = rule_type(cfg, &room_cases(cfg), "en");
+    let Some(i) = ty.and_then(|t| g.node(&t.name, "personal")) else { return false };
+    let text: String = g.nodes[i].docs.iter().map(|d| d.text().to_string()).collect();
+    let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
+    let usual = |l: &str| crate::starter::personal_rules(l, true).iter().any(|(answer, t)| *answer == "unknown" && same(t, &text));
+    text.contains(crate::starter::CHOSEN) || !(text.trim().is_empty() || crate::starter::languages().any(usual))
 }
 
 /// How to change what one person, one room or every room goes by.

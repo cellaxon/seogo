@@ -245,6 +245,9 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|t| t.code)
 }
 
+/// In the rule `personal`: the user chose what it says, so the first interview does not ask.
+pub const CHOSEN: &str = "<!-- seogo:chosen -->";
+
 /// The rule for each answer of [`PERSONAL`] that this folder can have, in a
 /// language or the first one. `remembers`: memories can be written.
 pub fn personal_rules(language: &str, remembers: bool) -> Vec<(&'static str, &'static str)> {
@@ -515,7 +518,9 @@ impl Starter {
             }
             out.push(("rules/world/RULE.md".into(), rule.into()));
         }
-        out.push(("rules/personal/RULE.md".into(), personal));
+        // (`unknown` is also what is there when nobody was asked)
+        let mark = if self.settled[2] { format!("{CHOSEN}\n") } else { String::new() };
+        out.push(("rules/personal/RULE.md".into(), [personal, mark.into_bytes()].concat()));
         let portrait = |owner: &str, path: &str, face: &[u8], what: &str| {
             line(
                 json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": owner, "owner_type": "person", "kind": "portrait", "path": path, "sha256": crate::txn::sha256(face), "bytes": face.len(), "mime": "image/webp", "description": what, "mode": "copy"}),

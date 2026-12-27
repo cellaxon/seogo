@@ -42,9 +42,15 @@ fn minutes(zone: &str) -> Option<i32> {
     }
 }
 
+/// Instead of the language of this PC, for the tests.
+pub static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// The language people see on this PC, e.g. `ko`: what they set for seogo or
 /// for their programs, else the one of Windows.
 pub fn language() -> Option<String> {
+    if let Some(l) = LANGUAGE.get() {
+        return Some(l.clone());
+    }
     ["SEOGO_LANG", "LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|l| !l.is_empty())).or_else(shown)
 }
 

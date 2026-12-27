@@ -358,7 +358,7 @@ fn init_asks_about_the_world() {
             // typed, and the same as options
             let d = tempfile::tempdir().unwrap();
             let out = init_with_options(d.path(), &open(lang), &format!("now\n{kind}\n{called}\n{facts}\n{user}\n{call}\ninvent\n")).unwrap();
-            assert!(out.contains("5 memories"), "{out}");
+            assert!(out.lines().last().unwrap().contains('5'), "{out}");
             let e = tempfile::tempdir().unwrap();
             let o = server::InitOptions {
                 world: some(kind),
@@ -619,13 +619,13 @@ fn init_asks_again() {
     let answers = "people\npersonas\nkorean\nen\nmaybe\nyes\neverything\nfull\nsoon\nnow\n\n\n\nperhaps\nask\nno\nabc\n47999\n";
     let out = init_with_options(d.path(), &server::InitOptions::default(), answers).unwrap();
     for wrong in [
-        "unknown preset people",
-        "unknown language korean",
-        "not \"maybe\"",
-        "unknown access level everything",
-        "unknown answer soon",
-        "unknown answer perhaps",
-        "not \"abc\"",
+        "people is not one of these: notes",
+        "korean is not one of these: en",
+        "maybe is not one of these: all",
+        "everything is not one of these: read-only",
+        "soon is not one of these: later",
+        "perhaps is not one of these: invent",
+        "up to 65535, not abc",
     ] {
         assert!(out.contains(wrong), "{wrong}: {out}");
     }
@@ -633,7 +633,7 @@ fn init_asks_again() {
 
     let d = tempfile::tempdir().unwrap();
     let e = init_with_options(d.path(), &server::InitOptions::default(), "people\n").unwrap_err();
-    assert!(e.contains("unknown preset people"), "{e}");
+    assert!(e.contains("people is not one of these"), "{e}");
     let some = |s: &str| Some(s.to_string());
     let e = init_with_options(d.path(), &server::InitOptions { port: some("abc"), ..starter("en") }, "47999\n").unwrap_err();
     assert!(e.contains("port") && files(d.path()).is_empty(), "{e}");
@@ -942,4 +942,74 @@ fn a_server_that_reads_does_not_answer_yet() {
     let _held = seogo::txn::lock_file(&file("lock"), std::time::Duration::from_secs(5)).unwrap();
     std::fs::write(file("json"), "{\"port\": 1}").unwrap();
     assert_eq!(server_is(&fx.ws).unwrap(), ServerIs::Reading, "it has the port, and does not answer");
+}
+
+/// The bot that sets seogo up reads its commands in the README: that line makes the folder and asks nothing.
+#[test]
+fn the_command_for_a_bot_in_the_readme_makes_a_folder() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"));
+    for (file, lang) in [("README.md", "en"), ("README.ko.md", "ko")] {
+        let Ok(readme) = std::fs::read_to_string(format!("{root}/{file}")) else { continue };
+        let line = readme.lines().find_map(|l| l.split('`').find(|c| c.starts_with("seogo init \"$HOME"))).unwrap_or_else(|| panic!("{file}"));
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let of = |name: &str| words.iter().position(|w| *w == name).map(|i| words[i + 1].to_string());
+        assert_eq!((words.len(), of("--lang").as_deref()), (9, Some(lang)), "{line}");
+        let o = server::InitOptions { preset: of("--preset"), lang: of("--lang"), access: of("--access"), ..Default::default() };
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(&d.path().join("my-team"), &o, "").unwrap();
+        let ws = Workspace::open(&d.path().join("my-team"), None).unwrap();
+        assert!(ws.config().unwrap().write.enabled && tools::check(&ws).unwrap()["ok"] == true);
+    }
+}
+
+/// Nothing is made before the last answer, and after the language is chosen every question is in it.
+#[test]
+fn init_asks_first_and_in_one_language() {
+    let d = tempfile::tempdir().unwrap();
+    let to = d.path().join("team");
+    let o = server::InitOptions { preset: Some("personas".into()), ..Default::default() };
+    // a wrong last answer, and nobody who gives another one
+    let e = init_with_options(&to, &o, "ko\n\n\n\nno port").unwrap_err();
+    assert!(e.contains("port") && !to.exists(), "{e}");
+    for access in ["full", "read-only", "maybe\nmemory"] {
+        let to = d.path().join(access.len().to_string());
+        let said = init_with_options(&to, &o, &format!("ko\nall\n{access}\n\n\n\n\n\n\n\n")).unwrap_or_else(|e| panic!("{access:?}: {e}"));
+        let after = said.split_once("en | ko").unwrap().1;
+        let hangul = |l: &&str| l.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+        let other: Vec<&str> = after.lines().skip(1).filter(|l| l.contains(' ') && !hangul(l)).collect();
+        assert!(other.is_empty(), "{access}: {other:?}");
+        assert!(!said.contains("init."), "a sentence without a text: {said}");
+        assert!(tools::check(&Workspace::open(&to, None).unwrap()).unwrap()["ok"] == true);
+    }
+}
+
+/// What was chosen when the folder was made is not asked again; what `init` wrote because nobody said anything is.
+#[test]
+fn the_interview_leaves_out_the_personal_details_when_they_are_chosen() {
+    for (personal, asked) in [(None, true), (Some("unknown"), false), (Some("ask"), false), (Some("invent"), false)] {
+        for lang in ["en", "ko"] {
+            let d = tempfile::tempdir().unwrap();
+            let some = |s: &str| Some(s.to_string());
+            let o = server::InitOptions {
+                preset: some("personas"),
+                lang: some(lang),
+                access: some("full"),
+                personal: personal.map(String::from),
+                ..Default::default()
+            };
+            init_with_options(d.path(), &o, "").unwrap();
+            let ws = Workspace::open(d.path(), None).unwrap();
+            let text = seogo::guide::guide(&ws, Some("interview"), Some(lang)).unwrap();
+            let six = text.lines().find(|l| l.starts_with("6. ")).unwrap();
+            assert_eq!(six.contains("`invent`"), asked, "{personal:?} {lang}: {six}");
+            // a text of the guide that was put in later counts as chosen too
+            if asked {
+                let topic = seogo::guide::guide(&ws, Some("personal"), Some(lang)).unwrap();
+                let rule = topic.split("```markdown\n").nth(3).unwrap().split("\n```").next().unwrap();
+                put(d.path(), "rules/personal/RULE.md", rule);
+                let text = seogo::guide::guide(&Workspace::open(d.path(), None).unwrap(), Some("interview"), Some(lang)).unwrap();
+                assert!(!text.lines().find(|l| l.starts_with("6. ")).unwrap().contains("`invent`"), "{text}");
+            }
+        }
+    }
 }

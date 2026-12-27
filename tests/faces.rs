@@ -37,7 +37,7 @@ fn card(ws: &Workspace, room: &str, who: &str) -> String {
 /// The files that the card names, as a chat reads their addresses.
 fn faces(card: &str) -> Vec<PathBuf> {
     let one = |l: &str| {
-        let b = l.split_once("![](")?.1.strip_suffix(')')?.as_bytes();
+        let b = l.split_once("![")?.1.split_once("](")?.1.strip_suffix(')')?.as_bytes();
         let (mut out, mut at) = (Vec::new(), 0);
         while at < b.len() {
             if b[at] == b'%' {
@@ -71,7 +71,7 @@ fn a_new_folder_answers_with_faces_and_can_stop() {
         let c = card(&ws, "01", "0001");
         let list = faces(&c);
         assert_eq!(list.len(), 1, "{c}");
-        assert!(c.contains("![](") && !c.split_once("![](").unwrap().1.split(')').next().unwrap().contains([' ', '(', '#', '\\']), "{c}");
+        assert!(c.contains("![") && !c.split_once("](").unwrap().1.split(')').next().unwrap().contains([' ', '(', '#', '\\']), "{c}");
         let b = std::fs::read(&list[0]).unwrap();
         assert!(b.starts_with(b"RIFF") && b.len() < 30_000, "{}", b.len());
         assert!(list[0].components().any(|c| c.as_os_str() == "local"), "git does not get it: {list:?}");
@@ -102,7 +102,16 @@ fn a_portrait_that_changes_or_cannot_be_read() {
     let d = tempfile::tempdir().unwrap();
     let ws = new(d.path(), "en");
     let file = ws.root.join("people/0001-guide/avatar.webp");
+    // names from before go when a new picture is made; what somebody else put there stays
+    let kept = ws.root.join(".seogo/local/faces");
+    std::fs::create_dir_all(&kept).unwrap();
+    let old = kept.join(format!("{}.webp", "0123456789abcdef".repeat(2)));
+    for p in [&old, &kept.join("mine.webp")] {
+        std::fs::write(p, "x").unwrap();
+    }
     let first = faces(&card(&ws, "01", "0001"));
+    assert!(first[0].file_name().unwrap().to_string_lossy().starts_with("0001-guide-") && card(&ws, "01", "0001").contains("![Seorangi]("), "{first:?}");
+    assert!(!old.exists() && kept.join("mine.webp").exists());
     let put = |b: &[u8]| {
         std::fs::write(&file, b).unwrap();
         faces(&card(&ws, "01", "0001"))
@@ -127,7 +136,7 @@ fn a_folder_in_use_stays_as_it_is() {
     let ws = new(d.path(), "en");
     write_text(&ws, "rule", "common", "RULE.md", |t| t.lines().filter(|l| !l.contains(ON)).collect::<Vec<_>>().join("\n") + "\n");
     let c = card(&ws, "01", "0001");
-    assert!(!c.contains("Faces") && !c.contains("![]("), "{c}");
+    assert!(!c.contains("Faces") && !c.contains("!["), "{c}");
     assert!(!ws.root.join(".seogo/local/faces").exists(), "nothing is made that nobody asked for");
     let text = guide::guide(&ws, Some("faces"), Some("en")).unwrap();
     assert!(text.contains("Every room: without faces") && text.contains(ON), "{text}");

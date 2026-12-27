@@ -61,6 +61,8 @@ pub fn isolate_state() -> PathBuf {
         std::fs::create_dir_all(&d).unwrap();
         d
     });
+    // the same questions on every PC
+    let _ = seogo::pc::LANGUAGE.set("en".into());
     let _ = seogo::convert::PROGRAM.set(env!("CARGO_BIN_EXE_seogo").into());
     seogo::local::isolate_state(d.clone())
 }

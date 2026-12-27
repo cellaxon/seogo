@@ -300,7 +300,8 @@ enum Cmd {
         /// The room of its main chat (needed when there are several).
         #[arg(long, value_name = "ROOM")]
         home_room: Option<String>,
-        /// The language of the section (default: $SEOGO_LANG, else en).
+        /// The language of the section and of what is said here (default: the one from before, $SEOGO_LANG, else the one
+        /// the folder is written in).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::connect::languages()))]
         lang: Option<String>,
         /// Its instructions say it in the user's own words; write no section.
@@ -342,6 +343,9 @@ enum Cmd {
         /// Where its pictures are, e.g. "{_path}/avatar.webp" ("" = the registered portraits).
         #[arg(long, value_name = "PATH")]
         panel_picture: Option<String>,
+        /// The answer as JSON also at a terminal, with the text of every change. Without a terminal it always is JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
     Doctor {
@@ -1268,9 +1272,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             panel,
             panel_group,
             panel_picture,
+            json,
         } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
+            let say = said(lang.clone().unwrap_or_else(|| connect::language_here(&ws)), json);
             let ask = connect::Ask {
                 connect,
                 home_room,
@@ -1292,14 +1298,14 @@ fn run(cli: Cli) -> Result<i32, String> {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
-                print(&r);
+                say.show(&r, None);
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
             let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
-            let r = setup_this_pc(&ws, apply, yes, recheck, ask)?;
-            print(&r);
+            let (plan, r) = setup_this_pc(&ws, apply, yes, recheck, ask, &say)?;
+            say.show(&r, plan.as_ref());
             if whole && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                seogo::connect::server_first(&ws, &r).iter().for_each(|first| eprintln!("{first}"));
+                seogo::connect::server_first(&ws, &r, Some(&say.lang)).iter().for_each(|first| eprintln!("{first}"));
             }
             if whole {
                 by_a_person(&ws, &r)?;
@@ -1486,7 +1492,14 @@ fn run(cli: Cli) -> Result<i32, String> {
 
 /// `seogo setup`: ask what is open, show the plan, and with `apply` carry it out
 /// after a yes.
-fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask: seogo::connect::Ask) -> Result<serde_json::Value, String> {
+fn setup_this_pc(
+    ws: &Workspace,
+    apply: bool,
+    yes: bool,
+    recheck: bool,
+    mut ask: seogo::connect::Ask,
+    say: &Said,
+) -> Result<(Option<serde_json::Value>, serde_json::Value), String> {
     use seogo::{connect, setup::Go};
     let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
     let host = connect::Host::new(connect::home(), &run);
@@ -1495,7 +1508,7 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         && ask.connect.is_none()
         && ask.nightly.is_none()
         && !ask.only_receive()
-        && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
+        && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {
         ask = connect::Ask { connect: a.connect, home_room: a.home_room, lang: a.lang, nightly: a.nightly, ..ask };
     }
@@ -1504,7 +1517,7 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         ask.panel = name.or(ask.panel);
     }
     if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
-        ask.pc_name = pc_name(&ws.root)?;
+        ask.pc_name = pc_name(&ws.root, &say.lang)?;
     }
     ask.picture_later = person;
     // the plan runs nothing; the commands it lists run only after confirmation
@@ -1513,17 +1526,57 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
     let go = apply
         && pending
         && (yes || {
-            eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-            confirm(
-                "run the commands and carry out the actions marked \"would\" above?",
-                "show the plan to the person who owns this PC, then pass --plan with its code",
-            )?
+            eprintln!("{}", say.of(&plan, None));
+            confirm(&seogo::setup_text::question(Some(&say.lang)), "show the plan to the person who owns this PC, then pass --plan with its code")?
         });
     match plan["plan"].as_str() {
         // on the terminal the person agreed to the plan that was shown, not to what the files say by now
-        Some(code) if go && !yes => seogo::setup::setup_connected(ws, Go::Code(code), recheck, &ask, &host),
-        _ if go => seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host),
-        _ => Ok(plan),
+        Some(code) if go && !yes => {
+            let done = seogo::setup::setup_connected(ws, Go::Code(code), recheck, &ask, &host)?;
+            Ok((Some(plan), done))
+        }
+        _ if go => {
+            let done = seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host)?;
+            Ok((Some(plan), done))
+        }
+        _ => Ok((person.then(|| plan.clone()), plan)),
+    }
+}
+
+/// How `seogo setup` answers: in words at a terminal, as JSON for programs and with `--json`.
+struct Said {
+    lang: String,
+    json: bool,
+}
+
+fn said(lang: String, json: bool) -> Said {
+    Said { lang, json: json || !std::io::IsTerminal::is_terminal(&std::io::stdout()) }
+}
+
+/// What was asked for, else the language of this PC.
+fn ask_language(lang: Option<&str>) -> String {
+    lang.map(String::from).or_else(seogo::pc::language).unwrap_or_else(|| "en".into())
+}
+
+impl Said {
+    fn of(&self, v: &serde_json::Value, plan: Option<&serde_json::Value>) -> String {
+        if self.json { serde_json::to_string_pretty(v).unwrap_or_default() } else { seogo::setup_text::text(v, plan, Some(&self.lang)) }
+    }
+
+    fn show(&self, v: &serde_json::Value, plan: Option<&serde_json::Value>) {
+        // somebody who saw the plan and said no is not shown it again
+        if self.json || plan.is_none() || v["applied"] == true || v["ok"] != true {
+            println!("{}", self.of(v, plan).trim_end());
+        }
+        if !self.json
+            && let Some(how) = seogo::setup_text::how(v, Some(&self.lang))
+        {
+            println!("\n{how}");
+        }
+    }
+
+    fn init(&self, name: &str) -> String {
+        seogo::setup_text::init(Some(&self.lang), name, &[])
     }
 }
 
@@ -1547,11 +1600,9 @@ fn by_a_person(ws: &Workspace, done: &serde_json::Value) -> Result<(), String> {
 }
 
 /// Ask once how the other PCs are to see this one. None: only by its number.
-fn pc_name(root: &std::path::Path) -> Result<Option<String>, String> {
+fn pc_name(root: &std::path::Path, lang: &str) -> Result<Option<String>, String> {
     loop {
-        let line = prompt(
-            "A name for this PC, for example study? The other PCs of this folder see it with the version of its seogo, so that you know which one\nto upgrade; in a public repository everybody sees it. (Enter: only a number) ",
-        )?;
+        let line = prompt(&format!("{} ", seogo::setup_text::init(Some(lang), "pc_name", &[])))?;
         let name = line.trim();
         if name.is_empty() {
             // the end of the input is no answer
@@ -1575,10 +1626,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         return Err("give the folder once: `seogo init <folder>` or `seogo --workspace <folder> init`".into());
     }
     let root = dir.clone().unwrap_or_else(|| root_of(ws_arg));
-    let made = pack.is_none() && dir.is_some() && !root.exists();
-    if made {
-        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    }
+    let mut say = said(ask_language(o.lang.as_deref()), false);
     // the next commands work in the folder
     let go_there = dir.as_ref().map(|d| format!("cd \"{}\"", d.display()));
     if let Some(mut r) = pack {
@@ -1595,6 +1643,9 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
             ));
         }
         let ws = Workspace::open(&root, None)?;
+        if o.lang.is_none() {
+            say.lang = seogo::connect::language_here(&ws);
+        }
         println!("{} is a seogo folder already; this sets this PC up for it.", util::display_path(&ws.root));
         if let Some(text) = server::missing_setup(&ws)? {
             println!("It has no {} yet, which says how a PC is set up. This is the usual one:\n\n{text}", seogo::setup::SETUP_FILE);
@@ -1604,12 +1655,8 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
             }
             server::write_setup(&ws, &text)?;
         }
-    } else if let Err(e) = server::init_interactive(&root, o) {
-        if made {
-            // (only when it is empty)
-            let _ = std::fs::remove_dir(&root);
-        }
-        return Err(e);
+    } else {
+        say.lang = server::init_interactive(&root, o)?.into();
     }
     let ws = Workspace::open(&root, None)?;
     let c = seogo::tools::check(&ws)?;
@@ -1626,35 +1673,28 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         println!("  seogo setup      shows what it would do on this PC. Show that to the person who owns it; its last lines say how to go on after a yes");
         return Ok(0);
     }
-    println!("\nNow this PC: seogo shows first what it is going to do.");
-    let r = setup_this_pc(&ws, true, false, false, Default::default())?;
+    println!("\n{}", say.init("this_pc"));
+    let (plan, r) = setup_this_pc(&ws, true, false, false, Default::default(), &say)?;
     let open = r["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
     if r["ok"] != true || !open {
-        print(&r);
+        say.show(&r, plan.as_ref());
     }
     if r["ok"] != true || open {
-        println!("\n{}", if open { "Nothing was done on this PC. When you want it:" } else { "Not everything worked: see \"failed\" above. Then again:" });
+        println!("\n{}", say.init(if open { "nothing_done" } else { "not_all" }));
         go_there.iter().for_each(|c| println!("  {c}"));
         println!("  seogo setup --apply");
         return Ok(if r["ok"] == true { 0 } else { 1 });
     }
     // a PC without a service manager, or `autostart = false`: only the plan said so
     use seogo::setup::ServerIs;
+    let next = seogo::connect::next(&ws, Some(&say.lang));
     println!(
         "\n{}",
         match seogo::setup::server_is(&ws)? {
-            ServerIs::On => format!("Done. {}", seogo::connect::next(&ws)),
-            ServerIs::Reading => {
-                format!(
-                    "The server still reads the folder and does not answer yet: `seogo status` in the folder says when it does. {}",
-                    seogo::connect::next(&ws)
-                )
-            }
-            ServerIs::Off if let Some(first) = seogo::connect::server_first(&ws, &r) => first,
-            ServerIs::Off => format!(
-                "One thing is left: the server does not run. In another window run `seogo serve --http` in the folder, and leave it open. {}",
-                seogo::connect::next(&ws)
-            ),
+            ServerIs::On => format!("{} {next}", say.init("finished")),
+            ServerIs::Reading => format!("{} {next}", say.init("reading")),
+            ServerIs::Off if let Some(first) = seogo::connect::server_first(&ws, &r, Some(&say.lang)) => first,
+            ServerIs::Off => format!("{} {next}", say.init("no_server")),
         }
     );
     let chats = r["actions"].as_array().and_then(|a| a.iter().find(|x| x["rooms_without_chat"].is_u64()));
@@ -1662,7 +1702,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         println!("{d}");
     }
     if let Some(c) = go_there {
-        println!("The commands of seogo work in the folder: {c}");
+        println!("{}", seogo::setup_text::init(Some(&say.lang), "go_there", &[("command", c)]));
     }
     by_a_person(&ws, &r)?;
     Ok(0)

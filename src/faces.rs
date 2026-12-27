@@ -26,6 +26,9 @@ const MOST_FILE: u64 = 64 << 20;
 /// Most small pictures kept on this PC.
 const MOST_KEPT: usize = 2_000;
 
+/// How much of the hash is in the name of a small picture.
+const TAIL: usize = 8;
+
 /// After this time a file that could not be made smaller is tried again: the PC may only have been busy.
 const AGAIN: Duration = Duration::from_secs(3600);
 
@@ -73,7 +76,9 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     }
     let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
-    let kept = dir.join(format!("{}.webp", &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}", about.len()).as_bytes())[..32]));
+    // a chat shows this name while it loads the picture, and reads it aloud
+    let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}", about.len()).as_bytes())[..TAIL];
+    let kept = dir.join(format!("{}-{tail}.webp", whose(rel)));
     if let Ok(m) = std::fs::metadata(&kept) {
         if m.len() > 0 {
             return Some(kept);
@@ -92,9 +97,45 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     (!b.is_empty()).then_some(kept)
 }
 
-/// Make room for another small picture: they can all be made again.
+/// Folders that say what a picture is, not whose.
+const KINDS: &[&str] = &["avatar", "face", "image", "media", "photo", "picture", "portrait", "reference", "resource"];
+
+/// Whose picture a path is, for the name of a file: the innermost folder that is not named after a
+/// kind of picture, else the picture. Letters of any language stay, all others become `-`.
+fn whose(rel: &str) -> String {
+    let kind = |name: &str| {
+        let low = name.to_lowercase();
+        KINDS.contains(&low.strip_suffix('s').unwrap_or(&low))
+    };
+    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let named = |skip: usize| dirs.split('/').skip(skip).filter(|d| !d.is_empty() && !kind(d)).last();
+    // (the outermost folder is mostly the one for all people)
+    let inner = named(1).or((!kind(stem)).then_some(stem)).or_else(|| named(0)).unwrap_or(stem);
+    let plain: String = inner.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '-' }).take(40).collect();
+    let name = plain.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    if name.is_empty() { "face".into() } else { name }
+}
+
+fn is_hash(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether seogo gave a file this name: `<whose>-<hash>.webp`, and before 0.6.0 the hash alone.
+fn is_ours(name: &str) -> bool {
+    name.strip_suffix(".webp").is_some_and(|s| is_old(name) || s.rsplit_once('-').is_some_and(|(_, tail)| is_hash(tail, TAIL)))
+}
+
+fn is_old(name: &str) -> bool {
+    name.strip_suffix(".webp").is_some_and(|s| is_hash(s, 32))
+}
+
+/// Make room for another small picture: they can all be made again. Nothing uses the old names any more.
 fn tidy(dir: &Path) {
-    let files = || std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let files = || std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| is_ours(&f.file_name().to_string_lossy()));
+    for f in files().filter(|f| is_old(&f.file_name().to_string_lossy())) {
+        let _ = std::fs::remove_file(f.path());
+    }
     if files().count() < MOST_KEPT {
         return;
     }
@@ -105,12 +146,14 @@ fn tidy(dir: &Path) {
     }
 }
 
-/// A picture as a line of markdown. In the address of a picture a space or a bracket would end it, and
+/// The picture of somebody as a line of markdown. In the address of a picture a space or a bracket would end it, and
 /// `#`, `?` and `%` mean something else, so they are written as their numbers.
-pub(crate) fn line(path: &Path) -> String {
+pub(crate) fn line(name: &str, path: &Path) -> String {
     let path = util::display_path(path).replace(std::path::MAIN_SEPARATOR, "/");
     let path = path.strip_prefix("//?/").unwrap_or(&path);
-    let mut out = String::from("![](");
+    // what could end the brackets or mean something in markdown is left out of the name
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).take(60).collect();
+    let mut out = format!("![{}](", name.split_whitespace().collect::<Vec<_>>().join(" "));
     for c in path.chars() {
         if c.is_ascii() && !c.is_ascii_alphanumeric() && !"/:-_.~".contains(c) {
             out.push_str(&format!("%{:02X}", c as u32));
@@ -135,6 +178,7 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> 
         };
         Some((*i, rel))
     };
+    let name = |n: &crate::graph::Node| Some(n.get_str("name")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| n.label.clone());
     let files: Vec<(usize, String)> = speakers.iter().take(MOST).filter_map(of).collect();
     let mut lines = Vec::new();
     for some in files.chunks(AT_ONCE) {
@@ -144,7 +188,7 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> 
         });
         for ((i, _), p) in some.iter().zip(made) {
             if let Some(p) = p {
-                lines.push(format!("  - {} ({}): {}", g.nodes[*i].label, g.nodes[*i].id, line(&p)));
+                lines.push(format!("  - {} ({}): {}", g.nodes[*i].label, g.nodes[*i].id, line(&name(&g.nodes[*i]), &p)));
             }
         }
     }
@@ -171,8 +215,44 @@ mod tests {
     fn any_path_is_one_address() {
         let sep = std::path::MAIN_SEPARATOR.to_string();
         let path = format!("{}:/my team (1)/100% #1?/\u{C11C}\u{ACE0}/a_b-c.webp", "C").replace('/', &sep);
-        assert_eq!(line(Path::new(&path)).replacen("C:", "", 1), "![](/my%20team%20%281%29/100%25%20%231%3F/\u{C11C}\u{ACE0}/a_b-c.webp)");
+        assert_eq!(line("Bori", Path::new(&path)).replacen("C:", "", 1), "![Bori](/my%20team%20%281%29/100%25%20%231%3F/\u{C11C}\u{ACE0}/a_b-c.webp)");
         #[cfg(unix)]
-        assert_eq!(line(Path::new("/a\\b/<c>.webp")), "![](/a%5Cb/%3Cc%3E.webp)");
+        assert_eq!(line("", Path::new("/a\\b/<c>.webp")), "![](/a%5Cb/%3Cc%3E.webp)");
+    }
+
+    #[test]
+    fn a_name_breaks_no_line() {
+        for (name, want) in
+            [("a]b\n(c)", "abc"), ("  Ada   Example ", "Ada Example"), ("\u{BCF4}\u{B9AC}", "\u{BCF4}\u{B9AC}"), ("[]", ""), ("![x](y)`*_", "xy")]
+        {
+            assert_eq!(line(name, Path::new("/p.webp")), format!("![{want}](/p.webp)"));
+        }
+    }
+
+    #[test]
+    fn the_file_says_whose_picture_it_is() {
+        for (rel, want) in [
+            ("people/0002-bori/avatar.webp", "0002-bori"),
+            ("people/0002-bori/portrait/x1.png", "0002-bori"),
+            ("people/my team (1)/\u{BCF4}\u{B9AC}/avatar.webp", "\u{BCF4}\u{B9AC}"),
+            ("people/Ada (the 1st)/avatar.webp", "Ada-the-1st"),
+            ("portraits/sora.png", "sora"),
+            ("sora.png", "sora"),
+            ("bori/avatar.webp", "bori"),
+            ("avatar.webp", "avatar"),
+            ("people/()/avatar.webp", "face"),
+        ] {
+            assert_eq!(whose(rel), want, "{rel}");
+        }
+        let old = "0123456789abcdef".repeat(2);
+        for (name, ours) in [
+            (format!("{old}.webp"), true),
+            ("0002-bori-0123abcd.webp".into(), true),
+            ("bori.webp".into(), false),
+            (format!("{old}.png"), false),
+            ("my-picture.webp".into(), false),
+        ] {
+            assert_eq!(is_ours(&name), ours, "{name}");
+        }
     }
 }

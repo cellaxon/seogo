@@ -17,6 +17,11 @@ In development; it reports itself as `0.6.0-dev`.
   you ask for it, and a bot that is connected already gets the sentence it needs with the next `seogo setup --apply` ([how](docs/config.md#faces-above-the-answers)).
 - **New: Bori and Dduktak.** A new folder has two more people beside Seorangi: a dog who tries things first and a beaver who measures before building, so a question to everyone gets three opinions. When nobody is called Seorangi answers as before.
   `seogo init --starter` takes `all` (proposed), `one` (only Seorangi) or `no`; **`yes` now means `all`**, so the next person of such a folder is number 0004. A folder from before gets them only when you ask (`seogo guide person`).
+- **Changed:** `seogo init` asks in one language, makes the folder only after the last question, and says in words what it is going to do on the PC; so does `seogo setup` at a terminal. Without a
+  terminal, and with the new `--json`, `seogo setup` answers in JSON as before. When `--lang` is left out, both take the language the folder is written in.
+- **Changed:** a new `AGENTS.md` has its values filled in, so `seogo doctor` no longer warns about blanks in a new folder. The first interview leaves out how people answer about
+  personal details when that was chosen already.
+- **Changed:** the [README](README.md#start-in-orca) begins by chat: one sentence to the bot, which installs seogo and asks what it needs.
 - **Changed:** the side panel shows a large portrait as a square of 160 pixels, also one that is a webp.
 - The worlds that `seogo init` offers are packs now. What they bring stays the same.
 - **Changed:** a new file gets no name that Windows cannot have (with `< > " | ? *` in it, or `COM` or `LPT` with a small digit), also on Linux and macOS. What is there already is left alone.

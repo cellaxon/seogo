@@ -21,6 +21,7 @@
 //! name became. The tests keep the template, this table and the tool list in
 //! step.
 
+use crate::store::Workspace;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -232,7 +233,10 @@ pub fn template() -> Doc {
 
 /// The whole template with section hashes, for a new file.
 pub fn render_template() -> String {
-    let mut doc = template();
+    render_new(template())
+}
+
+fn render_new(mut doc: Doc) -> String {
     for p in &mut doc.parts {
         if let Part::Section(_, raw) = p {
             *raw = None;
@@ -352,10 +356,22 @@ fn fmt_section(s: &SectionPlan) -> String {
 
 /// Compare a file's text (None: no file) with this seogo's template.
 pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
-    let tpl = template();
+    plan_with(text, &[])
+}
+
+/// [`plan_text`]; when the section with the values is written anew, these go into its places.
+fn plan_with(text: Option<&str>, values: &[(&str, String)]) -> Result<Plan, String> {
+    let mut tpl = template();
+    if let Some(mut s) = tpl.section(VALUES_SECTION).cloned() {
+        for (place, value) in values {
+            s.body = s.body.replace(place, value);
+        }
+        set_section(&mut tpl, s);
+    }
+    let tpl = tpl;
     let Some(text) = text else {
         let sections = tpl.sections().map(|s| SectionPlan { id: s.id.clone(), status: Status::Missing, have: None, want: Some(s.v), diff: None }).collect();
-        return Ok(Plan { exists: false, sections, new_text: Some(render_template()) });
+        return Ok(Plan { exists: false, sections, new_text: Some(render_new(tpl)) });
     };
     let bom = text.starts_with('\u{feff}');
     let mut doc = Doc::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
@@ -494,24 +510,56 @@ pub fn check_file_name(file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a new section with the values says about this folder, by its places. Whoever knows better
+/// changes it there: seogo writes that section once.
+fn values(ws: &Workspace) -> Result<Vec<(&'static str, String)>, String> {
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let first = |ty: &String| g.of_type(ty).filter(|(_, n)| crate::persona::working(cfg, n)).map(|(i, n)| (n.id.clone(), i)).min();
+    let people = crate::persona::people_types(cfg);
+    let targets: Vec<String> = crate::persona::bundles_of(cfg, &people).iter().map(|b| b.target.clone()).collect();
+    let home = targets.iter().find_map(first).map(|(_, i)| crate::persona::names(g, &[i]));
+    let owners = cfg.memory.as_ref().map(|m| m.owner_types.as_slice()).unwrap_or_default();
+    let id = people.iter().chain(owners).find_map(first).map(|(id, _)| id);
+    let rooms: Vec<&str> = cfg.permissions.rooms.iter().map(|r| r.room.as_str()).collect();
+    let write = match rooms.as_slice() {
+        [] if !cfg.write.enabled => "none, the people and rooms of this folder are only read here".to_string(),
+        [] => "every room, none needs a token here".to_string(),
+        rooms => rooms.join(", "),
+    };
+    Ok(vec![
+        ("<APPROVER>", "the owner of this folder".into()),
+        ("<HOME_ROOM>", home.unwrap_or_else(|| "the chat you are in".into())),
+        ("<WRITE_ROOMS>", write),
+        ("<OWNER_ID_FORMAT>", id.map_or("the `id` as the tools show it".into(), |id| format!("the `id` as the tools show it, here like `{id}`"))),
+        ("<WORKSPACE_DOC>", format!("`seogo.toml` and `{}`", crate::setup::SETUP_FILE)),
+    ])
+}
+
 /// The plan for `<root>/<file>`.
-pub fn plan(root: &Path, file: &str) -> Result<Plan, String> {
+pub fn plan(ws: &Workspace, file: &str) -> Result<Plan, String> {
     check_file_name(file)?;
-    let p = root.join(file);
+    let p = ws.root.join(file);
     let text = match std::fs::read(&p) {
         Ok(b) => Some(String::from_utf8(b).map_err(|_| format!("{file}: not UTF-8 text"))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{file}: {e}")),
     };
-    plan_text(text.as_deref()).map_err(|e| format!("{file}: {e}"))
+    let plan = |values: &[(&str, String)]| plan_with(text.as_deref(), values).map_err(|e| format!("{file}: {e}"));
+    let new = plan(&[])?;
+    if !new.sections.iter().any(|s| s.id == VALUES_SECTION && s.status == Status::Missing) {
+        return Ok(new);
+    }
+    // (a folder that cannot be read gets the places, and `seogo doctor` names them)
+    values(ws).map_or(Ok(new), |v| plan(&v))
 }
 
 /// Carry a plan out: write the new text (a new file must still be missing,
 /// an existing one must still hold what the plan read).
-pub fn apply(root: &Path, file: &str) -> Result<Plan, String> {
-    let plan = plan(root, file)?;
+pub fn apply(ws: &Workspace, file: &str) -> Result<Plan, String> {
+    let plan = plan(ws, file)?;
     if let Some(text) = &plan.new_text {
-        let p = root.join(file);
+        let p = ws.root.join(file);
         if plan.exists {
             crate::util::replace_file(&p, text.as_bytes())?;
         } else {

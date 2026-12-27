@@ -125,10 +125,14 @@ Nothing is written down about the world or the user yet.
 3. Who the user is there and what to call them: suggest the part and the form of address of that sample.
 4. Company: suggest two or three people of the sample, each with name, role and voice in one line. Take them, change them, or later? For a world of the user's own make up people who fit. Never suggest the name of a real person.
 5. Rooms: say that the one that is there is enough to begin with. If the user wants one more, suggest the room of the sample and who is in it.
-6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.{private}
+{personal}{private}
 <!-- interview.questions-memory -->
 1. {world}
 2. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+<!-- interview.personal -->
+6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.
+<!-- interview.personal-settled -->
+6. Personal details: not a question any more, the rule `personal` says it. Leave step 3 below out.
 <!-- interview.private -->
 7. What stays on this PC: may what the user says about health, money and family be written down on this PC only, outside git? Suggest yes. Say in one line that it is not a secret store: every program on this PC can read it, and so can every room.
 <!-- interview.private-settled -->

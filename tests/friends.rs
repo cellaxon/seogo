@@ -83,7 +83,7 @@ fn a_new_folder_has_three() {
             }
             let text =
                 tools::bundle_chosen(&ws, &bundle::Request { name: "session", target: "01", ..Default::default() }, &Ask { message: Some(all), pick: None });
-            assert_eq!(text.unwrap().text.matches("![](").count(), 3 + 1, "three faces, and the rule about pictures");
+            assert_eq!(text.unwrap().text.matches("![").count(), 3 + 1, "three faces, and the rule about pictures");
         }
     }
 }

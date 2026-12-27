@@ -139,7 +139,8 @@ Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
 |---|---|---|
 | `_from_pack` in a line of an event log and of the registry | files of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
 | `after` in `.seogo/local/rename-<number>.json` | the state of this PC | no; without it the file is about a change of a name |
-| `seogo pack import`, `seogo init --pack` | commands | n/a |
+| `<!-- seogo:faces -->`, `<!-- seogo:no-faces -->`, `<!-- seogo:chosen -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.5.0 and 0.4.0 |
+| `seogo pack import`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -171,7 +172,8 @@ answers `invalid_argument` (unknown field).
 
 `seogo update --back`, or install 0.5.0 and restart the servers. The formats are the same. People, rooms and pictures that came with a [pack](config.md#a-pack-of-somebody-else) are like all others for 0.5.0 (tested with the released
 program, in markdown and SQLite). An import that was ended in the middle is finished by the next write of 0.5.0 too, and its `workspace_undo` takes a whole one back; the reason that it writes into the archived facts is then
-that of a change of a name, and it also archives a fact that somebody changed since. The folder `pack/` in the state folder of the PC and `.seogo/local/pack/` can stay or be deleted.
+that of a change of a name, and it also archives a fact that somebody changed since. 0.5.0 puts no faces above answers. The section that seogo 0.6.0 wrote into the instructions
+of a bot has a newer version; 0.5.0 leaves it as it is (`newer`). The folder `pack/` in the state folder of the PC and `.seogo/local/pack/` can stay or be deleted.
 
 ### Going back from 0.5.0 to 0.4.0
 

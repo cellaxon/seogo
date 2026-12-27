@@ -69,6 +69,7 @@ pub mod secrets;
 pub mod server;
 pub mod service;
 pub mod setup;
+pub mod setup_text;
 pub mod speaker;
 pub mod starter;
 pub mod store;

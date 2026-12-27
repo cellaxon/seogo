@@ -233,7 +233,8 @@ impl Draft {
 
     fn fill(&self, dir: &Path, p: &Pack) -> Result<usize, String> {
         std::fs::create_dir(dir).map_err(|e| format!("{}: {e}", util::display_path(dir)))?;
-        let (_, kept) = server::fill(dir, &self.answers, &self.config, &self.files, &format!("pack:{}", p.manifest.id), &|| txn::fault::run("pack_new_files"))?;
+        let (_, kept) =
+            server::fill(dir, &self.answers, "en", &self.config, &self.files, &format!("pack:{}", p.manifest.id), &|| txn::fault::run("pack_new_files"))?;
         let kept = kept?;
         let check = tools::check(&Workspace::open(dir, None)?)?;
         if check["ok"] != true {
