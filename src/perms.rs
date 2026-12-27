@@ -223,6 +223,39 @@ pub const WORKSPACE: &str = "workspace";
 /// Tool groups a role can be given.
 pub const GROUPS: &[&str] = &["read", "memory", "persona", "resource", "wiki", WORKSPACE];
 
+/// Every write tool, and every write of a command that is no tool, with the group that may do it.
+pub const WRITES: &[(&str, &str)] = &[
+    ("memory_add", "memory"),
+    ("memory_update", "memory"),
+    ("memory_forget", "memory"),
+    ("node_create", "persona"),
+    ("node_update", "persona"),
+    ("node_end", "persona"),
+    ("node_restore", "persona"),
+    ("node_suspend", "persona"),
+    ("node_resume", "persona"),
+    (crate::rename::TOOL, "persona"),
+    ("resource_register", "resource"),
+    ("resource_update", "resource"),
+    ("resource_delete", "resource"),
+    ("wiki_ingest", "wiki"),
+    ("wiki_page_create", "wiki"),
+    ("wiki_page_update", "wiki"),
+    ("wiki_page_archive", "wiki"),
+    ("wiki_page_move", "wiki"),
+    (crate::resolve::TOOL, "wiki"),
+    (crate::keeper::TOOL, WORKSPACE),
+    // these two ask for the group of the writes they are about
+    (crate::saver::FLUSH, WORKSPACE),
+    (crate::undo::TOOL, WORKSPACE),
+];
+
+/// The group of a write tool, or of a gate ([`GATES`]). What is not in [`WRITES`] needs the most.
+pub(crate) fn write_group(tool: &str) -> &'static str {
+    let tool = tool.split(':').next().unwrap_or_default();
+    WRITES.iter().find(|(t, _)| *t == tool).map_or(WORKSPACE, |(_, g)| g)
+}
+
 /// Operations `[permissions] confirm` can gate: the write tool's name, or
 /// `tool:variant` for a variant of it.
 pub const GATES: &[&str] = &[
@@ -315,4 +348,27 @@ pub fn validate(p: &crate::config::Permissions, types: &[&str]) -> Result<(), St
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::Seogo;
+
+    #[test]
+    fn every_write_tool_has_a_group() {
+        let mut tools: Vec<String> = Seogo::tool_names().into_iter().filter(|t| Seogo::writes(t) == Some(true)).collect();
+        let mut known: Vec<String> = WRITES.iter().map(|(t, _)| t.to_string()).collect();
+        tools.sort();
+        known.sort();
+        assert_eq!(tools, known);
+        for (t, g) in WRITES {
+            assert!(GROUPS.contains(g), "{t}");
+        }
+        for g in GATES {
+            assert!(WRITES.iter().any(|(t, _)| Some(*t) == g.split(':').next()), "{g}");
+        }
+        // what no table has is not for everybody
+        assert_eq!(write_group("something_new"), WORKSPACE);
+    }
 }

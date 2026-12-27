@@ -381,15 +381,6 @@ fn hash(t: &[u8]) -> String {
     }
 }
 
-/// Tool group of a gate.
-fn group_of(gate: &str) -> &'static str {
-    match gate.split('_').next() {
-        Some("node") => "persona",
-        Some("resource") => "resource",
-        _ => "wiki",
-    }
-}
-
 fn start(tool: &str, caller: Option<&Caller>, group: &str) -> Option<Record> {
     let (id, hash) = requests::current()?;
     Some(Record {
@@ -512,7 +503,7 @@ pub(crate) fn keep(
     targets: &[String],
     after: Option<&Snapshot>,
 ) -> Option<String> {
-    let mut r = start(o.tool, Some(o.caller), group_of(gate))?;
+    let mut r = start(o.tool, Some(o.caller), perms::write_group(gate))?;
     if plan.is_empty() {
         return None;
     }

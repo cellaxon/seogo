@@ -40,17 +40,6 @@ pub fn only_shows(tool: &str, args: &Map<String, Value>) -> bool {
     crate::resolve::only_shows(tool, args.get("keep")) || crate::undo::only_shows(tool, args.get("id"))
 }
 
-/// The permission group of a write tool.
-fn write_group(tool: &str) -> &'static str {
-    match tool.split('_').next().unwrap_or("") {
-        "memory" => "memory",
-        "resource" => "resource",
-        "wiki" | "write" => "wiki",
-        "workspace" => perms::WORKSPACE,
-        _ => "persona",
-    }
-}
-
 #[derive(Clone)]
 pub struct Seogo {
     ws: Arc<Workspace>,
@@ -291,7 +280,7 @@ impl Seogo {
             && ![crate::saver::FLUSH, crate::resolve::TOOL].contains(&name)
             && let Some(role) = bound_role
         {
-            let group = write_group(name);
+            let group = perms::write_group(name);
             if name == crate::undo::TOOL {
                 return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g != "read"));
             }
@@ -1183,7 +1172,7 @@ impl Seogo {
             }
             return Ok(());
         }
-        self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
+        self.auth(perms::write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
     }
 
     /// Every tool runs on a blocking thread (file and git work never stalls the
