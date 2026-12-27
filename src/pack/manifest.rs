@@ -6,94 +6,146 @@
 
 use super::check::{Found, Rule};
 use super::look::Lines;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 pub const FILE: &str = "pack.toml";
 pub const FORMAT: &str = "seogo-pack/1";
+/// How a picture was made, in the words of the format.
+pub const MADE: &[&str] = &["drawn", "generated", "photo"];
 /// What `needs` may name: nothing yet.
 const KNOWN_NEEDS: &[&str] = &[];
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Manifest {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub language: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub license: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub created: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub made_with: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<Author>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub world: Option<World>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<Person>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<Room>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<Picture>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub credits: Vec<Credit>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Author {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct World {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub line: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub facts: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub user: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub call: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Person {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub emoji: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub role: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub voice: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rooms: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Room {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub purpose: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub first: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub everyone: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Picture {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub made: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub license: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Credit {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub license: String,
+}
+
+/// The text of a `pack.toml`, for [`super::export`]: what no key is for cannot get into it.
+pub fn write(m: &Manifest) -> Result<String, String> {
+    Ok(format!("format = \"{FORMAT}\"\n{}", toml::to_string(m).map_err(|e| e.to_string())?))
 }
 
 /// What a value may be.
@@ -187,14 +239,7 @@ const TABLES: &[(&str, Option<usize>, &[Key])] = &[
     (
         "pictures",
         Some(super::files::MOST_FILES),
-        &[
-            ("file", true, Kind::Line(120)),
-            ("description", false, Kind::Line(1000)),
-            ("made", false, Kind::Word(&["drawn", "generated", "photo"])),
-            ("by", false, NAME),
-            SOURCE,
-            LICENSE,
-        ],
+        &[("file", true, Kind::Line(120)), ("description", false, Kind::Line(1000)), ("made", false, Kind::Word(MADE)), ("by", false, NAME), SOURCE, LICENSE],
     ),
     ("credits", Some(100), &[("people", false, Kind::Keys(MOST_PEOPLE)), ("by", true, NAME), SOURCE, LICENSE]),
 ];

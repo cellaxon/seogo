@@ -1,4 +1,4 @@
-//! Reading a zip that somebody else made. Only the plain form is read: files as they are or
+//! Reading a zip that somebody else made, and writing one ([`Writer`]). Only the plain form is read: files as they are or
 //! deflated, one after the other, and behind them a list that says the same as they do. Anything
 //! else is refused, because another program could see other files in it than this one does.
 //!
@@ -12,6 +12,9 @@ const END: [u8; 4] = *b"PK\x05\x06";
 const LISTED: [u8; 4] = *b"PK\x01\x02";
 const FILE: [u8; 4] = *b"PK\x03\x04";
 const BEHIND: [u8; 4] = *b"PK\x07\x08";
+/// The end of the list of a very large zip, and what says where that is.
+const END_BIG: [u8; 4] = *b"PK\x06\x06";
+const WHERE_BIG: [u8; 4] = *b"PK\x06\x07";
 /// The length of each of these, without names.
 const END_LEN: usize = 22;
 const LISTED_LEN: usize = 46;
@@ -283,4 +286,166 @@ fn name_of(raw: &[u8], flags: u16, mut extra: &[u8]) -> String {
     }
     // (each byte another letter, for two names of the same length are two names)
     raw.iter().map(|b| if b.is_ascii() { char::from(*b) } else { char::from_u32(0xE000 + u32::from(*b)).unwrap_or('\u{FFFD}') }).collect()
+}
+
+/// Writes a zip that this reader takes: one file after the other and the list behind them. No time,
+/// no name of a computer and no rights are in it.
+pub struct Writer {
+    to: std::io::BufWriter<std::fs::File>,
+    at: u64,
+    list: Vec<u8>,
+    count: u64,
+}
+
+/// 1980-01-01, the first day that a zip knows.
+const NO_TIME: [u8; 4] = [0, 0, 0x21, 0];
+const BIG: u64 = u32::MAX as u64;
+
+/// What stands in front of a file and in the list.
+struct Numbers {
+    method: u16,
+    crc: u32,
+    packed: u64,
+    bytes: u64,
+}
+
+impl Numbers {
+    /// The part that both have, and what is too large for it.
+    fn write(&self, name: &str, at: Option<u64>) -> (Vec<u8>, Vec<u8>) {
+        let small = |n: u64| u32::try_from(n).ok().filter(|n| *n != u32::MAX).unwrap_or(u32::MAX);
+        let mut big: Vec<u8> = Vec::new();
+        // (in front of a file both sizes have to be there when one is)
+        let both = at.is_none() && self.packed.max(self.bytes) >= BIG;
+        for n in [self.bytes, self.packed] {
+            if both || n >= BIG {
+                big.extend(n.to_le_bytes());
+            }
+        }
+        big.extend(at.filter(|n| *n >= BIG).into_iter().flat_map(u64::to_le_bytes));
+        let mut extra = Vec::new();
+        if !big.is_empty() {
+            extra.extend(1u16.to_le_bytes());
+            extra.extend((big.len() as u16).to_le_bytes());
+            extra.extend(big);
+        }
+        let sizes = if both { [u32::MAX; 2] } else { [small(self.packed), small(self.bytes)] };
+        let mut out = Vec::new();
+        out.extend(if extra.is_empty() { 20u16 } else { 45 }.to_le_bytes());
+        // (its name is UTF-8)
+        out.extend((1u16 << 11).to_le_bytes());
+        out.extend(self.method.to_le_bytes());
+        out.extend(NO_TIME);
+        out.extend(self.crc.to_le_bytes());
+        sizes.iter().for_each(|n| out.extend(n.to_le_bytes()));
+        out.extend((name.len() as u16).to_le_bytes());
+        out.extend((extra.len() as u16).to_le_bytes());
+        (out, extra)
+    }
+}
+
+impl Writer {
+    pub fn new(to: std::fs::File) -> Writer {
+        Writer { to: std::io::BufWriter::with_capacity(1 << 20, to), at: 0, list: Vec::new(), count: 0 }
+    }
+
+    /// A file that is in memory. `pack`: make it smaller, when that helps.
+    pub fn add(&mut self, name: &str, data: &[u8], pack: bool) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        let mut n = Numbers { method: 0, crc: crc.sum(), packed: data.len() as u64, bytes: data.len() as u64 };
+        let mut smaller = Vec::new();
+        if pack {
+            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(data)?;
+            smaller = e.finish()?;
+        }
+        let data = if pack && smaller.len() < data.len() { &smaller } else { data };
+        if data.len() as u64 != n.bytes {
+            (n.method, n.packed) = (8, data.len() as u64);
+        }
+        self.head(name, &n)?;
+        self.to.write_all(data)?;
+        self.listed(name, &n);
+        Ok(())
+    }
+
+    /// A file of `bytes` that is read while it is written. The answer is its SHA-256; None: it is of
+    /// another length by now, and was not put in.
+    pub fn add_from(&mut self, name: &str, from: impl Read, bytes: u64) -> std::io::Result<Option<String>> {
+        use sha2::Digest as _;
+        use std::io::Write as _;
+        let mut n = Numbers { method: 0, crc: 0, packed: bytes, bytes };
+        self.head(name, &n)?;
+        let (mut crc, mut hash) = (flate2::Crc::new(), sha2::Sha256::new());
+        let (mut buf, mut from, mut all) = (vec![0u8; 1 << 18], from.take(bytes + 1), 0u64);
+        loop {
+            let len = from.read(&mut buf)?;
+            if len == 0 {
+                break;
+            }
+            all += len as u64;
+            crc.update(&buf[..len]);
+            hash.update(&buf[..len]);
+            self.to.write_all(&buf[..len])?;
+        }
+        if all != bytes {
+            self.to.flush()?;
+            self.to.get_ref().set_len(self.at)?;
+            self.to.seek(SeekFrom::Start(self.at))?;
+            return Ok(None);
+        }
+        // (its hash stands in front of it)
+        n.crc = crc.sum();
+        self.to.seek(SeekFrom::Start(self.at + 14))?;
+        self.to.write_all(&n.crc.to_le_bytes())?;
+        self.to.seek(SeekFrom::End(0))?;
+        self.listed(name, &n);
+        Ok(Some(hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    }
+
+    fn head(&mut self, name: &str, n: &Numbers) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let (fixed, extra) = n.write(name, None);
+        [&FILE[..], &fixed, name.as_bytes(), &extra].into_iter().try_for_each(|b| self.to.write_all(b))
+    }
+
+    fn listed(&mut self, name: &str, n: &Numbers) {
+        let (fixed, extra) = n.write(name, Some(self.at));
+        self.list.extend(LISTED);
+        // (made by: a system without rights)
+        self.list.extend(45u16.to_le_bytes());
+        self.list.extend(fixed);
+        // comment, part, two kinds of rights
+        self.list.extend([0u8; 10]);
+        self.list.extend(u32::try_from(self.at).ok().filter(|a| *a != u32::MAX).unwrap_or(u32::MAX).to_le_bytes());
+        self.list.extend(name.as_bytes());
+        self.list.extend(extra);
+        let front = n.write(name, None).1.len() + FILE_LEN + name.len();
+        self.at += front as u64 + n.packed;
+        self.count += 1;
+    }
+
+    /// The list and the end. Everything is on the disk then.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let (size, end) = (self.list.len() as u64, self.at + self.list.len() as u64);
+        self.to.write_all(&self.list)?;
+        if self.count >= u64::from(u16::MAX) || size >= BIG || self.at >= BIG {
+            let mut b = END_BIG.to_vec();
+            b.extend(44u64.to_le_bytes());
+            b.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            [self.count, self.count, size, self.at].iter().for_each(|n| b.extend(n.to_le_bytes()));
+            b.extend(WHERE_BIG);
+            b.extend(0u32.to_le_bytes());
+            b.extend(end.to_le_bytes());
+            b.extend(1u32.to_le_bytes());
+            self.to.write_all(&b)?;
+        }
+        let count = u16::try_from(self.count).unwrap_or(u16::MAX).to_le_bytes();
+        let four = |n: u64| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
+        [&END[..], &[0; 4], &count, &count, &four(size), &four(self.at), &[0; 2]].into_iter().try_for_each(|b| self.to.write_all(b))?;
+        self.to.flush()?;
+        self.to.get_ref().sync_all()
+    }
 }
