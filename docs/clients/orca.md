@@ -19,7 +19,7 @@ The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOU
 the room before an answer, and what to do when a tool fails. Open a new chat after that: an open one may not see the tools. See
 [connections](../config.md#connections) for the options and what is never written.
 
-A chat for another room: open a **New Chat** and rename its tab to exactly the name of the room. The bot finds the room by the title that
+A chat for another room: open a new one (**＋** in the row of tabs, then **Claude Code** under the name of the bot) and rename its tab to exactly the name of the room. The bot finds the room by the title that
 `orca bot chats --bot <bot>` shows. Or let seogo open it: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with that name.
 On a new PC `seogo setup --open-chats` does this for every room without a chat; in each the bot answers once.
 After a [changed name](../config.md#changing-a-name) `seogo setup --tell-chats <number>` tells the open chats of its rooms; in each the bot prepares the room again and answers once.
@@ -50,8 +50,8 @@ seogo setup --panel "Members"            # shows what it would do; any name up t
 seogo setup --panel "Members" --apply    # asks, then does it. "none" takes it away
 ```
 
-`seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, open **Settings** → **Plugins**, select it, read what it asks for and
-enable it. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It opens the page also when an agent runs it: an agent asks you first, and only the page of the settings opens; nothing is turned on. It uses the link `orca://plugins/...`,
+`seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, select **Plugins** in the left sidebar → **Installed** → its name → **Review**, read what it asks for, and
+select **Enable plugin**. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It opens the page also when an agent runs it: an agent asks you first, and only the page of the settings opens; nothing is turned on. It uses the link `orca://plugins/...`,
 which was tried on Windows only; on macOS and Linux go there by hand when nothing opens. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
 right; seogo never turns it on for you.
 
