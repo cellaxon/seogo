@@ -837,7 +837,8 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
                 words.rewrite(name, place, |spot| asked.ask(json!({"file": path}), spot)).text
             };
             txn::portable_name(&new)?;
-            if let Some(why) = txn::not_on_windows(&new).filter(|_| new != name) {
+            // (one that is as bad already is no worse with another name in it)
+            if let Some(why) = txn::not_on_windows(&new).filter(|_| txn::not_on_windows(name).is_none()) {
                 return Err(format!("{new:?} is no name for a file on Windows: {why}"));
             }
             inside += usize::from(new != name);

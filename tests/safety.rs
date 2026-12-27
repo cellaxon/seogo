@@ -790,6 +790,14 @@ fn a_new_file_has_a_name_for_every_system() {
         page("new", "say \"hi\"").unwrap();
         let old = seogo::wiki::page_update(&fx.ws, "wiki/pages/say \"hi\"/old?.md", "# Old\n\nstill here\n", &o);
         assert!(old.is_ok(), "{old:?}");
+        // it may go elsewhere under its name, but get no other one that is as bad
+        let to = |key: &str, slug: Option<&str>, dir: &str| {
+            seogo::wiki::page_move(&fx.ws, key, &seogo::wiki::PageMove { slug, dir: Some(dir), ..Default::default() }, &o)
+        };
+        assert!(to("wiki/pages/say \"hi\"/old?.md", Some("new?"), "kept").unwrap_err().contains("Windows cannot have"));
+        to("wiki/pages/say \"hi\"/old?.md", None, "kept").unwrap();
+        to("wiki/pages/what/a.md", None, "say \"hi\"").unwrap();
+        assert!(["kept/old?.md", "say \"hi\"/a.md"].iter().all(|p| fx.root().join("wiki/pages").join(p).is_file()));
     }
 }
 

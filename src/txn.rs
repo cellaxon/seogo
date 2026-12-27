@@ -204,12 +204,13 @@ pub(crate) fn not_on_windows(name: &str) -> Option<String> {
     port.is_some_and(|n| matches!(n, "\u{B9}" | "\u{B2}" | "\u{B3}")).then(|| "that is the name of a device".into())
 }
 
-/// Whether every system can have this new file. Folders that are there already keep their names.
-pub(crate) fn new_name(root: &Path, rel: &str) -> Result<(), String> {
+/// Whether every system can have this new file. Folders that are there already keep their names, and
+/// so does what is only moved (`moved`: the parts of the paths that it had).
+pub(crate) fn new_name(root: &Path, rel: &str, moved: &std::collections::HashSet<&str>) -> Result<(), String> {
     let mut there = root.to_path_buf();
     for part in rel.split('/') {
         there.push(part);
-        if let Some(why) = not_on_windows(part).filter(|_| std::fs::symlink_metadata(&there).is_err()) {
+        if let Some(why) = not_on_windows(part).filter(|_| !moved.contains(part) && std::fs::symlink_metadata(&there).is_err()) {
             return Err(format!("path {rel:?} is not allowed: Windows cannot have {part:?} ({why})"));
         }
     }
@@ -346,7 +347,7 @@ impl Plan {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             // (Windows does not even look for a name that it cannot have)
-            Err(e) => Err(new_name(root, rel).err().unwrap_or_else(|| format!("{rel}: {e}"))),
+            Err(e) => Err(new_name(root, rel, &Default::default()).err().unwrap_or_else(|| format!("{rel}: {e}"))),
         }
     }
 

@@ -405,9 +405,11 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
             return Err(format!("{f} is inside protected path {p}"));
         }
     }
-    // (what was there before may come back under its name)
-    if o.tool != crate::undo::TOOL {
-        plan.files.iter().filter(|f| f.before.is_none() && f.after.is_some()).try_for_each(|f| txn::new_name(&ws.root, &f.rel))?;
+    // (what was there before may come back under its name, and `node_rename` looks at each name itself)
+    if o.tool != crate::undo::TOOL && gate != crate::rename::TOOL {
+        let gone = plan.files.iter().filter(|f| f.before.is_some() && f.after.is_none());
+        let moved = gone.flat_map(|f| f.rel.split('/')).collect();
+        plan.files.iter().filter(|f| f.before.is_none() && f.after.is_some()).try_for_each(|f| txn::new_name(&ws.root, &f.rel, &moved))?;
     }
     // the plan must not rest on an old copy of a file it changes
     // (where it is answered first, lines and the index are added to whatever
