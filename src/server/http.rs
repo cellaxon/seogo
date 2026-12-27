@@ -441,6 +441,8 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     if (back || c.tool == crate::pack::import::TOOL) && c.client != "stdio" {
         let version = crate::util::version();
         let work = move || {
+            let (ts, start) = (crate::util::now_rfc3339(), std::time::Instant::now());
+            let said = crate::calllog::summarize_args(Some(&c.args));
             let args = Value::Object(c.args);
             let v = match back {
                 true => serde_json::from_value(args).map_err(|e| e.to_string()).and_then(|r| crate::backup::people::restore(&seogo.ws, &r)),
@@ -449,6 +451,18 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
             if let Some(v) = v.as_ref().ok().filter(|v| v["ok"] == true) {
                 let actor = if back { crate::backup::people::ACTOR } else { "seogo pack import" };
                 seogo.changed(&crate::perms::Caller { role: String::new(), room: String::new(), actor: actor.into() }, &c.tool, &v["changed"], v);
+            }
+            if let Some(log) = &seogo.log {
+                let ms = (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+                let mut entry = json!({
+                    "ts": ts, "call": crate::util::random_hex(), "tool": c.tool, "ms": ms, "ok": v.is_ok(), "bytes": v.as_ref().map_or_else(String::len, |v| v.to_string().len()),
+                    "transport": "http", "seogo": version, "pid": std::process::id(), "workspace": crate::util::display_path(&seogo.ws.root), "client": "cli",
+                    "wrote": v.as_ref().is_ok_and(|v| v["ok"] == true), "args": said,
+                });
+                if let Err(e) = &v {
+                    entry["error"] = crate::calllog::error_entry("failed", e, &[]);
+                }
+                log.write_later(entry);
             }
             v
         };

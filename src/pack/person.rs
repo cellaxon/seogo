@@ -3,6 +3,7 @@
 
 use super::place::Choice;
 use crate::approval::printable;
+use crate::setup_text::pack as words;
 use serde_json::Value;
 
 /// Asks a question; None when nobody answers any more.
@@ -13,13 +14,13 @@ pub type Call<'a> = &'a mut dyn FnMut(&Choice, Option<&str>) -> Result<Value, St
 
 /// `call` is a call of the command with these choices and this code. None: nothing was done, and
 /// that was said.
-pub fn with(choice: &mut Choice, ask: Ask, say: &mut dyn FnMut(&str), call: Call) -> Result<Option<Value>, String> {
+pub fn with(lang: &str, choice: &mut Choice, ask: Ask, say: &mut dyn FnMut(&str), call: Call) -> Result<Option<Value>, String> {
     loop {
         let mut v = call(choice, None)?;
         let needs = v["needs"].take();
         if let Some(needs) = needs.as_array().filter(|n| !n.is_empty()) {
             for n in needs {
-                if !settle(n, choice, ask) {
+                if !settle(lang, n, choice, ask) {
                     return Ok(None);
                 }
             }
@@ -33,9 +34,9 @@ pub fn with(choice: &mut Choice, ask: Ask, say: &mut dyn FnMut(&str), call: Call
         }
         say(&printable(&serde_json::to_string_pretty(&v).unwrap_or_default()));
         let Some(code) = code else { return Ok(None) };
-        say(&format!("\nThe whole text of the pack is in {}. Read it before you say yes.", printable(v["whole_text"].as_str().unwrap_or_default())));
-        if !matches!(ask("Take all of this in? [y/N] ").as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
-            say("Nothing was changed.");
+        say(&format!("\n{}", words(lang, "text", &[("file", printable(v["whole_text"].as_str().unwrap_or_default()))])));
+        if !matches!(ask(&format!("{} [y/N] ", words(lang, "take", &[]))).as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
+            say(&words(lang, "nothing", &[]));
             return Ok(None);
         }
         return call(choice, Some(&code)).map(Some);
@@ -46,7 +47,7 @@ pub fn with(choice: &mut Choice, ask: Ask, say: &mut dyn FnMut(&str), call: Call
 pub type Out<'a> = &'a mut dyn FnMut(&[String], Option<&str>) -> Result<Value, String>;
 
 /// The same for a pack that is made here. None: nothing was made, and that was said.
-pub fn out(ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Value>, String> {
+pub fn out(lang: &str, ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Value>, String> {
     let mut set: Vec<String> = Vec::new();
     loop {
         let mut v = call(&set, None)?;
@@ -77,9 +78,9 @@ pub fn out(ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Valu
         }
         say(&printable(&serde_json::to_string_pretty(&v).unwrap_or_default()));
         let Some(code) = code else { return Ok(None) };
-        say(&format!("\nThe whole text of the pack is in {}. Read it before you say yes.", printable(v["whole_text"].as_str().unwrap_or_default())));
-        if !matches!(ask("Write this pack for others? [y/N] ").as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
-            say("Nothing was made.");
+        say(&format!("\n{}", words(lang, "text", &[("file", printable(v["whole_text"].as_str().unwrap_or_default()))])));
+        if !matches!(ask(&format!("{} [y/N] ", words(lang, "give", &[]))).as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
+            say(&words(lang, "not_made", &[]));
             return Ok(None);
         }
         return call(&set, Some(&code)).map(Some);
@@ -88,14 +89,18 @@ pub fn out(ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Valu
 
 /// The same for a backup, whose questions each have a few answers: `call` gets the one answer and the
 /// code. None: nothing was done, and that was said.
-pub fn few(ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result<Option<Value>, String> {
+pub fn few(lang: &str, ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result<Option<Value>, String> {
     let mut answer: Option<String> = None;
     loop {
         let mut v = call(answer.as_deref(), None)?;
         let need = v["needs"].take();
         if let Some(n) = need.as_array().and_then(|n| n.first()).filter(|_| answer.is_none()) {
             let values: Vec<&str> = n["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let question = printable(n["ask"].as_str().unwrap_or_default());
+            let of = |from: &Value| printable(from.as_str().unwrap_or_default());
+            let question = match n["about"].as_str() {
+                Some("pictures") => words(lang, "pictures", &[("all", of(&v["pictures"]["all"])), ("portraits", of(&v["pictures"]["portraits"]))]),
+                _ => words(lang, "back", &[("name", of(&n["name"]))]),
+            };
             answer = loop {
                 match ask(&format!("{question} ({}) ", values.join(", "))) {
                     None => return Ok(None),
@@ -116,8 +121,8 @@ pub fn few(ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result
         }
         say(&printable(&serde_json::to_string_pretty(&v).unwrap_or_default()));
         let Some(code) = code else { return Ok(None) };
-        if !matches!(ask(&format!("{last} [y/N] ")).as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
-            say("Nothing was done.");
+        if !matches!(ask(&format!("{} [y/N] ", words(lang, last, &[]))).as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
+            say(&words(lang, if last == "bring" { "nothing" } else { "not_made" }, &[]));
             return Ok(None);
         }
         return call(answer.as_deref(), Some(&code)).map(Some);
@@ -128,18 +133,14 @@ pub fn few(ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result
 pub type Few<'a> = &'a mut dyn FnMut(Option<&str>, Option<&str>) -> Result<Value, String>;
 
 /// Ask one thing until there is an answer.
-fn settle(need: &Value, choice: &mut Choice, ask: Ask) -> bool {
+fn settle(lang: &str, need: &Value, choice: &mut Choice, ask: Ask) -> bool {
     let text = |k: &str| printable(need[k].as_str().unwrap_or_default());
     let about = text("about");
     let world = about == "world" && need["name"].is_null() && need["field"].is_null();
     let question = match (world, need["field"].is_null()) {
-        (true, _) => format!("{}\nadd or skip: ", text("ask")),
-        (_, true) => format!("{about}: the name {:?} is taken by {}. Another name (- leaves this one out): ", text("name"), text("taken_by")),
-        _ => format!(
-            "{about}: everybody in this folder has the field {:?}, and the pack does not say it ({}; - leaves this one out): ",
-            text("field"),
-            text("value")
-        ),
+        (true, _) => words(lang, "world", &[("n", need["new_facts"].to_string())]),
+        (_, true) => words(lang, "taken", &[("who", about.clone()), ("name", text("name")), ("by", text("taken_by"))]),
+        _ => words(lang, "field", &[("who", about.clone()), ("field", text("field")), ("value", text("value"))]),
     };
     loop {
         let Some(answer) = ask(&question) else { return false };

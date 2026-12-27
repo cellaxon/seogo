@@ -23,7 +23,7 @@ What world do your people live in? The world is the background everybody shares.
 Choose a number or write your own, e.g. a small bakery, a country of floating islands. Enter: skip."""
 # the line after the worlds to choose from, and what is asked then
 own_pack = "From a pack that I have"
-own_pack_where = "Where is it? (the folder or the zip)"
+own_pack_where = "Where is it? (the folder, the zip, or its address on GitHub)"
 world_name = "What is it called?"
 world_facts = "What must everybody know about it? (put / between several facts)"
 you = "Who are you in it? e.g. the owner, a neighbour"

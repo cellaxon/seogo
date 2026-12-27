@@ -656,6 +656,7 @@ fn what(r: &Record) -> String {
         out.extend((!m.rest.edits.is_empty()).then(|| format!("{} memory entries", m.rest.edits.len())));
         if m.rest.after.brings() {
             out.extend((!m.rest.facts.is_empty()).then(|| format!("{} new memory entries", m.rest.facts.len())));
+            out.extend((!m.rest.forget.is_empty()).then(|| format!("{} memory entries archived", m.rest.forget.len())));
             out.extend((!m.rest.swaps.is_empty()).then(|| format!("{} memory entries as a backup had them", m.rest.swaps.len())));
         }
     }

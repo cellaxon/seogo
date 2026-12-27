@@ -205,7 +205,9 @@ fn once(ws: &Workspace, p: &Pack, r: &Req, o: &Opts, whole: &Path) -> Result<(Ma
         let svc = ws.memory()?.ok_or("no [memory] store configured")?;
         let source = format!("pack:{}", p.manifest.id);
         for (owner, text) in &made.facts {
-            items.push(svc.plan_add(owner, text, &[], None, None, &source)?);
+            // (the folder may say how long a memory can be)
+            let item = svc.plan_add(owner, text, &[], None, None, &source);
+            items.push(item.map_err(|e| format!("a fact about the world of the pack does not fit into this folder: {e}; --world skip leaves the facts out"))?);
         }
     }
     let ids = |list: &[place::One]| list.iter().map(|o| format!("{}:{}", o.ty, o.id)).collect::<Vec<_>>();
@@ -443,7 +445,7 @@ fn world<'a>(ws: &Workspace, s: &Snapshot, p: &'a Pack, c: &Choice) -> Result<Wo
             "something written about the world here has the name {name:?} in it. Is it the same world? --world add writes the {} new fact(s) beside those that are here; --world skip leaves them out",
             new.len()
         );
-        return Ok(World { told, needs: vec![json!({"about": "world", "ask": ask})], ..Default::default() });
+        return Ok(World { told, needs: vec![json!({"about": "world", "new_facts": new.len(), "ask": ask})], ..Default::default() });
     }
     // who the user is and what to call them is theirs: what is here stays
     let known = about_user.iter().fold([false; 2], |k, t| {

@@ -614,3 +614,61 @@ fn the_way_in_again_names_the_room() {
     let out = v["stays_out"].to_string();
     assert!(out.contains("--set room:home.name=") && out.contains("--set sora.name="), "{out}");
 }
+
+/// The calls that the server did for the command are in its log, with no name and no text.
+#[test]
+fn the_server_logs_the_calls() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    let _s = serve(&pc, None);
+    done(&pc, &FITS);
+    run(&pc, &["pack", "import", "../nothing"]).unwrap_err();
+    let logs = || {
+        let files = std::fs::read_dir(pc.at("pc")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("calls-"));
+        files.map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<String>()
+    };
+    let calls = || lines(&logs()).into_iter().filter(|l| l["tool"] == "pack_import").map(|l| (l["ok"].clone(), l["wrote"].clone())).collect::<Vec<_>>();
+    let end = Instant::now() + Duration::from_secs(20);
+    while calls().len() < 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(calls(), [(json!(true), json!(false)), (json!(true), json!(true)), (json!(false), json!(false))]);
+    assert!(!logs().contains("Attic") && !logs().contains("nothing"), "{}", logs());
+}
+
+/// What a folder does not take is said with the reason: a picture that is too large, a fact that is
+/// too long.
+#[test]
+fn too_much_for_this_folder() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    let toml = pc.text("seogo.toml");
+    assert!(toml.contains("\n[memory]\n"), "{toml}");
+    std::fs::write(pc.at("w/village/seogo.toml"), toml.replacen("\n[memory]\n", "\n[memory]\nmax_chars = 15\n", 1)).unwrap();
+    let e = import(&pc, &FITS).unwrap_err();
+    assert!(e.contains("longer than 15") && e.contains("--world skip"), "{e}");
+    assert!(import(&pc, &[&FITS[..], &["--world", "skip"]].concat()).unwrap()["confirm"].is_string());
+}
+
+/// A pack that was fetched from an address says so, with the commit.
+#[test]
+fn where_it_was_fetched() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    let from = "https://github.com/sora/oven/tree/0123456789abcdef0123456789abcdef01234567/pack";
+    std::fs::create_dir_all(pc.at("pc/pack/github")).unwrap();
+    let zip = pc.at("pc/pack/github/x.zip");
+    let mut w = seogo::pack::zip::Writer::new(std::fs::File::options().read(true).write(true).create_new(true).open(&zip).unwrap());
+    Pack::good().0.iter().for_each(|(n, d)| w.add(n, d, true).unwrap());
+    w.finish().unwrap();
+    std::fs::write(zip.with_extension("txt"), from).unwrap();
+    let args = [&["pack", "import", zip.to_str().unwrap()], &FITS[..]].concat();
+    let v = run(&pc, &args).unwrap();
+    assert_eq!(v["pack"]["source"], from, "{v}");
+    let v = run(&pc, &[&args[..], &["--confirm", &code(&v)]].concat()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(lines(&pc.text("people.jsonl")).pop().unwrap()["_from_pack"]["source"], from);
+    // an address that is none of a public repository there: nothing is asked of the network
+    let e = run(&pc, &["pack", "import", "https://example.com/x.zip"]).unwrap_err();
+    assert!(e.contains("only the address of a public repository"), "{e}");
+}

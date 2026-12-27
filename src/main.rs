@@ -70,7 +70,8 @@ enum Cmd {
         #[arg(long)]
         direct: bool,
         /// Print how large the text is and what takes the room, as JSON, instead
-        /// of the text. Without a target: every target. Always reads the files.
+        /// of the text, without the lines of the faces. Without a target: every
+        /// target. Always reads the files.
         #[arg(long)]
         size: bool,
         /// Print the time taken to stderr.
@@ -425,9 +426,9 @@ enum Cmd {
         /// Port of the HTTP server.
         #[arg(long, value_parser = clap::value_parser!(u16))]
         port: Option<u16>,
-        /// A pack (a folder or a zip) with people, rooms and a world for the new folder. The first
+        /// A pack (a folder, a zip or an address on GitHub) with people, rooms and a world for the new folder. The first
         /// call only shows what is in it and gives a code; at a terminal it asks.
-        #[arg(long, value_name = "FOLDER|ZIP", conflicts_with_all = ["preset", "world", "world_name", "world_facts"])]
+        #[arg(long, value_name = "FOLDER|ZIP|URL", conflicts_with_all = ["preset", "world", "world_name", "world_facts"])]
         pack: Option<PathBuf>,
         #[command(flatten)]
         choice: PackChoice,
@@ -589,7 +590,7 @@ enum PackCmd {
     /// Look through a pack, a folder or a zip: what is wrong with it, what would be left out and
     /// which lines a person should look at. Only reads; prints JSON (exit 1 when it is refused).
     Check {
-        #[arg(value_name = "FOLDER|ZIP")]
+        #[arg(value_name = "FOLDER|ZIP|URL")]
         from: PathBuf,
         /// Also write everything that an AI would read into this new file, to read it yourself.
         #[arg(long, value_name = "FILE")]
@@ -601,8 +602,10 @@ enum PackCmd {
     /// The first call changes nothing: it shows what would come in and what a person should look at,
     /// asks for what is open, and gives a code. The same command with --confirm <code> does it. At a
     /// terminal it asks instead. `workspace_undo` takes it back.
+    ///
+    /// An address is one of a public repository on GitHub, or of a folder in it (.../tree/main/my-pack).
     Import {
-        #[arg(value_name = "FOLDER|ZIP")]
+        #[arg(value_name = "FOLDER|ZIP|URL")]
         from: PathBuf,
         /// A new folder for it, as `seogo init` makes one.
         #[arg(long, value_name = "NEW FOLDER")]
@@ -979,6 +982,12 @@ fn at_a_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
+/// The language of a question at the terminal.
+fn spoken() -> String {
+    let set = std::env::var("SEOGO_LANG").ok().or_else(seogo::pc::language);
+    seogo::summary::text::language(set.as_deref()).into()
+}
+
 fn ask_there(q: &str) -> Option<String> {
     use std::io::{BufRead as _, Write as _};
     print!("{q}");
@@ -1014,7 +1023,7 @@ fn export_pack(ws: &Workspace, a: PackExport) -> Result<i32, String> {
             }
             export(ws, &Req { set: [&r.set[..], set].concat(), confirm: code.map(Into::into), ..r.clone() })
         };
-        let Some(v) = seogo::pack::person::out(&mut ask_there, &mut |t| println!("{t}"), &mut call)? else { return Ok(1) };
+        let Some(v) = seogo::pack::person::out(&spoken(), &mut ask_there, &mut |t| println!("{t}"), &mut call)? else { return Ok(1) };
         v
     } else {
         r.confirm = a.confirm;
@@ -1028,7 +1037,7 @@ fn export_pack(ws: &Workspace, a: PackExport) -> Result<i32, String> {
 /// is no code yet. Returns the exit code, and whether it was done.
 fn with_pack(choice: seogo::pack::Choice, code: Option<String>, call: seogo::pack::person::Call) -> Result<(i32, bool), String> {
     let v = if at_a_terminal() && code.is_none() {
-        let Some(v) = seogo::pack::person::with(&mut { choice }, &mut ask_there, &mut |t| println!("{t}"), call)? else { return Ok((1, false)) };
+        let Some(v) = seogo::pack::person::with(&spoken(), &mut { choice }, &mut ask_there, &mut |t| println!("{t}"), call)? else { return Ok((1, false)) };
         v
     } else {
         call(&choice, code.as_deref())?
@@ -1044,6 +1053,11 @@ fn new_from_pack(r: &mut seogo::pack::new::Req) -> Result<(i32, bool), String> {
         (r.choice, r.confirm) = (choice.clone(), code.map(str::to_string));
         seogo::pack::new::new(r)
     })
+}
+
+/// A pack at an address is fetched first.
+fn here(from: PathBuf) -> Result<PathBuf, String> {
+    if seogo::pack::github::is_address(&from) { seogo::pack::github::fetch(&from) } else { Ok(from) }
 }
 
 /// How long the server may take: a large pack has many pictures to look through.
@@ -1089,7 +1103,7 @@ fn by_server(ws: &Workspace, tool: &str, r: &impl serde::Serialize) -> Result<Op
 /// and there is no code yet.
 fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few) -> Result<i32, String> {
     let v = if at_a_terminal() && code.is_none() {
-        let Some(v) = seogo::pack::person::few(&mut ask_there, &mut |t| println!("{t}"), last, call)? else { return Ok(1) };
+        let Some(v) = seogo::pack::person::few(&spoken(), &mut ask_there, &mut |t| println!("{t}"), last, call)? else { return Ok(1) };
         v
     } else {
         call(None, code.as_deref())?
@@ -1102,7 +1116,7 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
 fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, String> {
     use seogo::backup::people::{Req, TOOL, restore};
     let given = r.confirm.is_some();
-    with_backup(r.confirm.clone(), "Bring this back?", &mut |answer, code| {
+    with_backup(r.confirm.clone(), "bring", &mut |answer, code| {
         let r = Req { back: answer.map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
         if let Some(code) = code.filter(|_| !given) {
             seogo::approval::approve(&ws.root, code)?;
@@ -1612,8 +1626,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             if pack.is_none() && choice != Default::default() {
                 return Err("--without and --set are about a pack: give it with --pack".into());
             }
-            let pack =
-                pack.map(|from| seogo::pack::new::Req { from, choice, options: o.clone(), confirm: pack_code, flag: "--pack-code", ..Default::default() });
+            let pack = pack
+                .map(|from| {
+                    Ok::<_, String>(seogo::pack::new::Req {
+                        from: here(from)?,
+                        choice,
+                        options: o.clone(),
+                        confirm: pack_code,
+                        flag: "--pack-code",
+                        ..Default::default()
+                    })
+                })
+                .transpose()?;
             init(&ws_arg, dir, &o, pack)
         }
         Cmd::Update { in_job: true, .. } => Ok(i32::from(seogo::update::apart::in_job())),
@@ -1655,15 +1679,15 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Pack { cmd: PackCmd::Import { from, into: Some(into), choice, world, confirm, lang, access, memory } } => {
             let options = server::InitOptions { lang, access, memory, ..Default::default() };
             let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world };
-            let mut r = seogo::pack::new::Req { from, into, choice, options, confirm, flag: "--confirm" };
+            let mut r = seogo::pack::new::Req { from: here(from)?, into, choice, options, confirm, flag: "--confirm" };
             Ok(new_from_pack(&mut r)?.0)
         }
         Cmd::Pack { cmd: PackCmd::Import { from, into: None, choice, world, confirm, .. } } => {
             let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world };
-            import_pack(&workspace()?, from, choice, confirm)
+            import_pack(&workspace()?, here(from)?, choice, confirm)
         }
         Cmd::Pack { cmd: PackCmd::Check { from, text } } => {
-            let o = seogo::pack::open(&from, seogo::pack::check::Use::Import, &Default::default())?;
+            let o = seogo::pack::open(&here(from)?, seogo::pack::check::Use::Import, &Default::default())?;
             let mut v = o.json();
             if let (Some(to), Some(p)) = (text, &o.pack) {
                 util::write_new_file(&to, p.readable().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&to)))?;
@@ -1678,7 +1702,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             let whole = |p: PathBuf| std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()));
             let r = Req { people, rooms: room, world_only, private, pictures, to: to.map(whole).transpose()?, confirm: None };
             let given = confirm.is_some();
-            with_backup(confirm, "Make both files?", &mut |answer, code| {
+            with_backup(confirm, "both", &mut |answer, code| {
                 if let Some(code) = code.filter(|_| !given) {
                     seogo::approval::approve(&ws.root, code)?;
                 }
@@ -1689,9 +1713,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             let from = std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))?;
             if let Some(into) = into {
                 use seogo::backup::restore::{Req, restore};
-                return with_backup(confirm, "Make this folder?", &mut |_, code| {
-                    restore(&Req { from: from.clone(), into: into.clone(), confirm: code.map(Into::into) })
-                });
+                return with_backup(confirm, "folder", &mut |_, code| restore(&Req { from: from.clone(), into: into.clone(), confirm: code.map(Into::into) }));
             }
             let r = seogo::backup::people::Req { from, people, back: back.map(|b| b == "yes"), take, confirm };
             restore_here(&workspace()?, &r)
@@ -1842,7 +1864,7 @@ fn pc_name(root: &std::path::Path, lang: &str) -> Result<Option<String>, String>
         }
         match seogo::pcs::check_name(name) {
             Ok(()) => return Ok(Some(name.to_string())),
-            Err(e) => eprintln!("{e}"),
+            Err(_) => eprintln!("{}", seogo::setup_text::init(Some(lang), "pc_name_wrong", &[("n", seogo::pcs::MAX_NAME.to_string())])),
         }
     }
 }
@@ -1894,11 +1916,12 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
     let ws = Workspace::open(&root, None)?;
     let c = seogo::tools::check(&ws)?;
     if c["ok"] != true {
+        println!("{}", say.init("has_errors"));
         print(&c);
-        return Err("the folder has errors: correct them, then run `seogo init` again".into());
+        return Ok(1);
     }
     for w in c["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-        println!("note: {w}");
+        println!("{} {w}", say.init("note"));
     }
     if !person {
         println!("Next:");

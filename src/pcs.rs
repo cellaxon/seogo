@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const FORMAT: &str = "seogo-pc/1";
 /// Longest name of a PC, in characters.
-const MAX_NAME: usize = 32;
+pub const MAX_NAME: usize = 32;
 /// Largest file and most files that are read.
 const MAX_FILE: u64 = 4096;
 const MAX_PCS: usize = 200;

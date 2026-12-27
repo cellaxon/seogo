@@ -232,7 +232,7 @@ impl Drop for Work {
 }
 
 /// On Windows the program that comes with it, whatever the PATH has.
-fn system(name: &str) -> PathBuf {
+pub(crate) fn system(name: &str) -> PathBuf {
     let own = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map(|r| PathBuf::from(r).join("System32").join(format!("{name}.exe")));
     own.filter(|p| p.is_file()).unwrap_or_else(|| name.into())
 }

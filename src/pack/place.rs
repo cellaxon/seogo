@@ -154,6 +154,9 @@ pub(crate) fn from(p: &Pack, key: &str) -> Value {
     let mut v = json!({
         "id": m.id, "author": m.author.as_ref().map(|a| &a.name), "key": key, "language": m.language, "version": m.version, "fingerprint": p.fingerprint, "name": m.name
     });
+    if let Some(s) = &p.source {
+        v["source"] = json!(s);
+    }
     if let Some(a) = m.author.as_ref().filter(|a| !a.url.is_empty()) {
         v["url"] = json!(a.url);
     }
@@ -373,7 +376,7 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
     }
     let Some(k) = &kind_of_people else { return Ok(out) };
     let docs = k.docs(cfg);
-    let mut no_place = 0;
+    let (mut no_place, mut too_large) = (0, 0);
     for (h, own, name, id) in new_people {
         let mut fields = Map::new();
         fields.insert(k.name.into(), json!(name));
@@ -430,10 +433,15 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
                     out.files.push((path, pic.data.clone()));
                     out.pictures.push((line, same));
                 }
+                None if cfg.resources.as_ref().is_some_and(|rc| pic.data.len() as u64 > rc.max_bytes) => too_large += 1,
                 None => no_place += 1,
             }
         }
         out.people.push(One { key: h.key.clone(), id, ty: k.t.name.clone(), was: (name != h.name).then(|| h.name.clone()), name });
+    }
+    if too_large > 0 {
+        let most = cfg.resources.as_ref().map_or(0, |rc| rc.max_bytes);
+        out.notes.push(format!("{too_large} picture(s) stay out: they are larger than this folder takes (`[resources] max_bytes`, {})", util::size_text(most)));
     }
     if no_place > 0 {
         out.notes.push(format!("{no_place} picture(s) stay out: this folder has no kind of picture with a place for them (`[resources]`)"));

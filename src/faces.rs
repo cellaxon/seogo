@@ -121,6 +121,19 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     None
 }
 
+/// A picture is deleted for good: so are its small ones. (Others with the same name in front are made
+/// again when they are needed.)
+pub(crate) fn forget(root: &Path, rel: &str) {
+    let Ok(dir) = crate::txn::local_folder(root, &["faces"], false) else { return };
+    let start = format!("{}-", whose(rel));
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        if is_ours(&name) && name.strip_prefix(&start).is_some_and(|tail| tail.len() == TAIL + ".webp".len()) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
 /// Folders that say what a picture is, not whose.
 const KINDS: &[&str] = &["avatar", "face", "image", "media", "photo", "picture", "portrait", "reference", "resource"];
 
@@ -317,5 +330,17 @@ mod tests {
         ] {
             assert_eq!(is_ours(&name), ours, "{name}");
         }
+    }
+
+    /// The small pictures of a picture that was deleted for good, and no others.
+    #[test]
+    fn a_deleted_picture_leaves_no_small_one() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = crate::txn::local_folder(d.path(), &["faces"], true).unwrap();
+        let tail = "0a".repeat(TAIL / 2);
+        let names = [format!("0002-sora-{tail}.webp"), format!("0002-sora-2-{tail}.webp"), format!("0003-ben-{tail}.webp"), "0002-sora-mine.webp".into()];
+        names.iter().for_each(|n| std::fs::write(dir.join(n), "x").unwrap());
+        forget(d.path(), "people/0002-sora/avatar.webp");
+        assert_eq!(names.iter().map(|n| dir.join(n).exists()).collect::<Vec<_>>(), [false, true, true, true]);
     }
 }
