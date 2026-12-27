@@ -2,12 +2,14 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.6.1 (2026-12-28)
 
 Five things that came up when a new user did the first steps by chat only. No format changes, and no setting.
 
 ### Changes to make
 
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+  `min_seogo` can stay as it is. Going back is `seogo update --back` ([more](docs/compatibility.md#going-back-from-061-to-060)).
 - **A bot that is connected already:** after the update run `seogo setup`, then the command it names, and open a new chat. The section in the bot's instructions gets the new text; one that you edited stays, and the plan shows the
   difference. What is in the room card and in `workspace_guide` comes with the new server, in the next chat.
 - **The rule `rules/world` of a folder that you have** stays as it is. The guide says the same. A bot that reads only the rule can still write a world at once; to rule that out,
