@@ -210,6 +210,7 @@ Zip the folder, or the files in it. What a computer adds is passed over first; t
 The usual name is `<id>.seogo-pack.zip`, and with two languages `<id>-<language>.seogo-pack.zip`.
 
 - Only the two usual ways to store a file: as it is, and *deflate*. No password, no links, no zip in several parts.
+- A `./` at the beginning of a path is taken away, once: `tar -a -cf pack.zip .` writes it.
 - `Compress-Archive` of Windows PowerShell 5 writes `\` into the paths, and such a zip is refused. Explorer and PowerShell 7 are fine.
 - "Download ZIP" of GitHub gives such a file when the pack is at the top of the repository. Of a repository with several packs, unpack it and give seogo one folder.
 

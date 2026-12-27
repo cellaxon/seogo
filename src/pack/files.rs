@@ -76,14 +76,24 @@ pub fn from_zip(from: impl std::io::Read + std::io::Seek) -> Files {
         Ok(z) => z,
         Err(f) => return refused(vec![f]),
     };
-    let names: Vec<Name> = z.entries.iter().map(|e| Name { path: e.name.trim_end_matches('/').to_string(), folder: e.folder, special: e.special }).collect();
+    // (`tar -a -cf a.zip .` writes `./` before every name, and that folder itself)
+    let path = |name: &str| name.strip_prefix("./").unwrap_or(name).trim_end_matches('/').to_string();
+    let itself = |e: &zip::Entry| e.folder && e.name == "./";
+    let all: Vec<(usize, Name)> = z
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !itself(e))
+        .map(|(i, e)| (i, Name { path: path(&e.name), folder: e.folder, special: e.special }))
+        .collect();
+    let (at, names): (Vec<usize>, Vec<Name>) = all.into_iter().unzip();
     let (top, found) = look_at(&names, true);
     if !found.is_empty() {
         return refused(found);
     }
     let mut files = Vec::new();
     let mut left = MOST_ALL;
-    for (i, n) in names.iter().enumerate().filter(|(_, n)| !n.folder && !passed_over(&n.path)) {
+    for (i, n) in at.into_iter().zip(&names).filter(|(_, n)| !n.folder && !passed_over(&n.path)) {
         match z.read(i, left) {
             Ok(data) => {
                 left -= data.len() as u64;

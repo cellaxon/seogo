@@ -180,7 +180,7 @@ fn bad() -> Vec<(Rule, &'static str, Vec<u8>)> {
         (Rule::Path, "a drive", named("C:x.md")),
         (Rule::Path, "the other stroke", named("a\\..\\x.md")),
         (Rule::Path, "another name beside the name", and(vec![other_name("NOTE.txt", "../evil.exe")])),
-        (Rule::Path, "here", named("./x.md")),
+        (Rule::Path, "here", named("people/./x.md")),
         (Rule::Path, "nothing between", named("people//x.md")),
         (Rule::Link, "a link", and(vec![Entry::link("x.md", "../../secret")])),
         (Rule::Link, "a folder that is a link, and a file below it", and(vec![Entry::link("away", "/etc"), Entry::new("away/x.md", b"x")])),
@@ -642,6 +642,20 @@ fn zips_of_other_programs() {
         assert_eq!(codes(&o), ["unknown_file"], "{:?}: {}", f.file_name(), o.json());
     }
     assert_eq!(n, 7);
+}
+
+/// What `tar -a -cf pack.zip .` writes: that folder itself, and `./` before each name.
+#[test]
+fn a_zip_of_the_folder_it_is_in() {
+    let mut all = vec![Entry::folder("./"), Entry::folder("./people/"), Entry::folder("./people/sora/")];
+    all.extend(Pack::good().below(".").entries());
+    let o = open_zip(&zip(&all));
+    assert!(o.pack.is_some() && o.found.is_empty(), "{}", o.json());
+    assert_eq!(o.pack.unwrap().fingerprint, open_folder(&Pack::good()).pack.unwrap().fingerprint);
+    // only once, and two names stay two names
+    assert_eq!(codes(&open_zip(&zip(&Pack::good().below("./.").entries()))), ["path"]);
+    all.push(Entry::new("pack.toml", b"x"));
+    assert_eq!(codes(&open_zip(&zip(&all))), ["name_twice"]);
 }
 
 /// A Mac cannot be had here, so this is put together from what is known of it: names in UTF-8
