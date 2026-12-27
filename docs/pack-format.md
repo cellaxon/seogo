@@ -241,8 +241,8 @@ One of these stops the whole pack. seogo says which file, which line and why, an
   Fine are: the joiner and the sign for colour in an emoji, the joiners inside words of languages that need them, such as Persian, Hindi or Sinhala, and a byte order mark
   at the very start of a file. The flags of England, Scotland and Wales are made of tag characters and are refused.
   In `README.md` and `LICENSE` a form feed is fine too: the texts of GNU licenses have it.
-- **Something could be run:** programs and scripts, by their name or by their first bytes; a program or script that is called something else; a file that is called a picture and is none, or is one of the other kinds
-  (a PNG that is called `.webp`). A picture of a kind that no pack has, such as HEIC or GIF, is only left out, whatever it is called.
+- **Something could be run:** programs and scripts, by their name or by their first bytes; a program or script that is called something else; in the place of a picture, a file that is none, or is one of the other kinds
+  (a PNG that is called `.webp`). HEIC, AVIF, GIF and SVG are only left out, whatever they are called.
 - **Paths:** out of the folder, links, names that Windows cannot have, two names that are the same in small letters and Unicode NFC.
 - **The zip is not a plain one,** or is over a limit other than that of one picture.
 

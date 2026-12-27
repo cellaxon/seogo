@@ -124,12 +124,16 @@ impl Lines {
     }
 }
 
-/// The first secret, also one that a hidden character parts.
+/// The first secret, also one that a hidden character parts, or a control character.
 pub(super) fn secret(text: &str, more: &crate::config::Settings) -> Option<(String, usize)> {
     let found = crate::secrets::look(text, more);
-    let hidden: HashSet<usize> = if found.is_some() { HashSet::new() } else { hidden::find(text).into_iter().map(|(at, _)| at).collect() };
-    if hidden.is_empty() {
+    if found.is_some() {
         return found;
+    }
+    let control = text.char_indices().filter(|(_, c)| c.is_control() && !matches!(c, '\n' | '\t')).map(|(at, _)| at);
+    let hidden: HashSet<usize> = hidden::find(text).into_iter().map(|(at, _)| at).chain(control).collect();
+    if hidden.is_empty() {
+        return None;
     }
     let seen: Vec<(usize, char)> = text.char_indices().filter(|(at, _)| !hidden.contains(at)).collect();
     let bare: String = seen.iter().map(|(_, c)| c).collect();

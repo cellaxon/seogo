@@ -813,10 +813,22 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     let mut read = Vec::new();
     let mut needs: BTreeSet<(String, Option<String>)> = all.iter().map(|(_, w)| ("persona".to_string(), Some(w.ty.clone()))).collect();
 
+    // (one that is as bad already is no worse with another name in it)
+    let fits = |old: &str, new: &str| -> Result<(), String> {
+        txn::portable_name(new)?;
+        match txn::not_on_windows(new).filter(|_| txn::not_on_windows(old).is_none()) {
+            Some(why) => Err(format!("{new:?} is no name for a file on Windows: {why}")),
+            None => Ok(()),
+        }
+    };
     // ---- where every file goes
     let mut lies: Vec<Lies> = Vec::new();
     let mut shown_folders = Vec::new();
     for (t, (files, dirs)) in theirs.iter().zip(&trees) {
+        if t.from != t.to {
+            let last = |p: &str| p.rsplit('/').next().unwrap_or_default().to_string();
+            fits(&last(&t.from), &last(&t.to))?;
+        }
         let w = &all[t.who].1;
         let own = w.folder.as_ref().is_some_and(|(d, f)| t.from == if d.is_empty() { f.clone() } else { format!("{d}/{f}") });
         let docs: HashSet<&str> =
@@ -836,11 +848,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
                 let place = Place { of: Some(t.who), sure: true };
                 words.rewrite(name, place, |spot| asked.ask(json!({"file": path}), spot)).text
             };
-            txn::portable_name(&new)?;
-            // (one that is as bad already is no worse with another name in it)
-            if let Some(why) = txn::not_on_windows(&new).filter(|_| txn::not_on_windows(name).is_none()) {
-                return Err(format!("{new:?} is no name for a file on Windows: {why}"));
-            }
+            fits(name, &new)?;
             inside += usize::from(new != name);
             let to = format!("{}/{new}", places[dir]);
             if file {

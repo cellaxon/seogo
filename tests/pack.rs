@@ -381,9 +381,10 @@ fn no_answer_repeats_a_secret() {
         }
     }
     let key = format!("-----BEGIN {}-----\n{body} sora@example.com\n{body}\n-----END {0}-----\n", "PRIVATE KEY");
-    let parted = line.replacen("aB3xaB3x", "aB3xaB3x\u{200B}", 1);
+    let parted = ["\u{200B}", "\r", "\0", "\u{1b}"].map(|c| line.replacen("aB3xaB3x", &format!("aB3xaB3x{c}"), 1));
+    all.extend(parted.iter().map(|t| (format!("notes.txt: {t:?}"), g().with("notes.txt", t.as_str()))));
     for (path, _) in g().0.iter().filter(|(p, _)| p != "pack.toml") {
-        for t in [&line, &key, &parted] {
+        for t in [&line, &key].into_iter().chain(&parted) {
             all.push((format!("{path}: {t}"), g().with(path, t.as_str())));
         }
     }
@@ -416,7 +417,7 @@ fn no_answer_repeats_a_secret() {
     for (name, e) in [
         ("a link", Entry::link(&token, "x")),
         ("above", Entry::new(&format!("../{token}"), b"x")),
-        ("parted", Entry::new(&parted[..45], b"x")),
+        ("parted", Entry::new(&parted[0][..45], b"x")),
         ("beside", other_name("NOTE.txt", &format!("{token}.txt"))),
     ] {
         good(name, open_zip(&and(vec![e])));
