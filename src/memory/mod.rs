@@ -81,8 +81,12 @@ pub enum Change {
 impl Change {
     /// The entry it is about.
     pub fn id(&self) -> &str {
+        &self.item().id
+    }
+    /// That entry as the change leaves it.
+    pub fn item(&self) -> &MemoryItem {
         match self {
-            Change::Insert(m) | Change::Replace { item: m, .. } => &m.id,
+            Change::Insert(m) | Change::Replace { item: m, .. } => m,
         }
     }
 }
@@ -438,12 +442,6 @@ impl MemoryService {
         let dir = self.locks();
         lock_dir(&dir)?;
         crate::accept::lock_file(&dir.join(format!("{owner}.add.lock")))
-    }
-
-    /// Store a planned entry in one write.
-    pub fn insert(&self, item: &MemoryItem) -> Result<(), String> {
-        self.writable()?;
-        Ok(self.backend.apply(&item.owner, &[Change::Insert(item.clone())])?)
     }
 
     fn existing(&self, id: &str) -> Result<MemoryItem, String> {

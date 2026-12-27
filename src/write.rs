@@ -39,7 +39,7 @@ fn type_def<'a>(cfg: &'a Config, ty: &str) -> Result<&'a TypeDef, String> {
     cfg.types.iter().find(|t| t.name == ty).ok_or_else(|| format!("unknown type {ty}"))
 }
 
-fn events_of(t: &TypeDef) -> Option<&EventsDef> {
+pub(crate) fn events_of(t: &TypeDef) -> Option<&EventsDef> {
     t.sources.iter().find_map(|s| match s {
         SourceDef::Events(e) => Some(&**e),
         _ => None,
@@ -180,6 +180,9 @@ pub(crate) enum Go {
 /// confirmation its gate needs.
 pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], notice: Option<&str>) -> Result<Go, String> {
     let mut preview = plan.preview();
+    if gate == crate::pack::import::TOOL {
+        return crate::pack::import::confirmed(ws, preview, targets, o);
+    }
     if let Some(n) = notice {
         preview["notice"] = json!(n);
     }
@@ -409,7 +412,8 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
     if o.tool != crate::undo::TOOL && gate != crate::rename::TOOL {
         let gone = plan.files.iter().filter(|f| f.before.is_some() && f.after.is_none());
         let moved = gone.flat_map(|f| f.rel.split('/')).collect();
-        plan.files.iter().filter(|f| f.before.is_none() && f.after.is_some()).try_for_each(|f| txn::new_name(&ws.root, &f.rel, &moved))?;
+        let new = plan.files.iter().filter(|f| f.before.is_none() && f.after.is_some()).map(|f| f.rel.as_str());
+        new.chain(plan.moved_in()).try_for_each(|rel| txn::new_name(&ws.root, rel, &moved))?;
     }
     // the plan must not rest on an old copy of a file it changes
     // (where it is answered first, lines and the index are added to whatever
@@ -684,13 +688,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
         // numbered ids when id_width is set (two PCs can pick the same number
         // before a sync; check and sync report it), otherwise a ULID
         None => match w.id_width {
-            Some(width) => {
-                // the number of a write that was kept aside has been answered too
-                let aside = crate::saver::kept_targets(&ws.root);
-                let aside = aside.iter().filter_map(|t| t.strip_prefix(ty)?.strip_prefix(':')?.parse::<u64>().ok());
-                let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).chain(aside).max().unwrap_or(0);
-                format!("{:0width$}", max + 1)
-            }
+            Some(width) => format!("{:0width$}", highest(ws, &s, ty) + 1),
             None => util::ulid(),
         },
     };
@@ -734,28 +732,8 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
     add_event(ws, &mut plan, &ev.path, &line)?;
     if !folder.is_empty() {
         let mut all_docs = Map::new();
-        // template values: the new fields plus the type's derived fields
-        let mut vals = fields.clone();
-        for d in &t.derive {
-            let re = util::regex(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
-            if let Some(v) = vals.get(&d.from).map(value_str)
-                && let Some(c) = re.captures(&v)
-            {
-                let mut out = String::new();
-                c.expand(&d.replace, &mut out);
-                vals.insert(d.field.clone(), json!(out));
-            }
-        }
-        if let Some(tpls) = cfg.write.templates.get(ty) {
-            for (doc, tpl_path) in tpls {
-                let tpl = ws.read_text(tpl_path)?;
-                let text = util::render_template(&tpl, |k| match k {
-                    "id" => Some(id.clone()),
-                    "date" => Some(today(cfg)),
-                    _ => vals.get(k).map(value_str),
-                });
-                all_docs.insert(doc.clone(), json!(text));
-            }
+        for (doc, text) in from_templates(cfg, t, &id, &fields, &|p| ws.read_text(p))? {
+            all_docs.insert(doc, json!(text));
         }
         for (k, v) in docs {
             all_docs.insert(k, v);
@@ -765,6 +743,46 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
     plan.says.insert("id".into(), json!(id));
     plan.says.insert("target".into(), json!({"type": ty, "id": id}));
     finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())
+}
+
+/// The highest number that a node of this type has or was told to have.
+pub(crate) fn highest(ws: &Workspace, s: &Snapshot, ty: &str) -> u64 {
+    // the number of a write that was kept aside has been answered too
+    let aside = crate::saver::kept_targets(&ws.root);
+    let aside = aside.iter().filter_map(|t| t.strip_prefix(ty)?.strip_prefix(':')?.parse::<u64>().ok());
+    s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).chain(aside).max().unwrap_or(0)
+}
+
+/// The documents that a new node begins with: (name, text).
+pub(crate) fn from_templates(
+    cfg: &Config,
+    t: &TypeDef,
+    id: &str,
+    fields: &Map<String, Value>,
+    read: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Vec<(String, String)>, String> {
+    // the values: the new fields plus the type's derived fields
+    let mut vals = fields.clone();
+    for d in &t.derive {
+        let re = util::regex(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
+        if let Some(v) = vals.get(&d.from).map(value_str)
+            && let Some(c) = re.captures(&v)
+        {
+            let mut out = String::new();
+            c.expand(&d.replace, &mut out);
+            vals.insert(d.field.clone(), json!(out));
+        }
+    }
+    let mut out = Vec::new();
+    for (doc, path) in cfg.write.templates.get(&t.name).into_iter().flatten() {
+        let text = util::render_template(&read(path)?, |k| match k {
+            "id" => Some(id.to_string()),
+            "date" => Some(today(cfg)),
+            _ => vals.get(k).map(value_str),
+        });
+        out.push((doc.clone(), text));
+    }
+    Ok(out)
 }
 
 fn existing<'a>(s: &'a crate::store::Snapshot, id: &str, ty: Option<&str>) -> Result<(usize, &'a Node), String> {
@@ -1524,7 +1542,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     let of_this = |m: &&Value| m["of"] == hash.as_str();
     let seen = [(pictures::CHECKED, checked.then_some(&look)), (media::MEDIA, first.media.as_ref().filter(of_this)), (parts::PARTS, preview.as_ref())];
     let seen: Vec<(&str, &Value)> = seen.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
-    let ev = resources::register_event(kind, owner, &file, a.description, (fields, &seen), &id, (&date, &recorded));
+    let ev = resources::register_event(kind, (&owner.ty, &owner.id), &file, a.description, (fields, &seen), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});

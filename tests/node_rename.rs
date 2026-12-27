@@ -84,6 +84,29 @@ fn files_with_names_that_windows_cannot_have_go_along() {
     assert_eq!(text(&after, "people/0002-yun-gaon/why?.md"), "# why?.md\n\nYun Gaon\n");
 }
 
+/// The folder that is called like somebody gets the new name itself, so that has to be one, too.
+#[test]
+fn a_folder_with_a_name_gets_none_that_windows_cannot_have() {
+    let t = fx();
+    let dir = t.root().join("photos").join(YUN);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.webp"), "a photo").unwrap();
+    let line = json!({"date": "2026-01-02", "recorded": "2026-01-02T09:00:09Z", "op": "register", "id": "r-9", "owner": "0002", "owner_type": "person", "kind": "photo", "path": format!("photos/{YUN}/a.webp"), "mode": "link", "description": "a photo"});
+    let registry = t.root().join("resources.jsonl");
+    std::fs::write(&registry, std::fs::read_to_string(&registry).unwrap() + &format!("{line}\n")).unwrap();
+    let ws = Workspace::open(t.root(), None).unwrap();
+    let bad = format!("{YUN_GAON}?");
+    let words = words(json!({ HARAM: GAON, "Yun Haram": "Yun Gaon", "haram": "gaon" }));
+    let r =
+        Req { changes: vec![Change { id: "0002".into(), name: Some(bad), slug: Some("yun-gaon".into()), words, ..Default::default() }], ..Default::default() };
+    let before = tree(t.root());
+    let e = go(&ws, &r, None).unwrap_err();
+    assert!(e.contains("is no name for a file on Windows"), "{e}");
+    assert_eq!(tree(t.root()), before);
+    assert_eq!(done(&ws, &yun())["ok"], true);
+    assert!(t.root().join("photos").join(YUN_GAON).join("a.webp").is_file());
+}
+
 fn words(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }

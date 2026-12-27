@@ -421,6 +421,15 @@ enum Cmd {
         /// Port of the HTTP server.
         #[arg(long, value_parser = clap::value_parser!(u16))]
         port: Option<u16>,
+        /// A pack (a folder or a zip) with people, rooms and a world for the new folder. The first
+        /// call only shows what is in it and gives a code; at a terminal it asks.
+        #[arg(long, value_name = "FOLDER|ZIP", conflicts_with_all = ["preset", "starter", "world", "world_name", "world_facts"])]
+        pack: Option<PathBuf>,
+        #[command(flatten)]
+        choice: PackChoice,
+        /// The code of the call before, after a person said yes to the pack.
+        #[arg(long, value_name = "CODE", requires = "pack")]
+        pack_code: Option<String>,
     },
     /// Put another version of seogo on this PC and restart its servers with it, one at a time. Shows what it does and asks
     /// first; when a server does not start, everything goes back. Also goes on with an update that was cut off.
@@ -519,6 +528,48 @@ enum PackCmd {
         #[arg(long, value_name = "FILE")]
         text: Option<PathBuf>,
     },
+    /// Take the people, the rooms and the world of a pack into this folder, or with --into make a
+    /// new folder of them. (For memories of another program: `seogo import`.)
+    ///
+    /// The first call changes nothing: it shows what would come in and what a person should look at,
+    /// asks for what is open, and gives a code. The same command with --confirm <code> does it. At a
+    /// terminal it asks instead. `workspace_undo` takes it back.
+    Import {
+        #[arg(value_name = "FOLDER|ZIP")]
+        from: PathBuf,
+        /// A new folder for it, as `seogo init` makes one.
+        #[arg(long, value_name = "NEW FOLDER")]
+        into: Option<PathBuf>,
+        #[command(flatten)]
+        choice: PackChoice,
+        /// A pack with a world of the same name as the one here: add its facts, or skip them.
+        #[arg(long, value_parser = ["add", "skip"])]
+        world: Option<String>,
+        /// The code of the call before, after a person said yes.
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+        /// For a new folder: the language of the first person and the rules (default: that of the pack).
+        #[arg(long, requires = "into")]
+        lang: Option<String>,
+        /// For a new folder: who may write, read-only, memory or full (default: full).
+        #[arg(long, requires = "into")]
+        access: Option<String>,
+        /// For a new folder: where memories are, markdown or sqlite (default: markdown).
+        #[arg(long, requires = "into")]
+        memory: Option<String>,
+    },
+}
+
+/// What the user chose about a pack.
+#[derive(clap::Args)]
+struct PackChoice {
+    /// Keys of people who stay out, and of rooms as room:<key>.
+    #[arg(long, value_delimiter = ',', value_name = "KEY")]
+    without: Vec<String>,
+    /// Another name, or a value that is missing: <key>.<field>=<value>, for example
+    /// sora.name="Sora Kim" or room:home.name=Attic. Can be given several times.
+    #[arg(long, value_name = "KEY.FIELD=VALUE")]
+    set: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -791,6 +842,71 @@ fn rename(ws: &Workspace, mut r: seogo::rename::Req, code: Option<String>) -> Re
         }
         return end(go(&r, Some(code))?);
     }
+}
+
+/// `call`, with the questions of [`seogo::pack::person`] when a person is at the terminal and there
+/// is no code yet. Returns the exit code, and whether it was done.
+fn with_pack(choice: seogo::pack::Choice, code: Option<String>, call: seogo::pack::person::Call) -> Result<(i32, bool), String> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let v = if person && code.is_none() {
+        let mut ask = |q: &str| {
+            print!("{q}");
+            std::io::stdout().flush().ok()?;
+            let mut line = String::new();
+            (std::io::stdin().lock().read_line(&mut line).ok()? > 0).then_some(line)
+        };
+        let Some(v) = seogo::pack::person::with(&mut { choice }, &mut ask, &mut |t| println!("{t}"), call)? else { return Ok((1, false)) };
+        v
+    } else {
+        call(&choice, code.as_deref())?
+    };
+    print(&v);
+    Ok((i32::from(v["ok"] == false), v["ok"] == true))
+}
+
+/// `seogo pack import --into` and `seogo init --pack`.
+fn new_from_pack(r: &mut seogo::pack::new::Req) -> Result<(i32, bool), String> {
+    let (choice, code) = (r.choice.clone(), r.confirm.take());
+    with_pack(choice, code, &mut |choice, code| {
+        (r.choice, r.confirm) = (choice.clone(), code.map(str::to_string));
+        seogo::pack::new::new(r)
+    })
+}
+
+/// How long the server may take: a large pack has many pictures to look through.
+const PACK_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// `seogo pack import`: the server that runs for the folder does it, or this process when there is
+/// none.
+fn import_pack(ws: &Workspace, from: PathBuf, choice: seogo::pack::Choice, code: Option<String>) -> Result<i32, String> {
+    use seogo::client::{self, Reach};
+    use seogo::pack::import::{Req, TOOL, import};
+    // (the server is in another folder)
+    let from = std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let given = code.is_some();
+    let mut call = |choice: &seogo::pack::Choice, code: Option<&str>| {
+        let r = Req { from: from.clone(), choice: choice.clone(), confirm: code.map(str::to_string) };
+        if let Some(code) = code.filter(|_| !given) {
+            // the person who could approve it is the one who said yes here
+            seogo::approval::approve(&ws.root, code)?;
+        }
+        let args = serde_json::to_value(&r).map_err(|e| e.to_string())?;
+        let args = args.as_object().cloned().unwrap_or_default();
+        match client::call(ws, TOOL, &args, client::Caller::Command, PACK_WAIT)? {
+            Reach::NoServer => import(ws, &r),
+            Reach::Answer { is_error: false, text, .. } => serde_json::from_str(&text).map_err(|e| e.to_string()),
+            Reach::Answer { text, version, .. } => {
+                Err(client::other_build(&version, TOOL, &args, &text).map_or(text.clone(), |note| format!("{text}; {note}")))
+            }
+            Reach::Refused { why, hint, .. } => Err(client::refused(&why, hint)),
+            Reach::Silent { why, sent: false } => Err(format!("a server runs for this folder and does not answer ({why}); nothing was done")),
+            Reach::Silent { why, .. } => Err(format!(
+                "the server did not say what became of it ({why}). It may still be at work: wait a moment and run the same command without --confirm. It says who is here already"
+            )),
+        }
+    };
+    Ok(with_pack(choice, code, &mut call)?.0)
 }
 
 fn print(v: &serde_json::Value) {
@@ -1246,7 +1362,27 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { dir, preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port } => {
+        Cmd::Init {
+            dir,
+            preset,
+            starter,
+            lang,
+            access,
+            personal,
+            world,
+            world_name,
+            world_facts,
+            user,
+            call,
+            private,
+            rooms,
+            confirm,
+            memory,
+            port,
+            pack,
+            choice,
+            pack_code,
+        } => {
             let port = port.map(|p| p.to_string());
             let o = server::InitOptions {
                 preset,
@@ -1265,7 +1401,13 @@ fn run(cli: Cli) -> Result<i32, String> {
                 memory,
                 port,
             };
-            init(&ws_arg, dir, &o)
+            let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world: None };
+            if pack.is_none() && choice != Default::default() {
+                return Err("--without and --set are about a pack: give it with --pack".into());
+            }
+            let pack =
+                pack.map(|from| seogo::pack::new::Req { from, choice, options: o.clone(), confirm: pack_code, flag: "--pack-code", ..Default::default() });
+            init(&ws_arg, dir, &o, pack)
         }
         Cmd::Update { in_job: true, .. } => Ok(i32::from(seogo::update::apart::in_job())),
         Cmd::Update { between: true, log: Some(log), .. } => seogo::update::apart::between(&log),
@@ -1301,6 +1443,16 @@ fn run(cli: Cli) -> Result<i32, String> {
             };
             println!("{v}");
             Ok(0)
+        }
+        Cmd::Pack { cmd: PackCmd::Import { from, into: Some(into), choice, world, confirm, lang, access, memory } } => {
+            let options = server::InitOptions { lang, access, memory, ..Default::default() };
+            let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world };
+            let mut r = seogo::pack::new::Req { from, into, choice, options, confirm, flag: "--confirm" };
+            Ok(new_from_pack(&mut r)?.0)
+        }
+        Cmd::Pack { cmd: PackCmd::Import { from, into: None, choice, world, confirm, .. } } => {
+            let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world };
+            import_pack(&workspace()?, from, choice, confirm)
         }
         Cmd::Pack { cmd: PackCmd::Check { from, text } } => {
             let o = seogo::pack::open(&from, seogo::pack::check::Use::Import, &Default::default())?;
@@ -1416,19 +1568,25 @@ fn pc_name(root: &std::path::Path) -> Result<Option<String>, String> {
 
 /// `seogo init [DIR]`: a new workspace, or this PC joins one. Then, with a person
 /// at the terminal, `seogo setup`.
-fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions) -> Result<i32, String> {
+fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions, pack: Option<seogo::pack::new::Req>) -> Result<i32, String> {
     let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
     if dir.is_some() && ws_arg.is_some() {
         return Err("give the folder once: `seogo init <folder>` or `seogo --workspace <folder> init`".into());
     }
     let root = dir.clone().unwrap_or_else(|| root_of(ws_arg));
-    let made = dir.is_some() && !root.exists();
+    let made = pack.is_none() && dir.is_some() && !root.exists();
     if made {
         std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     }
     // the next commands work in the folder
     let go_there = dir.as_ref().map(|d| format!("cd \"{}\"", d.display()));
-    if root.join("seogo.toml").exists() {
+    if let Some(mut r) = pack {
+        r.into = root.clone();
+        let (code, done) = new_from_pack(&mut r)?;
+        if !done || !person {
+            return Ok(code);
+        }
+    } else if root.join("seogo.toml").exists() {
         if o.given() {
             return Err(format!(
                 "{} is there already, and the options are for a new folder; to change it, edit it. `seogo init` without options sets this PC up for the folder",

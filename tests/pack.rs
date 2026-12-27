@@ -180,7 +180,7 @@ fn bad() -> Vec<(Rule, &'static str, Vec<u8>)> {
         (Rule::Path, "a drive", named("C:x.md")),
         (Rule::Path, "the other stroke", named("a\\..\\x.md")),
         (Rule::Path, "another name beside the name", and(vec![other_name("NOTE.txt", "../evil.exe")])),
-        (Rule::Path, "here", named("./x.md")),
+        (Rule::Path, "here", named("people/./x.md")),
         (Rule::Path, "nothing between", named("people//x.md")),
         (Rule::Link, "a link", and(vec![Entry::link("x.md", "../../secret")])),
         (Rule::Link, "a folder that is a link, and a file below it", and(vec![Entry::link("away", "/etc"), Entry::new("away/x.md", b"x")])),
@@ -381,9 +381,10 @@ fn no_answer_repeats_a_secret() {
         }
     }
     let key = format!("-----BEGIN {}-----\n{body} sora@example.com\n{body}\n-----END {0}-----\n", "PRIVATE KEY");
-    let parted = line.replacen("aB3xaB3x", "aB3xaB3x\u{200B}", 1);
+    let parted = ["\u{200B}", "\r", "\0", "\u{1b}"].map(|c| line.replacen("aB3xaB3x", &format!("aB3xaB3x{c}"), 1));
+    all.extend(parted.iter().map(|t| (format!("notes.txt: {t:?}"), g().with("notes.txt", t.as_str()))));
     for (path, _) in g().0.iter().filter(|(p, _)| p != "pack.toml") {
-        for t in [&line, &key, &parted] {
+        for t in [&line, &key].into_iter().chain(&parted) {
             all.push((format!("{path}: {t}"), g().with(path, t.as_str())));
         }
     }
@@ -416,7 +417,7 @@ fn no_answer_repeats_a_secret() {
     for (name, e) in [
         ("a link", Entry::link(&token, "x")),
         ("above", Entry::new(&format!("../{token}"), b"x")),
-        ("parted", Entry::new(&parted[..45], b"x")),
+        ("parted", Entry::new(&parted[0][..45], b"x")),
         ("beside", other_name("NOTE.txt", &format!("{token}.txt"))),
     ] {
         good(name, open_zip(&and(vec![e])));
@@ -643,6 +644,20 @@ fn zips_of_other_programs() {
     assert_eq!(n, 7);
 }
 
+/// What `tar -a -cf pack.zip .` writes: that folder itself, and `./` before each name.
+#[test]
+fn a_zip_of_the_folder_it_is_in() {
+    let mut all = vec![Entry::folder("./"), Entry::folder("./people/"), Entry::folder("./people/sora/")];
+    all.extend(Pack::good().below(".").entries());
+    let o = open_zip(&zip(&all));
+    assert!(o.pack.is_some() && o.found.is_empty(), "{}", o.json());
+    assert_eq!(o.pack.unwrap().fingerprint, open_folder(&Pack::good()).pack.unwrap().fingerprint);
+    // only once, and two names stay two names
+    assert_eq!(codes(&open_zip(&zip(&Pack::good().below("./.").entries()))), ["path"]);
+    all.push(Entry::new("pack.toml", b"x"));
+    assert_eq!(codes(&open_zip(&zip(&all))), ["name_twice"]);
+}
+
 /// A Mac cannot be had here, so this is put together from what is known of it: names in UTF-8
 /// without the mark for it, sizes behind the files, and a second tree with what only a Mac needs.
 #[test]
@@ -725,4 +740,13 @@ fn the_command() {
     let found: Vec<_> = v["refused"].as_array().unwrap().iter().map(|f| (f["code"].as_str().unwrap(), f["line"].as_u64())).collect();
     assert!(found.contains(&("secret", Some(2))) && found.contains(&("hidden", Some(2))) && !v.to_string().contains(&token()), "{v}");
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3, "nothing else was written");
+}
+
+/// `./` is the folder itself and says nothing, but not when it is a link.
+#[test]
+fn a_link_in_the_place_of_the_folder_itself() {
+    let with = |e: Entry| bad_pack::zip(&[Pack::good().entries(), vec![e]].concat());
+    assert!(open_zip(&with(Entry::folder("./"))).pack.is_some());
+    let o = open_zip(&with(Entry::link("./", "")));
+    assert!(o.pack.is_none() && codes(&o).contains(&"link"), "{}", o.json());
 }

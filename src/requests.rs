@@ -4,7 +4,7 @@
 //! same number and gets the first answer; the write is not done twice, also
 //! after a restart and whether the request comes through a server or from the
 //! command line. This module is the only place that knows how numbers are
-//! remembered: callers use [`start`] and [`Ticket::finish`].
+//! remembered: callers use [`once`].
 //!
 //! Each number has one small file on this PC, outside the workspace:
 //! `<state dir>/requests/<workspace>/<hash of the number>.jsonl`. The file is
@@ -239,6 +239,27 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, Fail> {
     }
     CURRENT.with(|c| *c.borrow_mut() = Some((r.id.clone(), r.hash.clone())));
     Ok(Start::Run(Ticket { file, id: r.id.clone(), date, unfinished }))
+}
+
+/// What came of [`once`].
+pub enum Once {
+    /// It was done before: the answer.
+    Before(String),
+    /// It ran now: what the write said, and the same as the caller gets it, with the number.
+    Now { said: Result<String, String>, text: String },
+}
+
+/// Do a numbered write at most once. `write` gets the day of the first try. Whatever is
+/// written under a number goes through here.
+pub fn once(ws: &Workspace, r: &Request, write: impl FnOnce(&str) -> Result<String, String>) -> Result<Once, Fail> {
+    let ticket = match start(ws, r)? {
+        Start::Done(answer) => return Ok(Once::Before(answer)),
+        Start::Run(t) => t,
+    };
+    let said = write(&ticket.date);
+    let (Ok(text) | Err(text)) = &said;
+    let text = ticket.finish(said.is_err(), text);
+    Ok(Once::Now { said, text })
 }
 
 impl Ticket {

@@ -7,7 +7,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 In development; it reports itself as `0.6.0-dev`.
 
 - **New: packs.** A pack is a made-up world with its people and rooms, as a folder or a zip, to give to others. [docs/pack-format.md](docs/pack-format.md) says how to make one by hand,
-  and [examples/pack](examples/pack) is one. Taking one into a folder comes later.
+  and [examples/pack](examples/pack) is one.
+- **New: `seogo pack import <folder or zip>`** takes the people, the rooms and the world of a pack into a folder, or with `--into <new folder>` makes a new one; `seogo init <new folder> --pack <pack>` does the same, and the questions
+  of `init` offer it after the five worlds. The first call only shows what would come in and gives a code; a yes in the chat is enough. Names that are taken are asked about, nobody is written over, and two worlds are not mixed. One
+  `workspace_undo` takes all of it back ([how](docs/config.md#a-pack-of-somebody-else)).
 - **New: `seogo pack check <folder or zip>`** looks through a pack before anybody uses it: hidden characters, secrets, programs, tricks in a zip, and lines that a person should read. It changes
   nothing. `--text <file>` writes everything that an AI would read into one file.
 - The worlds that `seogo init` offers are packs now. What `init` writes stays the same.

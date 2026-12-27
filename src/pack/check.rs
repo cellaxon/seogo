@@ -204,7 +204,7 @@ impl Found {
 }
 
 /// Most characters of a line of a pack in an answer.
-const MOST_SHOWN: usize = 160;
+pub(super) const MOST_SHOWN: usize = 160;
 /// And of a key, which can be any text when nobody knows it.
 const MOST_KEY: usize = 60;
 

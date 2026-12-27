@@ -362,6 +362,16 @@ fn a_place_without_a_name_is_refused() {
     assert!(keep(&fx, "nobody", "inbox/a.jpg").is_err());
 }
 
+/// The copy is made first and only gets its name in the write: that name is looked at as every new one.
+#[test]
+fn a_place_that_windows_cannot_have() {
+    let fx = fx(", local_only = true, store = \"photos?/{_name}/{file}\"");
+    put(&fx, "in.jpg", &jpeg(1));
+    let e = keep(&fx, "0002", "in.jpg").unwrap_err();
+    assert!(e.contains("Windows cannot have \"photos?\""), "{e}");
+    assert!(!fx.root().join(REGISTRY).exists() && !fx.root().join("photos").exists());
+}
+
 fn git(fx: &Fx, args: &[&str]) {
     let o = std::process::Command::new("git").arg("-C").arg(fx.root()).args(args).output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));

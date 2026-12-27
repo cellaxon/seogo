@@ -64,8 +64,13 @@ pub fn record(root: &Path, p: Pending) -> Result<(), String> {
     {
         return Ok(());
     }
+    renew(root, &p)
+}
+
+/// [`record`] with a new time to live, whatever was there.
+pub fn renew(root: &Path, p: &Pending) -> Result<(), String> {
     let path = file(root, &p.confirm, true)?;
-    util::replace_file(&path, serde_json::to_string_pretty(&p).unwrap().as_bytes())
+    util::replace_file(&path, serde_json::to_string_pretty(p).unwrap().as_bytes())
 }
 
 /// A pending approval that has not expired.

@@ -423,9 +423,9 @@ impl Plan {
         self.files.iter().filter(|f| f.before != f.after).collect()
     }
 
-    /// Nothing is to be done.
+    /// Nothing is to be done, also not after the files (facts of a pack, for example).
     pub fn is_empty(&self) -> bool {
-        self.changed().is_empty() && self.moving.files.is_empty()
+        self.changed().is_empty() && self.moving.files.is_empty() && self.moving.aside.is_none()
     }
 
     /// It is not answered before it is in the files.
@@ -444,6 +444,11 @@ impl Plan {
     pub(crate) fn named_paths(&self) -> impl Iterator<Item = &str> {
         let own: std::collections::HashSet<&str> = self.moving.files.iter().map(|m| m.from.as_str()).filter(|f| is_incoming(f)).collect();
         self.paths().filter(move |p| !own.contains(p))
+    }
+
+    /// The names that copies which are here already get.
+    pub(crate) fn moved_in(&self) -> impl Iterator<Item = &str> {
+        self.moving.files.iter().filter(|m| is_incoming(&m.from)).map(|m| m.to.as_str())
     }
 
     /// Put a file that is written already ([`incoming_name`]) in its place. The place
@@ -474,7 +479,7 @@ impl Plan {
             s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
             s.push('\0');
             let after = f.after.as_ref().map(|a| match self.timed.get(&f.rel).and_then(|(end, known)| Some((a.strip_suffix(&end[..])?, known))) {
-                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", known.as_bytes()].concat()),
+                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", &self.masked(known.as_bytes())].concat()),
                 None => sha256(&self.masked(a)),
             });
             s.push_str(&after.unwrap_or_default());
@@ -1288,6 +1293,14 @@ fn one_file(a: &Path, b: &Path) -> bool {
         let _ = (a, b);
         false
     }
+}
+
+/// Give a folder a name that nobody has.
+pub(crate) fn rename_new_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_new(from, to).unwrap_or_else(|| match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
+    })
 }
 
 /// Rename a file, but not over another one, in one step. None: that cannot be done here.

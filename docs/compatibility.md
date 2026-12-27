@@ -133,6 +133,14 @@ Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unles
 | `checked`, `name`, `pictures`, `media`, `preview` in `resource_register`; `preview` in `resource_update`; `purge` in `memory_forget` | MCP tool arguments | n/a |
 | `*.receive.toml`, `*.panel.toml` | beside the local config (per PC, outside the workspace) | no |
 
+Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
+
+| setting or argument | where | shared |
+|---|---|---|
+| `_from_pack` in a line of an event log and of the registry | files of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
+| `after` in `.seogo/local/rename-<number>.json` | the state of this PC | no; without it the file is about a change of a name |
+| `seogo pack import`, `seogo init --pack` | commands | n/a |
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
@@ -158,6 +166,12 @@ answers `invalid_argument` (unknown field).
 - **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this PC: all files that git has, plus 500 MB.
+
+### Going back from 0.6.0 to 0.5.0
+
+`seogo update --back`, or install 0.5.0 and restart the servers. The formats are the same. People, rooms and pictures that came with a [pack](config.md#a-pack-of-somebody-else) are like all others for 0.5.0 (tested with the released
+program, in markdown and SQLite). An import that was ended in the middle is finished by the next write of 0.5.0 too, and its `workspace_undo` takes a whole one back; the reason that it writes into the archived facts is then
+that of a change of a name, and it also archives a fact that somebody changed since. The folder `pack/` in the state folder of the PC and `.seogo/local/pack/` can stay or be deleted.
 
 ### Going back from 0.5.0 to 0.4.0
 

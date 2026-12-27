@@ -191,17 +191,15 @@ fn write_one(ws: &Workspace, e: &MemoryEntry) -> Result<Value, String> {
     }
     let Some((id, hash)) = &e.request else { return write_entry(ws, e, &e.date) };
     let r = requests::Request { date: Some(e.date.clone()), ..requests::Request::with_hash(id, "memory_add", hash.clone())? };
-    match requests::start(ws, &r)? {
-        requests::Start::Done(answer) => {
-            let mut v: Value = serde_json::from_str(&answer).unwrap_or(json!({}));
+    let written = requests::once(ws, &r, |day| write_entry(ws, e, day).map(|v| v.to_string()))?;
+    let read = |t: String| serde_json::from_str::<Value>(&t).unwrap_or(json!({}));
+    match written {
+        requests::Once::Before(answer) => {
+            let mut v = read(answer);
             v["duplicate"] = json!(true);
             Ok(v)
         }
-        requests::Start::Run(t) => {
-            let r = write_entry(ws, e, &t.date);
-            t.finish(r.is_err(), &r.as_ref().map(Value::to_string).unwrap_or_default());
-            r
-        }
+        requests::Once::Now { said, .. } => said.map(read),
     }
 }
 

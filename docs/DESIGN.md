@@ -635,6 +635,11 @@ that person (what the ledger says they are called, else the whole name: a surnam
   files. Sizes that are written there reserve no memory. All names are looked at before the first byte is unpacked, everything stays in memory, and nothing is run.
 - The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is never decoded, so
   one that is damaged inside its picture data is not noticed.
+- What becomes of a pack in a folder is planned in one place (`pack/place.rs`, which writes nothing): numbers, lines, texts, pictures, and what the user has to say first. `pack/import.rs` puts that into a folder in use,
+  as one transaction with the facts after it, like the memories of a change of a name; one record undoes both. `pack/new.rs` makes a new folder from it, beside its place, and then renames it. A note in the state folder,
+  locked while somebody works, says which half-made folder may be removed by the next call.
+- The second call of an import trusts nothing of the first: it opens and checks the pack again, and writes the bytes that it has checked itself. The code is made from the plan, so it is another one when the pack, the choices or
+  the folder are not the same. Taking a pack in is no MCP tool: an agent runs the command, which a person can see, and the command goes to the running server through `POST /call`.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
 - What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.

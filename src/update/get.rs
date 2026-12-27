@@ -329,7 +329,7 @@ fn origin(gh: &Path, file: &Path, tag: &str) -> Result<String, String> {
 // ------------------------------------------------------------------ into place
 
 /// Do it again for a while: a virus scanner may have a new file open for a moment.
-fn patiently<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+pub(crate) fn patiently<T, E>(mut f: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         match f() {
