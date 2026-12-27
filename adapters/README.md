@@ -2,7 +2,8 @@
 
 The seogo core (crate, MCP server, CLI) knows nothing about any client. Each
 folder here shows how one client connects, as templates you copy into a
-project. Every adapter answers the same four questions:
+project. That is how the code is arranged, not a promise that each tool was tested: seogo is built for Orca, and
+[docs/clients](../docs/clients/README.md#what-was-tested) says how far the others were tried. Every adapter answers the same four questions:
 
 | | What it covers |
 |---|---|
@@ -11,7 +12,7 @@ project. Every adapter answers the same four questions:
 | Identity | which room/session is calling: `.seogo/client.toml` + room token file |
 | Schedule | how the daily commit runs: built-in scheduler, OS scheduler, or the client's own automation |
 
-Generic mechanisms come first; client features are optional layers on top:
+These work without a feature of one client:
 
 * context injection: `seogo bundle` (CLI, server first, files as fallback)
 * identity: `.seogo/client.toml` (see [docs/clients/client-toml.md](../docs/clients/client-toml.md))

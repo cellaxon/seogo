@@ -115,6 +115,39 @@ class LeakcheckTest(unittest.TestCase):
         self.assertIn("README.ko.md:1: credential", out)
         self.assertNotIn("non-fixture Hangul", out)
 
+    def test_the_organisation_in_one_exact_sentence_of_each_readme_only(self):
+        org = "CELL" + "AXON"  # split so this file does not flag itself
+        en = f"Orca is not a {org} product."
+        ko = f"Orca\ub294 {org}\uc758 \uc81c\ud488\uc774 \uc544\ub2d9\ub2c8\ub2e4."
+        (self.root / "docs/clients").mkdir(parents=True)
+
+        def check(files):
+            for rel, lines in files.items():
+                (self.root / rel).write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return leakcheck(self.root)
+
+        code, out = check({"README.md": [en, f"Built for Orca. {en}"], "README.ko.md": [ko]})
+        self.assertEqual(code, 0, out)
+        # any other wording, the name once more, or the sentence in another file is still found
+        bad = {
+            "README.md": [en[:-1], en.replace("not ", ""), en.replace(org, org.lower()), en + "x", "x" + en, f"{en} {org}", ko],
+            "README.ko.md": [ko[:-1], ko.replace(" ", "  "), en],
+            "docs/README.md": [en],
+            "docs/clients/README.md": [en],
+            "notes.md": [en],
+        }
+        code, out = check(bad)
+        self.assertEqual(code, 1, out)
+        for rel, lines in bad.items():
+            for n in range(1, len(lines) + 1):
+                self.assertIn(f"{rel}:{n}: organisation name", out)
+        for rel in bad:
+            (self.root / rel).unlink()
+        # the other rules still apply to that line
+        code, out = check({"README.md": [f"{en} {KEY}"]})
+        self.assertIn("README.md:1: credential", out)
+        self.assertNotIn("organisation name", out)
+
     def test_hangul_in_the_tables_of_the_memory_search_only(self):
         ko = "\ud55c\uad6d\uc5b4"
         d = self.root / "src" / "memory"

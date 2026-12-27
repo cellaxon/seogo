@@ -1,5 +1,7 @@
 # Cursor and VS Code
 
+**Not tested:** this page and its sample settings were not tried with either tool. See [what works where](README.md#what-works-where).
+
 Cursor: `.cursor/mcp.json` ([adapters/cursor/mcp.json](../../adapters/cursor/mcp.json)),
 token from `${env:SEOGO_TOKEN}`.
 

@@ -25,7 +25,8 @@ Checks (all files except LICENSE texts and Cargo.lock):
     locales/ko.toml and locales/guide.ko.md, the Korean files that `seogo init` writes
     (locales/init/ko), the Korean texts of adapters/orca, and the one language-switch line of
     README.md. Every other rule still applies to these files.
-  * the organisation name outside the repository URL
+  * the organisation name outside the repository URL. Exact exception: the one sentence in
+    README.md and README.ko.md that says whose product Orca is not
   * client / agent product names in the core (src/, tests/, Cargo.toml): the
     core knows no client; integrations live in docs/clients/ and adapters/
   * every literal in a private deny-list file, case-insensitive:
@@ -96,6 +97,11 @@ HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)
 ORG_RE = re.compile(ORG, re.I)
 # (`gh` takes the repository only without its host)
 ORG_OK = re.compile(r"(?:github\.com/|--repo )" + ORG + r"/seogo\b|" + ORG.upper() + r" Inc\.")
+# the one sentence of each README that says whose product Orca is not: whole, and in that file only
+ORG_OK_SENTENCE = {
+    "README.md": f"Orca is not a {ORG.upper()} product.",
+    "README.ko.md": f"Orca\ub294 {ORG.upper()}\uc758 \uc81c\ud488\uc774 \uc544\ub2d9\ub2c8\ub2e4.",
+}
 CLIENT_NAMES = re.compile(r"\b(?:orca|claude|codex|gemini|antigravity)\b", re.I)
 
 
@@ -211,7 +217,10 @@ def scan(rel, data, deny, findings):
             findings.append((rel, n, "non-fixture Hangul"))
         if is_core(rel) and CLIENT_NAMES.search(line):
             findings.append((rel, n, "client name in core"))
-        if ORG_RE.search(ORG_OK.sub("", line)):
+        rest = ORG_OK.sub("", line)
+        if rel in ORG_OK_SENTENCE:
+            rest = re.sub(r"(?<!\S)" + re.escape(ORG_OK_SENTENCE[rel]) + r"(?!\S)", "", rest)
+        if ORG_RE.search(rest):
             findings.append((rel, n, "organisation name"))
         low = line.lower()
         if any(w in low for w in deny):

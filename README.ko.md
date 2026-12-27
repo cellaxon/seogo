@@ -6,147 +6,17 @@
 
 seogo는 여러 AI 인물에게 의견을 듣는 곳입니다 (MCP 서버). 인물마다 역할과 말투, 기억이 따로 있습니다. 이름을 여럿 부르거나("소라, 벤, 서랑이, 새 가입 화면 어때?") 모두에게 물어보세요("다들 어떻게 생각해?"). 규칙과 기억, 자료를 평범한 파일로 보관하므로 한번 정한 것은 새 대화에서도 이어집니다.
 
+Orca에 맞춰 만들었습니다. MCP를 지원하는 다른 AI 도구에도 연결할 수 있게 했지만 충분히 시험하지 않았고, 일부 기능은 Orca에서만 됩니다. Orca는 CELLAXON의 제품이 아닙니다.
+
 > 상태: 정식 출시 전(0.x). 인터페이스가 아직 바뀔 수 있습니다.
 
-Orca를 쓰시나요? [Orca에서 시작하기](#orca에서-시작하기)로 가세요.
-
-## 빠른 시작
-
-**1. 설치** (관리자 권한 불필요, 체크섬 검증)
-
-```sh
-# macOS / Linux
-curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
-```
-
-```powershell
-# Windows
-irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
-```
-
-저장소를 clone한 폴더에서 소스로 빌드할 수도 있습니다: `cargo install --locked --path .`
-
-macOS용 파일은 릴리스마다 만들지만 **시험하지 않습니다**. 시험은 Windows와 Linux에서만 합니다.
-Mac에서 안 되는 것이 있으면 이슈로 알려 주세요.
-
-릴리스 파일에는 GitHub 빌드 증명(attestation)이 붙어 있습니다: `gh attestation verify <file> --repo cellaxon/seogo`.
-설치 스크립트는 바이너리를 `SHA256SUMS`와 대조하고, `gh`가 깔려 있고 로그인되어 있으면 빌드 증명도 확인합니다. 설치 스크립트 자체를 먼저
-확인하려면, 내려받아 검증한 뒤 실행하세요:
-
-```sh
-curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
-gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
-```
-
-**이미 쓰고 있다면:** `seogo update`를 실행하세요. 새 버전을 내려받아 실행 중인 서버마다 그 워크스페이스를 먼저 검사하고, 할 일을 보여 준 뒤 묻습니다.
-그다음 프로그램을 바꾸고 서버를 하나씩 다시 켭니다. 켜지지 않는 서버가 있으면 모두 이전 버전으로 되돌립니다. 나중에 되돌리려면
-`seogo update --back`을 쓰고, 중간에 끊긴 업데이트는 `seogo update`를 다시 실행하면 이어집니다. 끝나면 에이전트 프로그램에서 새 채팅을
-여세요. macOS에서는 프로그램만 바꾸고 서버를 다시 켜는 명령을 알려 줍니다. 0.3.x와 0.4.0에는 이 명령이 없으니 위의 설치 명령을 한 번 더
-실행하세요. 같은 일을 합니다. 그보다 아래 버전은
-[Replace the version on a PC](docs/release-checklist.md#2-replace-the-version-on-a-pc)를 손으로 따라 하세요. 자세한 설명도 여기에 있습니다.
-
-**2. 예제 팀으로 써 보기** (지어낸 인물, 방 두 개, 기억 몇 개)
-
-```sh
-git clone --depth 1 https://github.com/cellaxon/seogo
-cp -r seogo/examples/team my-team
-cd my-team
-seogo check                       # "ok": true, 노드 15개, 경고 없음
-seogo search "event log"          # Ada의 기억을 찾음
-seogo bundle session 01           # 01번 방의 세션에 필요한 모든 것: 방, 규칙, 그 방의 인물
-```
-
-마지막 명령의 출력이 에이전트가 `context_bundle` 도구를 한 번 호출해(`name` = `session`,
-`id` = `01`) 받는 내용입니다. `seogo check`가 모르는 설정이 있다고 하면 예제가 설치된
-seogo보다 새 버전입니다. `--branch v<설치한 버전>`을 붙여 clone하세요.
-
-**3. 서버 실행** — 워크스페이스 폴더(`my-team`)에서 하나를 고르세요
-
-* 공유 HTTP 서버 (워크스페이스당 하나, 여러 클라이언트). 터미널 하나를 따로 쓰고, Ctrl+C로 끕니다:
-
-  ```sh
-  seogo serve --http              # 127.0.0.1 전용
-  ```
-
-  다른 터미널을 열어 `my-team` 폴더에서 `seogo token`을 실행하면 주소 `http://127.0.0.1:47891/mcp/<token>`이
-  나옵니다(47891은 예제의 포트이고, `seogo init`은 47821이나 그다음 빈 포트를 권합니다).
-  `seogo init`이 만든 폴더에서는 `seogo setup --apply`가 서버를 지금 켜고, 로그인할 때마다 켜지게 합니다.
-
-* stdio (클라이언트가 seogo를 직접 실행): `seogo --workspace <folder> serve`
-
-아래 클라이언트 예시는 `SEOGO_TOKEN`에서 토큰을 읽습니다. 클라이언트를 실행하는
-셸에서 설정하세요(`/mcp/` 뒷부분만 넣습니다. 토큰은 비밀이므로 커밋하는 파일과
-공유되는 셸 기록에 남기지 마세요):
-
-```sh
-export SEOGO_TOKEN="$(seogo token | sed 's#.*/mcp/##')"           # macOS / Linux
-```
-
-```powershell
-$env:SEOGO_TOKEN = (seogo token) -replace '.*/mcp/', ''          # Windows (현재 세션)
-```
-
-**4. 클라이언트 연결** — Claude Code, Codex, Gemini CLI, Antigravity, Cursor,
-VS Code, Claude Desktop, Orca: [docs/clients](docs/clients/README.md)와
-[adapters/](adapters/)의 템플릿을 보세요. 예를 들어 Claude Code를 HTTP로 연결하려면:
-
-```sh
-claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mcp/${SEOGO_TOKEN}'
-```
-
-안내 문서와 템플릿에는 포트가 47821로 적혀 있습니다. 이 예제에서는 47891로 바꾸세요.
-그런 다음 에이전트에게 `context_bundle`을 name `session`, id `01`로 호출하라고 하세요.
-
-어떤 클라이언트든 MCP 없이도 세션 컨텍스트를 얻을 수 있습니다. `seogo bundle`이
-실행 중인 서버나 파일에서 컨텍스트를 바로 출력해 주므로 세션 시작 훅에 알맞습니다.
-프로젝트의 방과 워크스페이스는
-[`.seogo/client.toml`](docs/clients/client-toml.md)에 적습니다.
-
-**5. 내 폴더에서 시작하기** — `seogo init`이 몇 가지를 묻고 `seogo.toml`을 만듭니다. 쓰기 권한도
-묻습니다. 첫 인물을 넣으면 모든 방에 쓰기 권한을 주는 것을, 넣지 않으면 읽기 전용을 권합니다.
-
-```sh
-seogo init my-notes               # 새 폴더나 이미 있는 폴더(동료의 저장소를 clone한 폴더도 됨)
-cd my-notes
-```
-
-터미널에서는 이어서 이 PC를 설정합니다. 할 일을 먼저 보여 주고 묻습니다. 좋다고 하면 토큰을 만들고,
-에이전트가 따를 규칙을 `AGENTS.md`에 쓰고, 서버를 지금 켜고 로그인할 때마다 켜지게 합니다(Windows와 Linux.
-macOS도 하지만 시험하지 않았습니다). `seogo setup`은 나중에도 같은 계획을 보여 주고, `--apply`를 붙이면 그대로 실행합니다.
-`seogo check`는 전부 읽어 보고 검사합니다.
-
-어떤 파일을 읽을지는 설정이 정합니다. `init`은 세 가지 틀 가운데 하나를 씁니다. `notes`는
-`notes/**/*.md`를, `wiki`는 `wiki/**/*.md`를 읽습니다. `personas`는 `init`이 첫 인물을 넣으면 목록 `people.jsonl`과 `rooms.jsonl`,
-폴더 `people/`, `rooms/`, `rules/`, `memories/`를 읽고, 넣지 않으면 `people/*`만 읽습니다. 파일이 다른
-곳에 있으면 `seogo.toml`의 `pattern`(위키는 `pages`)을 고치세요. `seogo check`는 하나도 읽지 못한
-종류마다 경고하고 어디를 찾았는지 알려 줍니다. 노트의 id는 파일 이름이라, 여러 폴더에 이름이 같은
-파일이 있으면(`docs/a/index.md`, `docs/b/index.md`) 한 노드로 합쳐지고 `seogo check`가 알려 줍니다. `pattern`을
-넓힐 때는 같은 소스의 `id`도 `id = { from = "path" }`로 바꾸세요. 첫 인물을 넣으면 `init`이 방 준비에 쓰는
-번들도 만듭니다. 넣지 않으면 번들이 없으니
-[examples/team](examples/team/seogo.toml)의 `[[bundles]]`를 가져와 시작하세요
-([레퍼런스](docs/config.md#bundles)).
-
-**6. 에이전트에게 알리기** — `seogo init`을 썼다면 이미 되어 있습니다. `.seogo/setup.toml`에 `[agents]`가 없는
-워크스페이스라면 넣고 `seogo setup --apply`를 실행하세요. 워크스페이스의 `AGENTS.md`에 모든 에이전트가 따를
-seogo 규칙(방 준비, 도구와 쓰기 권한, 승인, 서버 장애, 기억)이 들어가고, 이후 버전은
-아무도 고치지 않은 구역만 갱신합니다. `seogo doctor`는 바뀐 도구 이름을 알려 줍니다.
-[docs/agents-md.md](docs/agents-md.md)를 보세요.
-
-**7. 에이전트의 도움 받기** — 연결한 에이전트에게 워크스페이스 설정을 도와 달라고
-하세요. `workspace_guide` 도구(또는 `seogo guide`)가 무엇이 빠졌는지, 인물과 방을 함께
-어떻게 추가하는지 알려 줍니다. 한 번에 하나씩 묻고, 바꾸기 전에 먼저 확인받습니다.
-
-**다 괜찮은지 보기** — `seogo doctor --format text`가 쉬운 말로 알려 줍니다. `seogo doctor --fix`는
-seogo가 고칠 수 있는 것을 보여 주고, 물어본 뒤 고칩니다([자세히](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
-
-seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의 그래프로 읽어 들이고,
-에이전트가 필요한 컨텍스트를 한 번의 호출로 정확히 가져가게 합니다. 원본은 언제나 파일입니다.
+[Orca에서 시작하기](#orca에서-시작하기)부터 보세요. 다른 도구를 쓴다면 [어디서 무엇이 되는지](#orca와-다른-도구)를 먼저 보고 [빠른 시작](#빠른-시작)으로 가세요.
 
 ## Orca에서 시작하기
 
 아무것도 없는 상태에서 첫 대화까지 네 단계입니다. seogo 0.5.0 이상이 필요합니다.
 [Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 방, 그리고 그들이 아는 것을 줍니다.
-다른 클라이언트는 [빠른 시작](#빠른-시작)을 보세요.
+다른 도구를 쓴다면 아래의 [Orca와 다른 도구](#orca와-다른-도구)를 먼저 보고 [빠른 시작](#빠른-시작)으로 가세요.
 
 **1. 봇을 추가합니다.** Orca의 사이드바 **Bots**에서 **+**를 누르고 **새 봇**을 고른 뒤, 템플릿 없이 처음부터 만드는
 것을 고릅니다. 이름은 `helper`로 합니다. 누구이고 무엇을 하는지 적는 칸에 "내 프로젝트를 돕는다."처럼 한 문장을
@@ -216,6 +86,153 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
 더 자세한 것은 [Orca에서 seogo 쓰기](docs/clients/orca.md)(매일 커밋, 연결 끊기, 손으로 하는 법)와
 [모든 설정](docs/config.md)에 있습니다. 문서는 영어입니다.
 
+## Orca와 다른 도구
+
+seogo는 Orca에서 매일 쓰고 있습니다. 다른 도구 가운데 써 본 것은 둘뿐이고, 그것도 일부입니다. Claude Code는 명령줄의 자동 실행(`claude -p`)으로만,
+Codex는 연결만 시험했습니다. Gemini CLI, Antigravity, Cursor, VS Code, Claude Desktop은 안내 글과 설정 본보기만 있고 시험하지
+않았습니다.
+
+| | 무엇 |
+|---|---|
+| Orca에서만 | 명령 하나로 연결, 채팅 제목으로 방 알아보기, 방의 채팅 열기, 인물 옆 패널, 옵션 하나로 매일 커밋 |
+| 다른 곳에서는 손이 더 감 | 연결, 방, 방 토큰, 매일 커밋 |
+| 서버와 폴더의 기능이라 같음 | 인물, 방, 규칙, 기억, 위키, 검색, 되돌리기, 사진, 이름 바꾸기, 검사, 업데이트 |
+
+전체 목록과 언제 무엇을 시험했는지는 [docs/clients](docs/clients/README.md)에 있습니다(영어).
+
+## 빠른 시작
+
+다른 도구를 쓰거나, 업그레이드하거나, 예제 팀을 먼저 써 볼 때 보세요. Orca에서 시작할 때는 [Orca에서 시작하기](#orca에서-시작하기)만 보면 됩니다.
+
+**1. 설치** (관리자 권한 불필요, 체크섬 검증)
+
+```sh
+# macOS / Linux
+curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
+```
+
+저장소를 clone한 폴더에서 소스로 빌드할 수도 있습니다: `cargo install --locked --path .`
+
+macOS용 파일은 릴리스마다 만들지만 **시험하지 않습니다**. 시험은 Windows와 Linux에서만 합니다.
+Mac에서 안 되는 것이 있으면 이슈로 알려 주세요.
+
+릴리스 파일에는 GitHub 빌드 증명(attestation)이 붙어 있습니다: `gh attestation verify <file> --repo cellaxon/seogo`.
+설치 스크립트는 바이너리를 `SHA256SUMS`와 대조하고, `gh`가 깔려 있고 로그인되어 있으면 빌드 증명도 확인합니다. 설치 스크립트 자체를 먼저
+확인하려면, 내려받아 검증한 뒤 실행하세요:
+
+```sh
+curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
+gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
+```
+
+**이미 쓰고 있다면:** `seogo update`를 실행하세요. 새 버전을 내려받아 실행 중인 서버마다 그 워크스페이스를 먼저 검사하고, 할 일을 보여 준 뒤 묻습니다.
+그다음 프로그램을 바꾸고 서버를 하나씩 다시 켭니다. 켜지지 않는 서버가 있으면 모두 이전 버전으로 되돌립니다. 나중에 되돌리려면
+`seogo update --back`을 쓰고, 중간에 끊긴 업데이트는 `seogo update`를 다시 실행하면 이어집니다. 끝나면 에이전트 프로그램에서 새 채팅을
+여세요. macOS에서는 프로그램만 바꾸고 서버를 다시 켜는 명령을 알려 줍니다. 0.3.x와 0.4.0에는 이 명령이 없으니 위의 설치 명령을 한 번 더
+실행하세요. 같은 일을 합니다. 그보다 아래 버전은
+[Replace the version on a PC](docs/release-checklist.md#2-replace-the-version-on-a-pc)를 손으로 따라 하세요. 자세한 설명도 여기에 있습니다.
+
+**2. 예제 팀으로 써 보기** (지어낸 인물, 방 두 개, 기억 몇 개)
+
+```sh
+git clone --depth 1 https://github.com/cellaxon/seogo
+cp -r seogo/examples/team my-team
+cd my-team
+seogo check                       # "ok": true, 노드 15개, 경고 없음
+seogo search "event log"          # Ada의 기억을 찾음
+seogo bundle session 01           # 01번 방의 세션에 필요한 모든 것: 방, 규칙, 그 방의 인물
+```
+
+마지막 명령의 출력이 에이전트가 `context_bundle` 도구를 한 번 호출해(`name` = `session`,
+`id` = `01`) 받는 내용입니다. `seogo check`가 모르는 설정이 있다고 하면 예제가 설치된
+seogo보다 새 버전입니다. `--branch v<설치한 버전>`을 붙여 clone하세요.
+
+**3. 서버 실행** — 워크스페이스 폴더(`my-team`)에서 하나를 고르세요
+
+* 공유 HTTP 서버 (워크스페이스당 하나, 모든 클라이언트가 함께 씀). 터미널 하나를 따로 쓰고, Ctrl+C로 끕니다:
+
+  ```sh
+  seogo serve --http              # 127.0.0.1 전용
+  ```
+
+  다른 터미널을 열어 `my-team` 폴더에서 `seogo token`을 실행하면 주소 `http://127.0.0.1:47891/mcp/<token>`이
+  나옵니다(47891은 예제의 포트이고, `seogo init`은 47821이나 그다음 빈 포트를 권합니다).
+  `seogo init`이 만든 폴더에서는 `seogo setup --apply`가 서버를 지금 켜고, 로그인할 때마다 켜지게 합니다.
+
+* stdio (클라이언트가 seogo를 직접 실행): `seogo --workspace <folder> serve`
+
+아래 클라이언트 예시는 `SEOGO_TOKEN`에서 토큰을 읽습니다. 클라이언트를 실행하는
+셸에서 설정하세요(`/mcp/` 뒷부분만 넣습니다. 토큰은 비밀이므로 커밋하는 파일과
+공유되는 셸 기록에 남기지 마세요):
+
+```sh
+export SEOGO_TOKEN="$(seogo token | sed 's#.*/mcp/##')"           # macOS / Linux
+```
+
+```powershell
+$env:SEOGO_TOKEN = (seogo token) -replace '.*/mcp/', ''          # Windows (현재 세션)
+```
+
+**4. 클라이언트 연결** — 도구마다 [docs/clients](docs/clients/README.md)에 안내가 있고, 어디까지 시험했는지도 적혀 있습니다.
+템플릿은 [adapters/](adapters/)에 있습니다. 예를 들어 Claude Code를 HTTP로 연결하려면:
+
+```sh
+claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mcp/${SEOGO_TOKEN}'
+```
+
+안내 문서와 템플릿에는 포트가 47821로 적혀 있습니다. 이 예제에서는 47891로 바꾸세요.
+그런 다음 에이전트에게 `context_bundle`을 name `session`, id `01`로 호출하라고 하세요.
+
+세션 컨텍스트는 MCP 없이도 얻을 수 있습니다. `seogo bundle`이 실행 중인 서버나 파일에서
+컨텍스트를 바로 출력하므로, 명령을 실행할 수 있는 도구라면 세션 시작 훅 같은 곳에서 쓸 수 있습니다.
+프로젝트의 방과 워크스페이스는
+[`.seogo/client.toml`](docs/clients/client-toml.md)에 적습니다.
+
+**5. 내 폴더에서 시작하기** — `seogo init`이 몇 가지를 묻고 `seogo.toml`을 만듭니다. 쓰기 권한도
+묻습니다. 첫 인물을 넣으면 모든 방에 쓰기 권한을 주는 것을, 넣지 않으면 읽기 전용을 권합니다.
+
+```sh
+seogo init my-notes               # 새 폴더나 이미 있는 폴더(동료의 저장소를 clone한 폴더도 됨)
+cd my-notes
+```
+
+터미널에서는 이어서 이 PC를 설정합니다. 할 일을 먼저 보여 주고 묻습니다. 좋다고 하면 토큰을 만들고,
+에이전트가 따를 규칙을 `AGENTS.md`에 쓰고, 서버를 지금 켜고 로그인할 때마다 켜지게 합니다(Windows와 Linux.
+macOS도 하지만 시험하지 않았습니다). `seogo setup`은 나중에도 같은 계획을 보여 주고, `--apply`를 붙이면 그대로 실행합니다.
+`seogo check`는 전부 읽어 보고 검사합니다.
+
+어떤 파일을 읽을지는 설정이 정합니다. `init`은 세 가지 틀 가운데 하나를 씁니다. `notes`는
+`notes/**/*.md`를, `wiki`는 `wiki/**/*.md`를 읽습니다. `personas`는 `init`이 첫 인물을 넣으면 목록 `people.jsonl`과 `rooms.jsonl`,
+폴더 `people/`, `rooms/`, `rules/`, `memories/`를 읽고, 넣지 않으면 `people/*`만 읽습니다. 파일이 다른
+곳에 있으면 `seogo.toml`의 `pattern`(위키는 `pages`)을 고치세요. `seogo check`는 하나도 읽지 못한
+종류마다 경고하고 어디를 찾았는지 알려 줍니다. 노트의 id는 파일 이름이라, 여러 폴더에 이름이 같은
+파일이 있으면(`docs/a/index.md`, `docs/b/index.md`) 한 노드로 합쳐지고 `seogo check`가 알려 줍니다. `pattern`을
+넓힐 때는 같은 소스의 `id`도 `id = { from = "path" }`로 바꾸세요. 첫 인물을 넣으면 `init`이 방 준비에 쓰는
+번들도 만듭니다. 넣지 않으면 번들이 없으니
+[examples/team](examples/team/seogo.toml)의 `[[bundles]]`를 가져와 시작하세요
+([레퍼런스](docs/config.md#bundles)).
+
+**6. 에이전트에게 알리기** — `seogo init`을 썼다면 이미 되어 있습니다. `.seogo/setup.toml`에 `[agents]`가 없는
+워크스페이스라면 넣고 `seogo setup --apply`를 실행하세요. 워크스페이스의 `AGENTS.md`에 모든 에이전트가 따를
+seogo 규칙(방 준비, 도구와 쓰기 권한, 승인, 서버 장애, 기억)이 들어가고, 이후 버전은
+아무도 고치지 않은 구역만 갱신합니다. `seogo doctor`는 바뀐 도구 이름을 알려 줍니다.
+[docs/agents-md.md](docs/agents-md.md)를 보세요.
+
+**7. 에이전트의 도움 받기** — 연결한 에이전트에게 워크스페이스 설정을 도와 달라고
+하세요. `workspace_guide` 도구(또는 `seogo guide`)가 무엇이 빠졌는지, 인물과 방을 함께
+어떻게 추가하는지 알려 줍니다. 한 번에 하나씩 묻고, 바꾸기 전에 먼저 확인받습니다.
+
+**다 괜찮은지 보기** — `seogo doctor --format text`가 쉬운 말로 알려 줍니다. `seogo doctor --fix`는
+seogo가 고칠 수 있는 것을 보여 주고, 물어본 뒤 고칩니다([자세히](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
+
+seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의 그래프로 읽어 들이고,
+에이전트가 필요한 컨텍스트를 한 번의 호출로 정확히 가져가게 합니다. 원본은 언제나 파일입니다.
+
 ## 하는 일
 
 - **컨텍스트 번들** — 도구 호출 한 번으로 세션에 필요한 모든 것을 돌려줍니다: 방의 규칙,
@@ -258,7 +275,7 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
   `seogo doctor --fix`만 합니다. `seogo sync`는 fetch도 하고, 다른 PC의 커밋 위에 이 PC의 커밋을 다시 얹으며, 확인했을 때만
   push합니다. 매일 밤 작업은 `--nightly push`로 켰을 때만 push합니다. 태그는 절대 push하지 않습니다. 알림 훅은 선택 사항이며,
   저장소가 아니라 워크스페이스 밖의 PC별 파일에 적힌 명령만 실행합니다.
-- **클라이언트 중립** — 코어는 특정 클라이언트를 모릅니다. 연동은 `adapters/`의 템플릿입니다.
+- **Orca에 맞춤** — 일부 기능은 [Orca에서만](#orca와-다른-도구) 됩니다. 도구마다 다른 부분은 코어와 나누어 `adapters/`에 둡니다.
 
 ## 명령
 

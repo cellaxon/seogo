@@ -6,147 +6,17 @@
 
 seogo is a place to hear from several AI personas (MCP server). Each has a role, a voice and a memory of its own. Call several by name ("Sora, Ben, Seorangi, what do you think of the new sign-up screen?") or ask everyone ("What does everyone think?"). Rules, memories and research are kept as plain files, so what was decided still holds in a new conversation.
 
+Built for Orca. It is designed to connect to other AI tools that support MCP, but that is not fully tested, and some features work only in Orca. Orca is not a CELLAXON product.
+
 > Status: pre-release (0.x). Interfaces may still change.
 
-Using Orca? Go to [Start in Orca](#start-in-orca).
-
-## Quick start
-
-**1. Install** (no admin rights; checksums are verified)
-
-```sh
-# macOS / Linux
-curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
-```
-
-```powershell
-# Windows
-irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
-```
-
-Or build from source, inside a clone of this repository: `cargo install --locked --path .`
-
-The macOS files are built for every release but **not tested**: the tests run on Windows and
-Linux only. If something fails on a Mac, please open an issue.
-
-Release files carry GitHub build attestations: `gh attestation verify <file> --repo cellaxon/seogo`.
-The installers check the binary against `SHA256SUMS`, and against its attestation when `gh` is
-installed and logged in; to check the installer itself first, download it and verify it before running it:
-
-```sh
-curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
-gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
-```
-
-**Upgrading an existing install:** run `seogo update`. It downloads the new version, checks the workspace of every running server with it, shows
-what it will do and asks. It then replaces the program and restarts the servers one at a time; if one does not start, all go back
-to the previous version. `seogo update --back` goes back later, and an interrupted run resumes when you run `seogo update` again. Then open a new chat in
-your agent program. On macOS it replaces the program and says how to restart the servers. 0.3.x and 0.4.0 do not have the command: run the
-installer above once more; it does the same. For an older version, follow
-[Replace the version on a PC](docs/release-checklist.md#2-replace-the-version-on-a-pc) by hand; it also has the details.
-
-**2. Try the example team** (made-up people, two rooms, a few memories)
-
-```sh
-git clone --depth 1 https://github.com/cellaxon/seogo
-cp -r seogo/examples/team my-team
-cd my-team
-seogo check                       # "ok": true, 15 nodes, no warnings
-seogo search "event log"          # finds a memory of Ada
-seogo bundle session 01           # all a session in room 01 needs: the room, its rules, who is in it
-```
-
-The output of that last command is what an agent gets from one call of the `context_bundle` tool
-(`name` = `session`, `id` = `01`). If `seogo check` reports an unknown setting, the
-example is newer than your seogo: clone with `--branch v<your version>`.
-
-**3. Serve** — in the workspace folder (`my-team`), pick one
-
-* Shared HTTP server (one per workspace, many clients), in its own terminal; Ctrl+C stops it:
-
-  ```sh
-  seogo serve --http              # 127.0.0.1 only
-  ```
-
-  In another terminal, inside `my-team`, `seogo token` prints its URL, `http://127.0.0.1:47891/mcp/<token>`
-  (47891 is the port of the example; `seogo init` proposes 47821, or the next free one).
-  In a folder made by `seogo init`, `seogo setup --apply` starts the server, now and at every login.
-
-* stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
-
-The client example below reads the token from `SEOGO_TOKEN`. Set it in the
-shell that starts the client (only the part after `/mcp/`; it is a secret, so
-keep it out of files you commit and out of shared shell history):
-
-```sh
-export SEOGO_TOKEN="$(seogo token | sed 's#.*/mcp/##')"           # macOS / Linux
-```
-
-```powershell
-$env:SEOGO_TOKEN = (seogo token) -replace '.*/mcp/', ''          # Windows (this session)
-```
-
-**4. Connect a client** — Claude Code, Codex, Gemini CLI, Antigravity, Cursor,
-VS Code, Claude Desktop, Orca: see [docs/clients](docs/clients/README.md) and the
-templates in [adapters/](adapters/). For example, Claude Code over HTTP:
-
-```sh
-claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mcp/${SEOGO_TOKEN}'
-```
-
-The guides and templates use port 47821; for this example, change it to 47891.
-Then ask the agent to call `context_bundle` with name `session` and id `01`.
-
-Any client can also get the session context without MCP: `seogo bundle` prints
-it (from the running server, or straight from the files) — ideal for a
-session-start hook. A project's room and workspace go in
-[`.seogo/client.toml`](docs/clients/client-toml.md).
-
-**5. Use your own folder** — `seogo init` asks a few questions and writes `seogo.toml`. One of them is
-who may write: with a first person it proposes that every room may, without one that nobody may.
-
-```sh
-seogo init my-notes               # a new folder, or one that is there: also a clone from a colleague
-cd my-notes
-```
-
-In a terminal it then sets up this PC: it shows what it is going to do and asks. After a yes it creates the
-tokens, writes seogo's rules for agents into `AGENTS.md` and starts the server, now and at every login (Windows and
-Linux; macOS too, but that is not tested). `seogo setup` shows the same again later, and `--apply` does it.
-`seogo check` loads everything and runs the checks.
-
-The config says which files are read. `init` writes one of three layouts: `notes` reads
-`notes/**/*.md`, `wiki` reads `wiki/**/*.md`, and `personas` with the first person of `init` reads the
-lists `people.jsonl` and `rooms.jsonl` and the folders `people/`, `rooms/`, `rules/` and `memories/`
-(without that person only `people/*`). If your files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
-about every type for which it read nothing and says where it looked. A note's id is its file
-name, so files with the same name in different folders (`docs/a/index.md`, `docs/b/index.md`)
-become one node, and `seogo check` warns about it: when you widen `pattern`, change the `id` line of the same
-source to `id = { from = "path" }`. With the first person, `init` also defines
-the bundles for a room; without, it defines none: take the `[[bundles]]` of
-[examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
-
-**6. Tell the agents** — `seogo init` has set this up already. In a workspace that has no `[agents]` in
-`.seogo/setup.toml`, add it and run `seogo setup --apply`. The workspace's `AGENTS.md` gets seogo's rules for every
-agent (preparing a room, tools and write rights, approvals, server failures,
-memory), and later versions update the sections nobody edited. `seogo doctor`
-flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
-
-**7. Let an agent help** — ask a connected agent to help you set the workspace up. The
-`workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
-room with you, one question at a time; it asks before it changes anything.
-
-**Is all well?** — `seogo doctor --format text` says it in plain words, and `seogo doctor --fix`
-shows what seogo can put right, asks, and does it ([more](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
-
-seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
-agents fetch exactly the context they need in one call. The files stay the source of truth.
+Start with [Start in Orca](#start-in-orca). For another tool, first see [what works where](#orca-and-other-tools), then [Quick start](#quick-start).
 
 ## Start in Orca
 
 From nothing to a first conversation, in four steps. They need seogo 0.5.0 or newer.
 [Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people, their rooms and what they know.
-For other clients, see [Quick start](#quick-start).
+For other tools, first see [Orca and other tools](#orca-and-other-tools), then [Quick start](#quick-start), both below.
 
 **1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot** → **Start from scratch**. Name it `helper`.
 In the box *Who it is and what it does*, write one sentence, like "Helps me with my projects." Check that it runs on this
@@ -214,6 +84,153 @@ to exactly the name of the room, `Design`. If the bot still answers as in the fi
 
 More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by hand), [all settings](docs/config.md).
 
+## Orca and other tools
+
+seogo is used in Orca every day. Of the other tools, only two were tried, and only in part: Claude Code with automatic
+runs from the command line (`claude -p`), and Codex for the connection only. For Gemini CLI, Antigravity, Cursor, VS Code and Claude Desktop there are
+guides and sample settings, but they are not tested.
+
+| | What |
+|---|---|
+| Only in Orca | Connecting with one command, knowing the room by the title of the chat, opening the chats of rooms, the panel of people, the daily commit with one option |
+| More to do by hand elsewhere | The connection, the room, the token of a room, the daily commit |
+| Part of the server and the folder, so the same | People, rooms, rules, memories, the wiki, search, undo, pictures, changing a name, checks, updates |
+
+The whole list, and what was tested when: [docs/clients](docs/clients/README.md).
+
+## Quick start
+
+For other tools, for upgrading, or to try the example team first. To begin in Orca, [Start in Orca](#start-in-orca) is all you need.
+
+**1. Install** (no admin rights; checksums are verified)
+
+```sh
+# macOS / Linux
+curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
+```
+
+Or build from source, inside a clone of this repository: `cargo install --locked --path .`
+
+The macOS files are built for every release but **not tested**: the tests run on Windows and
+Linux only. If something fails on a Mac, please open an issue.
+
+Release files carry GitHub build attestations: `gh attestation verify <file> --repo cellaxon/seogo`.
+The installers check the binary against `SHA256SUMS`, and against its attestation when `gh` is
+installed and logged in; to check the installer itself first, download it and verify it before running it:
+
+```sh
+curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
+gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
+```
+
+**Upgrading an existing install:** run `seogo update`. It downloads the new version, checks the workspace of every running server with it, shows
+what it will do and asks. It then replaces the program and restarts the servers one at a time; if one does not start, all go back
+to the previous version. `seogo update --back` goes back later, and an interrupted run resumes when you run `seogo update` again. Then open a new chat in
+your agent program. On macOS it replaces the program and says how to restart the servers. 0.3.x and 0.4.0 do not have the command: run the
+installer above once more; it does the same. For an older version, follow
+[Replace the version on a PC](docs/release-checklist.md#2-replace-the-version-on-a-pc) by hand; it also has the details.
+
+**2. Try the example team** (made-up people, two rooms, a few memories)
+
+```sh
+git clone --depth 1 https://github.com/cellaxon/seogo
+cp -r seogo/examples/team my-team
+cd my-team
+seogo check                       # "ok": true, 15 nodes, no warnings
+seogo search "event log"          # finds a memory of Ada
+seogo bundle session 01           # all a session in room 01 needs: the room, its rules, who is in it
+```
+
+The output of that last command is what an agent gets from one call of the `context_bundle` tool
+(`name` = `session`, `id` = `01`). If `seogo check` reports an unknown setting, the
+example is newer than your seogo: clone with `--branch v<your version>`.
+
+**3. Serve** — in the workspace folder (`my-team`), pick one
+
+* Shared HTTP server (one per workspace, for all its clients), in its own terminal; Ctrl+C stops it:
+
+  ```sh
+  seogo serve --http              # 127.0.0.1 only
+  ```
+
+  In another terminal, inside `my-team`, `seogo token` prints its URL, `http://127.0.0.1:47891/mcp/<token>`
+  (47891 is the port of the example; `seogo init` proposes 47821, or the next free one).
+  In a folder made by `seogo init`, `seogo setup --apply` starts the server, now and at every login.
+
+* stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
+
+The client example below reads the token from `SEOGO_TOKEN`. Set it in the
+shell that starts the client (only the part after `/mcp/`; it is a secret, so
+keep it out of files you commit and out of shared shell history):
+
+```sh
+export SEOGO_TOKEN="$(seogo token | sed 's#.*/mcp/##')"           # macOS / Linux
+```
+
+```powershell
+$env:SEOGO_TOKEN = (seogo token) -replace '.*/mcp/', ''          # Windows (this session)
+```
+
+**4. Connect a client** — each tool has a guide in [docs/clients](docs/clients/README.md), which also says how far it was
+tested, and a template in [adapters/](adapters/). For example, Claude Code over HTTP:
+
+```sh
+claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mcp/${SEOGO_TOKEN}'
+```
+
+The guides and templates use port 47821; for this example, change it to 47891.
+Then ask the agent to call `context_bundle` with name `session` and id `01`.
+
+The session context is also there without MCP: `seogo bundle` prints
+it (from the running server, or straight from the files), for a tool that can run
+a command, for example in a session-start hook. A project's room and workspace go in
+[`.seogo/client.toml`](docs/clients/client-toml.md).
+
+**5. Use your own folder** — `seogo init` asks a few questions and writes `seogo.toml`. One of them is
+who may write: with a first person it proposes that every room may, without one that nobody may.
+
+```sh
+seogo init my-notes               # a new folder, or one that is there: also a clone from a colleague
+cd my-notes
+```
+
+In a terminal it then sets up this PC: it shows what it is going to do and asks. After a yes it creates the
+tokens, writes seogo's rules for agents into `AGENTS.md` and starts the server, now and at every login (Windows and
+Linux; macOS too, but that is not tested). `seogo setup` shows the same again later, and `--apply` does it.
+`seogo check` loads everything and runs the checks.
+
+The config says which files are read. `init` writes one of three layouts: `notes` reads
+`notes/**/*.md`, `wiki` reads `wiki/**/*.md`, and `personas` with the first person of `init` reads the
+lists `people.jsonl` and `rooms.jsonl` and the folders `people/`, `rooms/`, `rules/` and `memories/`
+(without that person only `people/*`). If your files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
+about every type for which it read nothing and says where it looked. A note's id is its file
+name, so files with the same name in different folders (`docs/a/index.md`, `docs/b/index.md`)
+become one node, and `seogo check` warns about it: when you widen `pattern`, change the `id` line of the same
+source to `id = { from = "path" }`. With the first person, `init` also defines
+the bundles for a room; without, it defines none: take the `[[bundles]]` of
+[examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
+
+**6. Tell the agents** — `seogo init` has set this up already. In a workspace that has no `[agents]` in
+`.seogo/setup.toml`, add it and run `seogo setup --apply`. The workspace's `AGENTS.md` gets seogo's rules for every
+agent (preparing a room, tools and write rights, approvals, server failures,
+memory), and later versions update the sections nobody edited. `seogo doctor`
+flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
+
+**7. Let an agent help** — ask a connected agent to help you set the workspace up. The
+`workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
+room with you, one question at a time; it asks before it changes anything.
+
+**Is all well?** — `seogo doctor --format text` says it in plain words, and `seogo doctor --fix`
+shows what seogo can put right, asks, and does it ([more](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
+
+seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
+agents fetch exactly the context they need in one call. The files stay the source of truth.
+
 ## What it does
 
 - **Context bundles** — one tool call returns everything a session needs: the rules of a room,
@@ -257,7 +274,7 @@ More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by h
   `seogo doctor --fix` (after you confirm). `seogo sync` also fetches, puts this PC's commits on top of those of your other PCs and
   pushes only when confirmed; the nightly job does so only when you set it up with `--nightly push`. Tags are never pushed. Notification
   hooks are opt-in commands from a per-PC file outside the workspace, never from the repository.
-- **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
+- **Built for Orca** — some features work [only there](#orca-and-other-tools). What belongs to one tool is kept apart from the core, in `adapters/`.
 
 ## Commands
 
