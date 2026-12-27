@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## 0.6.0 (2026-12-27)
+## 0.6.0 (2026-12-28)
 
 People answer with their faces, a world with its people goes to others as one file, and a folder has a backup.
 The formats of the workspace files stay as they are, and no setting has to change.
