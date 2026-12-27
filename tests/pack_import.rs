@@ -100,7 +100,8 @@ fn serve(pc: &Pc, die: Option<&str>) -> Server {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < until && s.0.try_wait().unwrap().is_none(), "the server did not start");
-        if run(pc, &["status"]).is_ok_and(|v| v.to_string().contains(&format!("\"pid\":{}", s.0.id()))) {
+        // (one that still starts is in `last_start`, and a command does its work without it)
+        if run(pc, &["status"]).is_ok_and(|v| v["pid"] == s.0.id()) {
             return s;
         }
         std::thread::sleep(Duration::from_millis(100));
