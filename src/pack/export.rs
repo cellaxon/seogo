@@ -1039,12 +1039,15 @@ fn joined(text: &str) -> String {
     all.join(" ").trim_matches(|c: char| c.is_whitespace() || ends(c)).to_string()
 }
 
-/// Where the words are in the text, but not as a part of longer ones.
+/// Where the words are in the text, but not as a part of longer ones. A Korean word goes on with its
+/// ending and is the same one.
 fn words_at(text: &str, words: &str) -> Vec<usize> {
     let joins =
         |a: Option<char>, b: Option<char>| matches!((a, b), (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() && a.is_ascii() == b.is_ascii());
-    let alone =
-        |(i, w): &(usize, &str)| !joins(text[..*i].chars().next_back(), w.chars().next()) && !joins(w.chars().next_back(), text[i + w.len()..].chars().next());
+    let korean = words.ends_with(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    let alone = |(i, w): &(usize, &str)| {
+        !joins(text[..*i].chars().next_back(), w.chars().next()) && (korean || !joins(w.chars().next_back(), text[i + w.len()..].chars().next()))
+    };
     text.match_indices(words).filter(alone).map(|(i, _)| i).collect()
 }
 
@@ -1332,6 +1335,9 @@ mod tests {
         let at = |t: &str, w: &str| words_at(t, w).len();
         assert_eq!((at("the pin is 4829.", "pin is 4829"), at("pin is 48291", "pin is 4829"), at("dislikes tea", "likes tea")), (1, 0, 0));
         assert_eq!(at("\u{BE44}\u{BC88}\u{C740} 1234\u{C57C}", "\u{BE44}\u{BC88}\u{C740} 1234"), 1);
+        // an ending of a Korean word belongs to the same words, and what is before does not
+        let lives = "\u{AC15}\u{B0A8} \u{AC70}\u{C8FC}";
+        assert_eq!((at(&format!("{lives}\u{D569}\u{B2C8}\u{B2E4}."), lives), at(&format!("\u{C2E0}{lives}"), lives)), (1, 0));
         assert_eq!(pieces("Likes tea. Has a scar on the left hand!\nshort").len(), 3);
         assert!(pieces("Likes tea").is_empty());
         // eight letters of Hangul and a space
