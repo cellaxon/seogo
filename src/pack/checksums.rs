@@ -52,7 +52,7 @@ pub fn of(files: &[File]) -> Checksums {
 
 /// The files that are not what this `checksums.json` says. None: it cannot be read.
 pub fn changed(says: &[u8], now: &Checksums) -> Option<Vec<String>> {
-    let says: Checksums = serde_json::from_slice(says).ok()?;
+    let says: Checksums = serde_json::from_slice(says.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(says)).ok()?;
     if says.format != FORMAT {
         return None;
     }

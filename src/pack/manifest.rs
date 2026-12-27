@@ -606,7 +606,7 @@ fn is_language(t: &str) -> bool {
 fn is_https(t: &str) -> bool {
     let host = t.strip_prefix("https://").map(|r| r.split(['/', '?', '#']).next().unwrap_or(""));
     host.is_some_and(|h| h.contains('.') && !h.starts_with('.') && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')))
-        && t.bytes().all(|b| b.is_ascii_graphic())
+        && t.bytes().all(|b| b.is_ascii_graphic() && !b"<>[]\"\\".contains(&b))
 }
 
 #[cfg(test)]

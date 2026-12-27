@@ -206,7 +206,8 @@ fn look_at(names: &[Name], zip: bool) -> (String, Vec<Found>) {
         found.push(too_many());
     }
     let mut seen: HashMap<String, (String, bool)> = HashMap::new();
-    for n in names {
+    // (the name of the one folder that everything is in says nothing)
+    for n in names.iter().filter(|n| !n.folder || format!("{}/", n.path) != top) {
         let path = within(n);
         found.extend(what_is_it(&path, n.folder));
         if passed_over(&path) {
@@ -290,15 +291,18 @@ const RUNS: &[&str] = &[
 /// What a name alone says. `people/<key>/` is a name that the list gives.
 fn what_is_it(path: &str, folder: bool) -> Option<Found> {
     let parts: Vec<String> = path.split('/').map(str::to_lowercase).collect();
-    let key = |i: usize| i == 1 && parts[0] == "people" && parts.len() > 2;
+    let key = |i: usize| i == 1 && parts[0] == "people" && (folder || parts.len() > 2) && manifest::is_key(&parts[1]);
     if parts.iter().enumerate().any(|(i, p)| !key(i) && NOT_FOR_OTHERS.contains(&p.as_str())) {
         return Some(Found::new(Rule::NotForOthers, path, "a pack has no memories, nothing about the user, no rules and no settings"));
     }
-    if folder || super::place(path).is_some() {
+    if super::place(path).is_some() || (folder && key(parts.len() - 1)) {
         return None;
     }
     if crate::files::private(path) {
         return Some(Found::new(Rule::SecretFile, path, "files with this name usually hold a secret"));
+    }
+    if folder {
+        return None;
     }
     let ending = parts.last().and_then(|p| p.rsplit_once('.')).map_or("", |(_, e)| e);
     (!passed_over(path) && RUNS.contains(&ending)).then(|| Found::new(Rule::Executable, path, "a pack has nothing that can be run"))

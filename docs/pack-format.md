@@ -55,6 +55,7 @@ tidewater-lane/
 - What a computer adds by itself is passed over: files and folders whose name begins with a dot, and, in any capitals, `__MACOSX`, `Thumbs.db` and
   `desktop.ini`. It is no part of the pack. seogo names what begins with a dot, except `.DS_Store`, `._*`, `.gitignore`, `.gitattributes` and the `.git` of a folder.
   `.git` in a zip, `.seogo` and files that usually hold a secret (`.env`) are refused.
+  What is passed over is not looked at any further: seogo never writes it anywhere. It is still in the zip, so do not hand the zip on as it is because seogo has checked it.
 
 A repository may hold several packs, each in a folder of its own.
 
@@ -96,7 +97,7 @@ When you give away a changed pack of somebody else, give it an `id` and an `[aut
 | key | | |
 |---|---|---|
 | `name` | must be there when `[author]` is | up to 80; a made-up name is fine |
-| `url` | | an address that begins with `https://`, up to 300 |
+| `url` | | an address that begins with `https://`, up to 300, without `< > [ ] " \` |
 
 There is no key for an e-mail address. seogo shows the author as *written there, not checked*: anybody can write any name.
 
@@ -192,9 +193,9 @@ Markdown will do. Write names out as they are; when a person gets another name s
 
 - HTML, which is every `<` with a letter `a-z`, `/`, `!` or `?` right behind it (write `NAME`, not `<name>`)
 - pictures, which is every `![`
-- links to anything but `https://` and `http://`, and links that show another address than they open
+- links to anything but `https://` and `http://`, and links that show another address than they open (a word in the place of an address, as in a play: `[Sora](smiling)`, is only shown)
 
-**In no text of a pack, `README.md` and `LICENSE` too:** [hidden characters](#what-is-refused) and secrets.
+**In no text that is read, `README.md` and `LICENSE` too:** [hidden characters](#what-is-refused) and secrets. A text that is left out, up to 1 MB, is looked through for secrets only.
 
 ## Pictures
 
@@ -218,7 +219,7 @@ The usual name is `<id>.seogo-pack.zip`, and with two languages `<id>-<language>
 |---|---|
 | the zip | 50 MB |
 | all files together, unpacked | 100 MB |
-| files, with those that are left out; in a zip, everything in it counts | 500 |
+| files, with those that are left out; in a zip, everything in it but folders counts | 500 |
 | `pack.toml`, `checksums.json` | 1 MB each |
 | a text | 64 KB |
 | a picture | 10 MB, 24 million pixels, 16,383 on a side |
@@ -239,7 +240,9 @@ One of these stops the whole pack. seogo says which file, which line and why, an
   In `pack.toml`, `PROFILE.md` and `NOTES.md` also HTML, pictures, and the links named [above](#profilemd-and-notesmd).
   Fine are: the joiner and the sign for colour in an emoji, the joiners inside words of languages that need them, such as Persian, Hindi or Sinhala, and a byte order mark
   at the very start of a file. The flags of England, Scotland and Wales are made of tag characters and are refused.
-- **Something could be run:** programs and scripts, by their name or by their first bytes; a file that is something else than its name says.
+  In `README.md` and `LICENSE` a form feed is fine too: the texts of GNU licenses have it.
+- **Something could be run:** programs and scripts, by their name or by their first bytes; a program or script that is called something else; a file that is called a picture and is none, or is one of the other kinds
+  (a PNG that is called `.webp`). A picture of a kind that no pack has, such as HEIC or GIF, is only left out, whatever it is called.
 - **Paths:** out of the folder, links, names that Windows cannot have, two names that are the same in small letters and Unicode NFC.
 - **The zip is not a plain one,** or is over a limit other than that of one picture.
 
@@ -250,7 +253,7 @@ to ignore or to hide something. **A check that finds nothing does not mean that 
 
 - **`seogo-pack/1` is read by every later seogo.**
 - `format` and `needs` are looked at before everything else. In any table, either of them is refused: it was meant for the top.
-- **What a reader does not know is left out**, and its name is shown: a key, a file, a value of `uses` or `made`. The rules for the form and the length of a text do not count for it;
+- **What a reader does not know is left out**, and its name is shown: a key, a file, a value of `uses` or `made`. The rules for the form and the length of a text do not count for it, except that a value of `uses` has at most 40 characters;
   those about secrets and hidden characters do. So later versions of seogo may add such things to `/1`, and an older one still reads the pack.
   A typo looks the same: look at what `seogo pack check` says was left out.
 - The limits and the forms on this page stay as they are in `/1`. A pack that goes beyond them has a name in `needs`.

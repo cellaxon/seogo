@@ -204,7 +204,7 @@ impl Entry {
         // what Unix says that it is, and the mark of Windows for links
         let (unix, dos) = (u32_at(b, 38) >> 28, u32_at(b, 38) & 0xFFFF);
         let special = !matches!(unix, 0 | 0o4 | 0o10) || dos & 0x400 != 0;
-        if (method == 0 && packed != bytes) || (folder && bytes != 0) || (!folder && unix == 0o4) {
+        if (method == 0 && packed != bytes) || (folder && (bytes != 0 || packed > 2)) || (!folder && unix == 0o4) {
             return Err(Found::new(Rule::ZipMismatch, &name, "the list of the zip contradicts itself"));
         }
         let entry = Entry { name, raw, folder, special, flags, method, crc: u32_at(b, 16), packed: packed.into(), bytes: bytes.into(), at: at.into() };
@@ -266,9 +266,6 @@ impl Entry {
 /// it (Info-ZIP), or be in the letters of an old PC; those are only shown, for nothing that a
 /// pack has is called so.
 fn name_of(raw: &[u8], flags: u16, mut extra: &[u8]) -> String {
-    if let Ok(t) = std::str::from_utf8(raw) {
-        return t.into();
-    }
     while flags & (1 << 11) == 0 && extra.len() >= 4 {
         let len = usize::from(u16_at(extra, 2)).min(extra.len() - 4);
         let (field, rest) = extra[4..].split_at(len);
@@ -281,5 +278,9 @@ fn name_of(raw: &[u8], flags: u16, mut extra: &[u8]) -> String {
         }
         extra = rest;
     }
-    raw.iter().map(|b| if b.is_ascii() { char::from(*b) } else { '\u{FFFD}' }).collect()
+    if let Ok(t) = std::str::from_utf8(raw) {
+        return t.into();
+    }
+    // (each byte another letter, for two names of the same length are two names)
+    raw.iter().map(|b| if b.is_ascii() { char::from(*b) } else { char::from_u32(0xE000 + u32::from(*b)).unwrap_or('\u{FFFD}') }).collect()
 }

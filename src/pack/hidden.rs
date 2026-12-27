@@ -30,7 +30,8 @@ fn put(out: &mut String, c: char, lines: bool) {
     match c {
         '\n' | '\t' if lines => out.push(c),
         '\t' => out.push(' '),
-        c if c.is_control() || class(c) != Class::Seen => out.push_str(&format!("[U+{:04X}]", c as u32)),
+        // (what a private character looks like, only its font knows)
+        c if c.is_control() || class(c) != Class::Seen || matches!(c, '\u{E000}'..='\u{F8FF}') => out.push_str(&format!("[U+{:04X}]", c as u32)),
         c => out.push(c),
     }
 }
@@ -62,6 +63,11 @@ fn emoji(c: char) -> bool {
     matches!(c as u32, 0x23 | 0x2A | 0x30..=0x39 | 0xA9 | 0xAE | 0x203C | 0x2049 | 0x20E3 | 0x2100..=0x214F | 0x2190..=0x2BFF | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F000..=0x1FAFF)
 }
 
+/// Emoji only as the picture of a key: 1, # and *.
+fn plain(c: char) -> bool {
+    matches!(c, '0'..='9' | '#' | '*')
+}
+
 /// Scripts whose letters change with their neighbours, so that a joiner is a part of the spelling.
 fn joins(c: char) -> bool {
     matches!(c as u32, 0x0600..=0x0DFF | 0x0F00..=0x109F | 0x1780..=0x18AF | 0xA840..=0xA87F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC | 0x10A00..=0x11FFF | 0x1E900..=0x1E95F)
@@ -76,11 +82,12 @@ pub fn find(text: &str) -> Vec<(usize, char)> {
         match class(all[i]) {
             Class::Seen => false,
             Class::Never => true,
-            Class::Colour => !is(before, emoji),
+            Class::Colour => !is(before, emoji) || (is(before, plain) && !is(Some(i + 1), |c| c == '\u{20E3}')),
             Class::Joiner => {
                 // (the emoji before it, over the sign for its colour)
                 let coloured = is(before, |c| class(c) == Class::Colour) && is(i.checked_sub(2), emoji);
-                let picture = all[i] == '\u{200D}' && (coloured || is(before, emoji)) && is(Some(i + 1), emoji);
+                let picture =
+                    all[i] == '\u{200D}' && (coloured || is(before, emoji)) && is(Some(i + 1), emoji) && !is(before, plain) && !is(Some(i + 1), plain);
                 !(picture || is(before, joins))
             }
         }

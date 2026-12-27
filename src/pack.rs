@@ -127,11 +127,30 @@ pub struct Opened {
 pub fn open(from: &Path, who: Use, settings: &Settings) -> Result<Opened, String> {
     let mut found = Vec::new();
     let pack = files::read(from).and_then(|f| through(f, who, settings, &mut found))?;
+    let with: BTreeSet<String> = found.iter().filter(|f| f.rule == Rule::Secret).map(|f| f.file.clone()).collect();
     few(&mut found);
+    no_secret_in(&mut found, &with, settings);
     // in the order of the files, but first what matters most
     found.sort_by_key(|f| (f.rule.verdict(who) != Verdict::Refuse, f.rule != Rule::Nobody));
     let pack = pack.filter(|_| !refuses(&found, who));
     Ok(Opened { pack, found, who })
+}
+
+/// No answer repeats a secret, whatever was found and whoever wrote about it: of a file with one no
+/// line is shown (a private key goes on in the next lines), and nothing else that looks like one.
+/// `with`: the files with one.
+fn no_secret_in(found: &mut [Found], with: &BTreeSet<String>, settings: &Settings) {
+    let hide = |t: &mut String| {
+        if look::secret(t, settings).is_some() {
+            *t = "[it looks like a secret and is not shown]".into();
+        }
+    };
+    for f in found {
+        if with.contains(&f.file) {
+            f.text = None;
+        }
+        [Some(&mut f.file), Some(&mut f.what), f.key.as_mut(), f.text.as_mut()].into_iter().flatten().for_each(hide);
+    }
 }
 
 /// Most findings of one kind that are named. The rest is counted: an answer is for reading, and a
@@ -189,7 +208,16 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
     let mut texts = BTreeMap::new();
     let mut pictures: Vec<(&files::File, String, Shows)> = Vec::new();
     let mut nobody = BTreeSet::new();
+    // what is left out is in the pack all the same, and whoever made it may give it away
+    let secret = |text: &str| look::secret(text, settings).map(|(name, at)| (format!("it looks like a secret ({name})"), look::Lines::of(text).at(at).0));
+    let secret_in = |f: &files::File| {
+        let text = std::str::from_utf8(&f.data).ok().filter(|t| t.len() <= MOST_LIST)?;
+        secret(text).map(|(what, line)| Found::new(Rule::Secret, &f.path, what).line(line))
+    };
     for f in &files {
+        if let Some((what, _)) = secret(&f.path) {
+            found.push(Found::new(Rule::Secret, &f.path, format!("the name of a file: {what}")));
+        }
         if files::runs(&f.data) {
             found.push(Found::new(Rule::Executable, &f.path, "it begins like a program or a script"));
             continue;
@@ -199,6 +227,7 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
             && list.manifest.is_some()
             && !keys.contains(key.as_str())
         {
+            found.extend(secret_in(f));
             if nobody.insert(key.clone()) {
                 let what = format!("nobody in pack.toml has the key {key}, so all of this folder is left out. Is it a typo?");
                 found.push(Found::new(Rule::Nobody, &format!("people/{key}"), what));
@@ -206,7 +235,8 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
             continue;
         }
         match at {
-            Some(Place::List | Place::Checksums) => {}
+            Some(Place::List) => {}
+            Some(Place::Checksums) => found.extend(secret_in(f)),
             Some(Place::ForPeople) => {
                 if let Some(t) = text_of(f, MOST_TEXT, found) {
                     found.extend(look::through(&t, &f.path, 1, None, Depth::ForPeople, settings));
@@ -219,18 +249,21 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
                 }
             }
             Some(Place::Picture(key, shows)) => pictures.push((f, key, shows)),
-            None => found.push(match crate::convert::is_picture(&f.data) {
-                true => Found::new(
-                    Rule::PictureKind,
-                    &f.path,
-                    "it is left out: pictures are WebP, PNG or JPEG, called portrait, reference-1 to -5 or picture-1 to -20",
-                ),
-                false => Found::new(Rule::UnknownFile, &f.path, "it is left out: a pack has no such file"),
-            }),
+            None => {
+                found.extend(secret_in(f));
+                found.push(match crate::convert::is_picture(&f.data) {
+                    true => Found::new(
+                        Rule::PictureKind,
+                        &f.path,
+                        "it is left out: pictures are WebP, PNG or JPEG, called portrait, reference-1 to -5 or picture-1 to -20",
+                    ),
+                    false => Found::new(Rule::UnknownFile, &f.path, "it is left out: a pack has no such file"),
+                })
+            }
         }
     }
     let Some(mut manifest) = list.manifest else { return Ok(None) };
-    rights(&manifest, &files, &pictures, found);
+    rights(&manifest, &pictures, found);
     let pictures = look_at(pictures, found);
     // (it takes time, so only for a pack that may be used)
     let pictures = if refuses(found, who) { Vec::new() } else { clean(pictures, found)? };
@@ -277,7 +310,7 @@ fn compare(files: &[files::File], now: &checksums::Checksums, found: &mut Vec<Fo
 }
 
 /// Whose all of it is.
-fn rights(m: &Manifest, files: &[files::File], pictures: &[(&files::File, String, Shows)], found: &mut Vec<Found>) {
+fn rights(m: &Manifest, pictures: &[(&files::File, String, Shows)], found: &mut Vec<Found>) {
     let mut say = |key: &str, what: &str| found.push(Found::new(Rule::Rights, manifest::FILE, what).key(key));
     if m.author.is_none() {
         say("author", "it does not say who made the pack");
@@ -291,9 +324,11 @@ fn rights(m: &Manifest, files: &[files::File], pictures: &[(&files::File, String
             _ => say("pictures", &format!("it does not say who made {} and how", f.path)),
         }
     }
-    for (i, p) in m.pictures.iter().enumerate().filter(|(_, p)| !files.iter().any(|f| f.path == p.file)) {
+    let known = |file: &str| pictures.iter().any(|(f, ..)| f.path == file);
+    for (i, p) in m.pictures.iter().enumerate().filter(|(_, p)| !known(&p.file)) {
         found.push(
-            Found::new(Rule::PictureMissing, manifest::FILE, format!("it is left out: there is no file {}", p.file)).key(&format!("pictures[{}].file", i + 1)),
+            Found::new(Rule::PictureMissing, manifest::FILE, format!("it is left out: {} is no picture in this pack, or a pack has no place for it", p.file))
+                .key(&format!("pictures[{}].file", i + 1)),
         );
     }
 }

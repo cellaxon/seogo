@@ -37,7 +37,7 @@ lazy!(LINK, r"\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\(\s*<?\s*([^\s)>]*)");
 // [text][name], [name][] and [name]
 lazy!(LINK_BY_NAME, r"\[((?:[^\[\]\\]|\\.)+)\](?:\[([^\[\]]*)\])?");
 // [name]: address "title", which is not shown itself
-lazy!(NAMED, r#"^(?:[ \t>*+-]|\d+[.)])*\[([^\[\]]+)\]:\s*<?([^\s>]+)>?(?:[ \t]+["'(].*["')])?[ \t]*\r?$"#);
+lazy!(NAMED, r#"^(?:[ \t>*+-]|\d+[.)])*\[((?:[^\[\]\\]|\\.)+)\]:\s*<?([^\s>]+)>?(?:[ \t]+["'(].*["')])?[ \t]*\r?$"#);
 lazy!(DATA, r"\bdata:[a-z]+/[a-z0-9.+-]+[;,]");
 lazy!(ADDRESS, r"^\W*(?:https?://)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:[:/?#]\S*)?\W*$");
 lazy!(WEB, r"^https?://(?:[^/@\s]*@)?(?:www\.)?([^/:?#\s]+)");
@@ -78,11 +78,11 @@ const MOST_OF_A_KIND: usize = 10;
 /// `more`: patterns of a folder for its own secrets.
 pub fn through(text: &str, file: &str, first: usize, key: Option<&str>, depth: Depth, more: &crate::config::Settings) -> Vec<Found> {
     let mut l = Looker { text, lines: Lines::of(text), file, first, key, out: Vec::new(), seen: HashSet::new(), count: HashMap::new() };
-    l.controls();
+    l.controls(depth);
     for (at, c) in hidden::find(text) {
         l.add(Rule::Hidden, at, format!("a character that cannot be seen (U+{:04X})", c as u32), true);
     }
-    if let Some((name, at)) = crate::secrets::look(text, more) {
+    if let Some((name, at)) = secret(text, more) {
         l.add(Rule::Secret, at, format!("it looks like a secret ({name})"), false);
     }
     for (re, what) in [(&EMAIL, "an e-mail address"), (&PHONE, "a telephone number"), (&PERSON, "the number of a person")] {
@@ -124,6 +124,19 @@ impl Lines {
     }
 }
 
+/// The first secret, also one that a hidden character parts.
+pub(super) fn secret(text: &str, more: &crate::config::Settings) -> Option<(String, usize)> {
+    let found = crate::secrets::look(text, more);
+    let hidden: HashSet<usize> = if found.is_some() { HashSet::new() } else { hidden::find(text).into_iter().map(|(at, _)| at).collect() };
+    if hidden.is_empty() {
+        return found;
+    }
+    let seen: Vec<(usize, char)> = text.char_indices().filter(|(at, _)| !hidden.contains(at)).collect();
+    let bare: String = seen.iter().map(|(_, c)| c).collect();
+    let (name, at) = crate::secrets::look(&bare, more)?;
+    Some((name, seen[bare[..at].chars().count()].0))
+}
+
 struct Looker<'a> {
     text: &'a str,
     lines: Lines,
@@ -150,8 +163,8 @@ impl Looker<'_> {
         let line = self.text[start..].lines().next().unwrap_or("");
         let mut f = Found::new(rule, self.file, what).line(self.first + number - 1);
         f.key = self.key.map(Into::into);
-        // no line with a secret is shown, whatever else is in it
-        if show && crate::secrets::look(line, &Default::default()).is_none() {
+        // (whether the line may be shown is said in one place: `no_secret_in` of a pack)
+        if show {
             // the place itself, also in a long line
             let from = line[..at - start].char_indices().rev().nth(40).map_or(0, |(i, _)| i);
             f = f.text(&line[from..]);
@@ -168,9 +181,9 @@ impl Looker<'_> {
         }
     }
 
-    fn controls(&mut self) {
+    fn controls(&mut self, depth: Depth) {
         for (at, c) in self.text.char_indices() {
-            let fine = matches!(c, '\n' | '\t') || (c == '\r' && self.text[at + 1..].starts_with('\n'));
+            let fine = matches!(c, '\n' | '\t') || (c == '\u{C}' && depth == Depth::ForPeople) || (c == '\r' && self.text[at + 1..].starts_with('\n'));
             if c.is_control() && !fine {
                 self.add(Rule::NotText, at, format!("a control character (U+{:04X})", c as u32), true);
             }
@@ -185,8 +198,15 @@ impl Looker<'_> {
             named.entry(c[1].trim().to_lowercase()).or_insert_with(|| c[2].to_string());
         }
         for (at, to) in all {
-            if !WEB.is_match(&to) {
+            if WEB.is_match(&to) {
+                continue;
+            }
+            // [Sora](smiling) and [Sora]: hello! are lines of a play, and no address
+            let word = to.trim_end_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '/' | '#' | ':'));
+            if to.is_empty() || word.contains([':', '/', '\\', '.', '#', '%', '&', '?']) {
                 self.add(Rule::LinkAddress, at, "a link that opens no web page: only https:// and http:// are fine", true);
+            } else {
+                self.add(Rule::Look, at, "some programs take this for a link and do not show all of it", true);
             }
         }
         for c in LINK.captures_iter(self.text) {
