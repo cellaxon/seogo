@@ -792,12 +792,9 @@ fn what_is_not_in_it_is_said() {
     std::fs::create_dir_all(&far).unwrap();
     std::fs::copy(at("resources.jsonl"), far.join("resources.jsonl")).unwrap();
     assert!(dir_link(&pc.at("w/village"), &pc.at("way")) && dir_link(&far, &at("door")));
-    let mut ways = vec![(at("resources.jsonl"), true), (pc.at("way/resources.jsonl"), true), (at("door/resources.jsonl"), false)];
+    let ways = [(at("resources.jsonl"), true), (pc.at("way/resources.jsonl"), true), (at("door/resources.jsonl"), false)];
     #[cfg(windows)]
-    {
-        ways.push((at("resources.jsonl").display().to_string().to_uppercase().into(), true));
-        ways.push((short(&at("resources.jsonl")), true));
-    }
+    let ways = ways.into_iter().chain([(at("resources.jsonl").display().to_string().to_uppercase().into(), true), (short(&at("resources.jsonl")), true)]);
     for (n, (way, is_in)) in ways.into_iter().enumerate() {
         let path = way.display().to_string().replace('\\', "/");
         std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{path:?}"))).unwrap();
@@ -810,7 +807,9 @@ fn what_is_not_in_it_is_said() {
 /// Another way to a folder (a junction on Windows needs no rights).
 fn dir_link(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
-    return std::os::unix::fs::symlink(target, link).is_ok();
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
     #[cfg(windows)]
     {
         // (cmd takes a / for the beginning of an option)
