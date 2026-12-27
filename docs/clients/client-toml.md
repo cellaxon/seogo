@@ -21,7 +21,7 @@ room_token_file = "%APPDATA%/seogo/rooms/support.token"   # this room's write to
   that need JSON.
 * `seogo bundle --with-room-token` appends the room and its token as an HTML
   comment, so an agent can pass them to write tools. Use it only where the
-  client keeps the transcript local. There is no record of anybody using this way.
+  client keeps the transcript local. Not tested.
 * Room tokens: `seogo token --room <name>` creates or prints a room's token
   (rooms must be listed in `[[permissions.rooms]]`). Save it to the file named
   by `room_token_file`.

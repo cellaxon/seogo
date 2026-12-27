@@ -1,7 +1,7 @@
 # Codex
 
-**Only the connection is tested:** getting the texts of a room and searching memories (2026-12-18, Codex 0.178, with the code on the way to
-seogo 0.1.0). The rest of this page is not tested. See [what works where](README.md#what-works-where).
+**Only the connection is tested:** getting the texts of a room and searching memories over the shared HTTP server (2026-12-18, Codex 0.178,
+with the code on the way to seogo 0.1.0). The rest of this page is not tested. See [what works where](README.md#what-works-where).
 
 [adapters/codex/config.toml](../../adapters/codex/config.toml) shows both
 forms for `[mcp_servers.seogo]`: stdio (`command`/`args`, no token) or the

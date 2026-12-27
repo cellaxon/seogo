@@ -16,7 +16,7 @@ Start with [Start in Orca](#start-in-orca). For another tool, first see [what wo
 
 From nothing to a first conversation, in four steps. They need seogo 0.5.0 or newer.
 [Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people, their rooms and what they know.
-For other tools, see [Quick start](#quick-start) below.
+For other tools, first see [Orca and other tools](#orca-and-other-tools), then [Quick start](#quick-start), both below.
 
 **1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot** → **Start from scratch**. Name it `helper`.
 In the box *Who it is and what it does*, write one sentence, like "Helps me with my projects." Check that it runs on this
