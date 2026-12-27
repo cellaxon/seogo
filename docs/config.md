@@ -709,7 +709,7 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 
 #### A pack of somebody else
 
-A [pack](pack-format.md) is a made-up world with its people and rooms, as a folder or a zip. Two ways to take one in:
+A [pack](pack-format.md) is a made-up world with its people and rooms, as a folder, a zip or a folder in a public repository on GitHub. Two ways to take one in:
 
 ```sh
 seogo pack import tidewater.zip --into my-village   # a new folder (or: seogo init my-village --pack tidewater.zip)
@@ -747,7 +747,59 @@ for `node_end` (as `seogo init` makes it) the undo asks too.
 A new folder is made beside its place, checked as `seogo check` does it, and then gets its name: it is there as a whole or not at all. It takes `--lang` (else the language of the pack), `--access` (else `full`) and `--memory`;
 with `init` also the other options, but not those about the world. Its place has to be free or an empty folder, and not in another seogo folder.
 
+**An address** is `https://github.com/<owner>/<repository>`, or `.../tree/<branch>/<folder>` for a folder in it. Nothing else is taken, and nothing that needs a login. seogo asks GitHub which commit the branch is at and gets the files of that
+commit with `curl`: at most 50 MB for the whole repository, in at most 2 minutes. The answer and `_from_pack` have the address with the commit (`source`). The command does this, not the server. From then on it is like a file that you downloaded:
+the same checks, and the same code before anything comes in.
+
 When a server runs for the folder, the command hands the work to it. It has to be of this version: restart it after an upgrade.
+
+When a fact of the world was in two packs, and one of these was taken in, undone and brought back by an undo of the undo, the undo of the other one archives the fact for both. Write it down again then.
+
+#### A pack for others
+
+```sh
+seogo pack export --people Sora,Ben --author "Little Lighthouse" --license CC-BY-4.0
+```
+
+Without `--people`, `--room` or `--world-only` everybody who works is in it, with the rooms and the world. The first call makes nothing. It shows everything that would be in the pack, asks for what is open (`needs`, answered with `--set`), writes the
+whole text into a file for you to read, and gives a code; the same command with `--confirm <code>` writes `<home>/seogo-packs/<id>.seogo-pack.zip`, or `--to <file or folder>`. A file that is there is never replaced, and no pack is written into a seogo folder.
+
+- **In a pack are only:** names, roles, emoji, ways to talk and other names, the texts of people (`PROFILE.md`, `NOTES.md`), what a room is for, pictures, and the facts about the world. Each fact is shown.
+- **Never in it:** memories of people or about you, private memories, rules, settings, tokens. The finished file is opened again and checked as an import does it, and searched for what is in your memories. When a text of a person repeats
+  something about you, nothing is made.
+- **Pictures** lose the place, the camera and the time. seogo asks whether they are drawn, made by a program, or photos; a photo comes in only when you name it (`--photos <id>`).
+- Before you give it away: a real person has to agree, and a character out of somebody else's work is not yours to give. seogo asks, and cannot know.
+- **`.seogo/pack-map.toml`:** in a folder that you built yourself seogo may ask which type is that of the people, or which file is the profile (`--map profile=CARD.md`). It keeps the answers there. Nothing else is in the file, older versions pass over it, and it can go to your
+  other PCs with git.
+
+#### Backups
+
+```sh
+seogo backup                                    # the whole folder
+seogo backup --people Sora,Ben                  # only them, with their memories
+seogo restore <backup> --into <new folder>      # everything, as a new folder
+seogo restore <backup> --people Sora            # Sora, into the folder you are in
+```
+
+**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It asks nothing, because it is one new file on your PC. It works while the server runs, and nobody has to wait for large pictures.
+
+- In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this PC, and what was left out and why.
+- Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
+- `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
+- **Private memories stay out, and their number is said.** `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
+- **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
+
+**`seogo restore`** always shows first what would happen and gives a code, as with a pack.
+
+- **The whole folder comes back only as a new one.** No command replaces a folder that is in use. Afterwards `seogo setup` prepares it, and rooms get new tokens. No command of its `.seogo/setup.toml` runs before you say so there. Its port is that of the old folder: when both are used,
+  change one.
+- **`--people` brings people into the folder you are in**, also out of a backup of everything. Who is missing here comes back with the same number, or with the next free one when somebody else has it. Whoever left is asked about (`--back yes`, or `no` for only what is missing of them). For whoever is here, missing
+  texts, pictures and memories come in.
+- **What is here stays.** Texts that are not the same are shown, and only `--take <path>` puts in the one of the backup (`--take all` for every one of them). Of a memory that both have, the later version stays, and what was archived here stays archived.
+- **Private memories** come from their own file: `seogo restore <that file>` in a folder that has private memory for these owners. What was deleted for good here, or in the folder that the backup was made of when that is still on this PC, does not come back.
+  On another PC seogo cannot know what was deleted there.
+- One `workspace_undo` takes all of it back, for 7 days: people who came are people who left, their files stay, and memories are archived or as they were.
+- seogo remembers which backups this PC made. **For every other one it says so:** a backup has rules and settings that agents will follow, so open none of somebody you do not trust.
 
 #### Faces above the answers
 

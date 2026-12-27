@@ -22,6 +22,7 @@ seogo is pre-1.0. Until 1.0:
   - `<folder>-<hash>.panel.toml` in the config folder of a PC (the panel of people): `schema_version = 1`. Versions before 0.5.0 do not read it.
   - packs: `format = "seogo-pack/1"` in `pack.toml`, `seogo-checksums/1` in `checksums.json`. Every later seogo reads them, and an older one leaves out what it
     does not know and names it: [pack-format.md](pack-format.md#versions). Versions before 0.6.0 know no packs.
+  - backups: `format = "seogo-backup/1"` in `backup.toml` ([pack-format.md](pack-format.md#a-backup-is-no-pack)). Every later seogo reads them.
   - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
@@ -138,9 +139,10 @@ Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
 | setting or argument | where | shared |
 |---|---|---|
 | `_from_pack` in a line of an event log and of the registry | files of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
-| `after` in `.seogo/local/rename-<number>.json` | the state of this PC | no; without it the file is about a change of a name |
+| `after` and `swaps` in `.seogo/local/rename-<number>.json` | the state of this PC | no; without `after` the file is about a change of a name |
+| `.seogo/pack-map.toml` ([what for](config.md#a-pack-for-others)) | file of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
 | `<!-- seogo:faces -->`, `<!-- seogo:no-faces -->`, `<!-- seogo:chosen -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.5.0 and 0.4.0 |
-| `seogo pack import`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
+| `seogo pack import`, `seogo pack export`, `seogo backup`, `seogo restore`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -174,6 +176,9 @@ answers `invalid_argument` (unknown field).
 program, in markdown and SQLite). An import that was ended in the middle is finished by the next write of 0.5.0 too, and its `workspace_undo` takes a whole one back; the reason that it writes into the archived facts is then
 that of a change of a name, and it also archives a fact that somebody changed since. 0.5.0 puts no faces above answers. The section that seogo 0.6.0 wrote into the instructions
 of a bot has a newer version; 0.5.0 leaves it as it is (`newer`). The folder `pack/` in the state folder of the PC and `.seogo/local/pack/` can stay or be deleted.
+
+A folder that `seogo restore` made is one like every other for 0.5.0 (tested with the released program). 0.5.0 cannot read a backup: put it back with 0.6.0 before you go, or unpack the zip and take the files out of `workspace/`. When a `seogo restore --people` was ended in the
+middle, run `seogo check` with 0.6.0 first: 0.5.0 would bring the missing memories, but not the newer versions of those that are here.
 
 ### Going back from 0.5.0 to 0.4.0
 

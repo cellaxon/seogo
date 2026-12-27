@@ -643,6 +643,10 @@ that person (what the ledger says they are called, else the whole name: a surnam
   locked while somebody works, says which half-made folder may be removed by the next call.
 - The second call of an import trusts nothing of the first: it opens and checks the pack again, and writes the bytes that it has checked itself. The code is made from the plan, so it is another one when the pack, the choices or
   the folder are not the same. Taking a pack in is no MCP tool: an agent runs the command, which a person can see, and the command goes to the running server through `POST /call`.
+- An export fills a type that has no place for memories, rules, settings or tokens, so none can slip in. The finished file goes through the check of an import and a search for the texts of memories before it gets its name. A backup is another format on purpose, and
+  its list with the hashes comes last, so a file that was cut off is never taken for a whole one. Both are written under another name and then renamed, and hold the write lock only while they copy the texts.
+- A restore into a folder in use is an import with other rules: the same plan, the same transaction, the same record. A whole folder is only ever put in a new place.
+- A pack from GitHub (`pack/github.rs`) is fetched with `curl` by the command, never by the server: the branches from the address that git itself asks, then the zip of one commit. No git is run, so no login of this PC is used.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
 - What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.

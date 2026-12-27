@@ -291,6 +291,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   or a video as it is, with your description. The original stays where it is. Needs a place for new files in `seogo.toml`. [How](docs/config.md#keeping-a-photo).
 - **A new name, everywhere** — give a person or a room another name, and it changes in the texts, folders, photos and memories
   at once. You see every place first, and it can be undone. [How](docs/config.md#changing-a-name).
+- **Packs and backups** — give people and their world to somebody else as one file, without your memories, or take in the pack of somebody else. And keep a backup of the whole folder, memories too, for
+  yourself. [Packs](docs/config.md#a-pack-of-somebody-else), [backups](docs/config.md#backups).
 - **Call by face** — in Orca, the people of your folder can be in the right sidebar. A click on a face calls that person in the
   chat of the room you chose. [How](docs/clients/orca.md#the-people-beside-the-chats).
 - **Several PCs** — the server can fetch what your other PCs pushed, every 30 minutes for example. It is off until you turn it on,
@@ -319,6 +321,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   memory add|list|search|review|upgrade|pending   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]] [--receive]
   setup [--apply [--yes | --plan <code>]] [--recheck] [--receive <minutes>|off]   doctor [--format text] [--fix]   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]   rename <id>   summary   guide [topic]   flush
+  pack check|import|export   backup [--people WHO] [--private]   restore <backup> --into DIR | --people WHO
   approve [<code>]   call <tool> --json ARGS [--direct]   init [DIR]   service install|uninstall
 ```
 

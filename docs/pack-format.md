@@ -3,10 +3,10 @@
 A **pack** is a made-up world, its people and its rooms, for others to put into their own seogo folder. It is one folder with
 plain files. Zip that folder and it is one file to send; push it to GitHub and it is a pack there too.
 
-This page is all you need to make one by hand. `seogo pack check <folder or zip>` then says what is wrong with it, and where.
+`seogo pack export` makes one out of your folder ([how](config.md#a-pack-for-others)). This page is all you need to make one by hand. `seogo pack check <folder or zip>` then says what is wrong with it, and where.
 
 - A pack is **for giving away**. It has no place for memories, for facts about you, for rules or for settings, and seogo refuses
-  a pack that has them. What you keep for yourself is a backup, which is something else.
+  a pack that has them. What you keep for yourself is a [backup](#a-backup-is-no-pack), which is something else.
 - A pack is **text that somebody else's AI will follow**. So nothing in it may be hidden, and nothing in it is ever run.
 
 In short: [a small one](#the-smallest-pack), [the files](#the-files), [`pack.toml`](#packtoml), [the texts](#profilemd-and-notesmd),
@@ -212,7 +212,7 @@ The usual name is `<id>.seogo-pack.zip`, and with two languages `<id>-<language>
 - Only the two usual ways to store a file: as it is, and *deflate*. No password, no links, no zip in several parts.
 - A `./` at the beginning of a path is taken away, once: `tar -a -cf pack.zip .` writes it.
 - `Compress-Archive` of Windows PowerShell 5 writes `\` into the paths, and such a zip is refused. Explorer and PowerShell 7 are fine.
-- "Download ZIP" of GitHub gives such a file when the pack is at the top of the repository. Of a repository with several packs, unpack it and give seogo one folder.
+- "Download ZIP" of GitHub gives such a file when the pack is at the top of the repository. Of a repository with several packs, unpack it and give seogo one folder, or the [address](config.md#a-pack-of-somebody-else) of that folder.
 
 ## Limits
 
@@ -284,3 +284,21 @@ seogo writes this file when it exports a pack. It tells whether a file was damag
 - The same files have the same fingerprint, in a folder and in a zip. seogo computes it also when there is no `checksums.json`.
 - Keys in this file that a reader does not know are passed over. They do not change the fingerprint.
 - When a file is not what `checksums.json` says, seogo says so, and a person decides. **When you change an exported pack by hand, delete `checksums.json`.**
+
+## A backup is no pack
+
+`seogo backup` makes one zip, `<folder>-<date>.seogo-backup.zip`, for you alone. It has your memories, your rules and your settings, and it is not encrypted. How to make and use one: [config.md](config.md#backups).
+A backup has a format of its own, so that nobody gives one away as a pack. `seogo pack check` and `seogo pack import` refuse it by its first file, and `seogo restore` does not take a pack.
+
+| in the zip | |
+|---|---|
+| `DO-NOT-SHARE.txt` | the first file: what this is |
+| `workspace/<path>` | the files of the folder, byte for byte |
+| `memories/<owner>/<id>.md` | the memories, each as the Markdown store has them, also those of an SQLite store |
+| `backup.toml` | the last file: `format = "seogo-backup/1"`, `made`, `made_with`, `what` (`whole`, `some` or `private`), who is in it, what was missing, and in `[files]` the SHA-256 of every other file |
+
+- What is in the zip and not in `[files]`, or the other way around, or has another hash: the backup was changed or damaged, and nothing of it is used.
+- Never in it, whoever made it: `.git`, `.seogo/local/`, and any path outside of the folder.
+- Private memories are in no backup of the kinds `whole` and `some`. `private` is a file of its own, `<name>.private.seogo-backup.zip`, with nothing else in it.
+- A name in `needs` that a reader does not know, or another `format`, means that a newer seogo is needed. Other keys that it does not know are passed over.
+- Large backups have the form for large zip files (zip64). Explorer, `unzip` and `tar` open them.

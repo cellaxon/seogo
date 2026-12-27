@@ -292,6 +292,8 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
   설명과 함께 보관합니다. 원본은 제자리에 있습니다. `seogo.toml`에 새 파일을 둘 자리를 정해 두어야 합니다. [방법](docs/config.md#keeping-a-photo).
 - **이름 바꾸기** — 인물이나 방의 이름을 바꾸면 글, 폴더, 사진, 기억에 적힌 이름이 한 번에 바뀝니다. 바뀔 곳을 먼저
   보여 주고, 되돌릴 수도 있습니다. [방법](docs/config.md#changing-a-name).
+- **꾸러미와 백업** — 인물과 세계를 파일 하나로 남에게 주거나(기억은 들어가지 않습니다) 남이 만든 꾸러미를 넣을 수 있습니다. 기억까지 든 폴더 전체의
+  백업은 나만 보관합니다. [꾸러미](docs/config.md#a-pack-of-somebody-else), [백업](docs/config.md#backups).
 - **얼굴을 눌러 부르기** — Orca에서는 폴더의 인물들을 오른쪽 옆 패널에 둘 수 있습니다. 얼굴을 누르면 고른 방의 채팅에서
   그 인물을 부릅니다. [방법](docs/clients/orca.md#the-people-beside-the-chats).
 - **여러 PC에서 쓰기** — 다른 PC가 올린 것을 서버가 정한 간격(예: 30분)마다 받아 올 수 있습니다. 직접 켜야 하고, 아직
@@ -320,6 +322,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   memory add|list|search|review|upgrade|pending   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]] [--receive]
   setup [--apply [--yes | --plan <code>]] [--recheck] [--receive <minutes>|off]   doctor [--format text] [--fix]   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]   rename <id>   summary   guide [topic]   flush
+  pack check|import|export   backup [--people WHO] [--private]   restore <backup> --into DIR | --people WHO
   approve [<code>]   call <tool> --json ARGS [--direct]   init [DIR]   service install|uninstall
 ```
 
