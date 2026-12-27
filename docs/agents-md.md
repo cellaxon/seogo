@@ -63,7 +63,8 @@ pick them by id.
    `missing`, `outdated`, `modified`, `current`, `newer`, `values` or `retired`, and
    prints a diff for each outdated or modified one. Nothing is written.
 3. `seogo setup --apply` (after you confirm, or with `--yes`):
-   - no file: writes the whole template;
+   - no file: writes the whole template. The values are filled in with what the folder says: the owner of the folder as approver, the first
+     room, the rooms with a token, how an id looks, and `seogo.toml`. Change them there when others are right for you;
    - a file without seogo sections: appends them at the end, after your text;
    - `missing` sections: appended; `outdated` sections (unedited, older
      text): replaced; `current` sections with an old marker: marker refreshed;

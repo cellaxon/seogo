@@ -123,9 +123,9 @@ pub(super) fn step(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, c: 
         a.target,
         a.title,
         p.person,
-        p.say("en", "picture-in-terminal")
+        p.say(&c.lang, "picture-in-terminal")
     );
-    out.say(format!("{} {} picture", c.client, c.target), "info", p.how("en", &first));
+    out.say(format!("{} {} picture", c.client, c.target), "info", p.how(&c.lang, &first));
     out.steps.last_mut().expect("just added").shown["picture"] = json!(p.path());
 }
 

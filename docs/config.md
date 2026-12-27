@@ -695,10 +695,12 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
   made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
   samples for a folder that is in use already.
+- `--starter` says who is in the first room: `all` (Seorangi, Bori and Dduktak, the proposed answer; `yes` is the same), `one` (only Seorangi) or `no`. Seorangi answers when nobody is called, keeps the folder and offers the interview.
+  A folder without the two gets them with `seogo pack import seogo:friends-en --set bori.rooms=01 --set dduktak.rooms=01` (`friends-ko`: in Korean), or say "put Bori and Dduktak in too".
 - The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
   you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
-  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  `seogo init --preset personas --starter all --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
 - Somebody else's world, people and rooms can come in as a [pack](#a-pack-of-somebody-else).
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
@@ -746,6 +748,16 @@ A new folder is made beside its place, checked as `seogo check` does it, and the
 with `init` also the other options, but not those about the world. Its place has to be free or an empty folder, and not in another seogo folder.
 
 When a server runs for the folder, the command hands the work to it. It has to be of this version: restart it after an upgrade.
+
+#### Faces above the answers
+
+A person can answer with their small picture above the name label. The room card has a line for each speaker with a [portrait](#resources), `![<name>](<path of the small picture>)`, ready to be copied.
+
+- It is on where the text of a rule that the room gets, or the document of the room, has the comment `<!-- seogo:faces -->`, and off where it has `<!-- seogo:no-faces -->`. The room counts before the rules. New folders have the
+  first one in the rule `common`; a folder from before has none, so nothing changes there until somebody adds it.
+- In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every PC and every new chat follows them.
+- Only chats that show pictures get them: the text that `seogo setup --connect` writes for a bot says that its chats do. An agent without that sentence leaves the line out. A bot from before gets the sentence with the next `seogo setup --apply`.
+- seogo makes the picture (160 x 160, webp) on each PC in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Somebody without a portrait, or with one that cannot be read, has only the label. When this PC has chosen other pictures for its panel (`--panel-picture`), the card has those.
 
 #### The keeper
 
@@ -1268,7 +1280,8 @@ value up in `[maps.NAME]`.
 
 Committed with the workspace; holds no secrets and no absolute paths. `seogo doctor` checks a
 PC against it (and never changes anything); `seogo setup` shows the plan and `seogo setup
---apply` carries it out after confirmation. `seogo init` writes a first one. Without this file `doctor` only checks the
+--apply` carries it out after confirmation. At a terminal both say in words what they do; without one, or with `--json`, the answer is JSON
+with the text of every change. `seogo init` writes a first one. Without this file `doctor` only checks the
 workspace.
 
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
@@ -1565,7 +1578,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 |---|---|
 | `--connect <client>=<name>` | Give this one the tools of the workspace and a section in its instructions. `none`: no connection. Takes back what an earlier one wrote, and `seogo setup` does not ask again. |
 | `--home-room <room>` | The room its main chat belongs to, by name or id. Needed only when the workspace has several rooms. |
-| `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
+| `--lang en\|ko` | The language of the section and of what the command says. Default: the one of the connection from before, `SEOGO_LANG`, else the one the rooms of the folder are written in. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room (named here by its name or number) as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
 | `--open-chats` | The same for every room that has no chat, one after another. The plan starts with their number: **in each chat the agent answers once**, and that is usage. It stops at the first that fails; the same command again goes on and leaves out what is open. Rooms that ended are left out. |

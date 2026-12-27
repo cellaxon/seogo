@@ -413,6 +413,7 @@ impl Chosen {
 pub fn bundle_chosen(ws: &Workspace, req: &bundle::Request, ask: &Ask) -> Result<Chosen, String> {
     let s = snap(ws)?;
     let kept = crate::resolve::warning(&ws.root).map(|w| format!("> {w}\n\n")).unwrap_or_default();
+    let req = &bundle::Request { faces: Some(&ws.root), ..*req };
     crate::calllog::phase("bundle.render", || {
         let Some(choice) = crate::speaker::choose(&s.cfg, &s.graph, req, ask)? else {
             let text = kept + &bundle::render(&s.cfg, &s.graph, req)?;

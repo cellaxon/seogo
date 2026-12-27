@@ -57,7 +57,7 @@ impl Pc {
     /// A folder of `seogo init` with its first person and nobody else.
     pub fn init(&self, more: &[&str]) {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-        let args = ["init", "village", "--preset", "personas", "--starter", "yes", "--lang", "en", "--access", "full", "--port", &port];
+        let args = ["init", "village", "--preset", "personas", "--starter", "one", "--lang", "en", "--access", "full", "--port", &port];
         let more = if more.contains(&"--confirm") { more.to_vec() } else { [&["--confirm", "no"], more].concat() };
         let o = self.command(&[&args[..], &more].concat()).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

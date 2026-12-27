@@ -450,7 +450,7 @@ impl Seogo {
             include: &r.include,
             recent_memories: r.recent_memories,
             have: &r.have,
-            choice: None,
+            ..Default::default()
         };
         let ask = crate::speaker::Ask { message: r.message.as_deref(), pick: r.pick };
         if r.mode.as_deref() == Some("size") {

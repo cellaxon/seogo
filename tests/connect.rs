@@ -144,7 +144,7 @@ impl Fx {
         let some = |s: &str| Some(s.to_string());
         let o = server::InitOptions {
             preset: some("personas"),
-            starter: some("yes"),
+            starter: some("one"),
             lang: some("en"),
             access: some("full"),
             personal: some("ask"),
@@ -622,7 +622,7 @@ fn the_questions_on_a_terminal() {
     let with = |answers: &[&str]| {
         let mut left = answers.iter().map(|a| a.to_string()).collect::<Vec<_>>().into_iter();
         let mut asked = String::new();
-        let got = connect::questions(&fx.ws, &cfg, &host, &mut |q: &str| {
+        let got = connect::questions(&fx.ws, &cfg, &host, Some("en"), &mut |q: &str| {
             asked.push_str(q);
             Ok(left.next().unwrap_or_default())
         });
@@ -651,7 +651,7 @@ fn a_client_without_a_target_says_how_to_make_one() {
     for (answers, times) in [(&["\n", "\n", "n\n"][..], 3), (&["\n"], 2), (&[], 1)] {
         let mut left = answers.iter();
         let mut asked = Vec::new();
-        let got = connect::questions(&fx.ws, &cfg, &host, &mut |q: &str| {
+        let got = connect::questions(&fx.ws, &cfg, &host, Some("en"), &mut |q: &str| {
             asked.push(q.to_string());
             Ok(left.next().map(|a| a.to_string()).unwrap_or_default())
         });
@@ -659,10 +659,10 @@ fn a_client_without_a_target_says_how_to_make_one() {
         assert!(asked[0].contains("has no bot yet") && asked[0].contains("New bot"), "{asked:?}");
     }
     assert!(connect::record(&fx.ws.root).unwrap().is_none());
-    assert!(connect::next(&fx.ws).contains("seogo token"));
+    assert!(connect::next(&fx.ws, Some("en")).contains("seogo token"));
     let fx = Fx::new(&["Helper"]);
     fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
-    assert!(connect::next(&fx.ws).contains("new chat with Helper"));
+    assert!(connect::next(&fx.ws, Some("en")).contains("new chat with Helper"));
 }
 
 /// The name of the PC is a step of the plan like the others.
@@ -889,7 +889,7 @@ fn without_a_server_no_tools_are_registered_and_no_chat_is_opened() {
         assert_eq!(status(&fx.step(&v, "chat Design")), "skipped", "{v}");
         assert!(fx.client.ran.borrow().is_empty() && titles(&fx).is_empty(), "{v}");
         // (a person who says no to the plan gets the plan: nothing is half done then)
-        first = connect::server_first(&fx.ws, &v);
+        first = connect::server_first(&fx.ws, &v, Some("en"));
         assert_eq!(first.is_none(), plan, "{v}");
     }
     let first = first.unwrap();
@@ -911,7 +911,7 @@ fn without_a_server_no_tools_are_registered_and_no_chat_is_opened() {
     let v = with(ServerIs::On, Go::Apply);
     assert_eq!((status(&fx.step(&v, " tools")), status(&fx.step(&v, "chat Design"))), ("done", "done"), "{v}");
     assert_eq!(titles(&fx), ["Design"]);
-    assert!(connect::server_first(&fx.ws, &v).is_none());
+    assert!(connect::server_first(&fx.ws, &v, Some("en")).is_none());
 }
 
 /// The bot finds its room in the order in which seogo does: the whole title first.
@@ -1563,4 +1563,53 @@ fn a_name_in_the_rules_is_in_every_room() {
     let text = std::fs::read_to_string(&p).unwrap();
     std::fs::write(&p, format!("{text}\nNara Kim decides.\n")).unwrap();
     assert_eq!(rooms(&rename(&fx, "Nara Lee", "nara-lee").1), 2);
+}
+
+/// A person at a terminal reads the plan in words: every usual step has a sentence, in both languages.
+#[test]
+fn the_plan_in_words() {
+    let keys = |t: &str| {
+        let v: toml::Table = toml::from_str(t).unwrap();
+        ["init", "setup"].map(|k| v[k].as_table().unwrap().keys().filter(|k| !k.starts_with("make_") && !k.starts_with("target_")).cloned().collect::<Vec<_>>())
+    };
+    assert_eq!(keys(include_str!("../locales/en.toml")), keys(include_str!("../locales/ko.toml")));
+    let fx = Fx::new(&["Helper"]);
+    let plan = fx.setup(Go::Plan, &fx.ask("Helper")).unwrap();
+    let would: Vec<&Value> = plan["actions"].as_array().unwrap().iter().filter(|a| a["status"] == "would").collect();
+    for lang in ["en", "ko"] {
+        let text = seogo::setup_text::text(&plan, None, Some(lang));
+        assert!(!text.contains("setup.") || text.matches("setup.").count() == text.matches("setup.toml").count(), "{text}");
+        assert!(!text.contains('{') && text.contains(&format!("  {}. ", would.len())) && !text.contains(&format!("  {}. ", would.len() + 1)), "{text}");
+        assert!(text.contains("SOUL.md") && text.contains("tools add"), "{text}");
+        let how = seogo::setup_text::how(&plan, Some(lang)).unwrap();
+        assert!(how.contains("--connect") && how.contains(&format!("--plan {}`", plan["plan"].as_str().unwrap())), "{how}");
+        for a in &would {
+            let plain = format!("{}: {}", a["step"].as_str().unwrap(), a["detail"].as_str().unwrap());
+            assert!(!text.contains(&plain), "{lang}: no sentence for {plain}");
+        }
+    }
+    let done = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &fx.ask("Helper")).unwrap();
+    let did = |lang| seogo::setup_text::text(&done, Some(&plan), Some(lang));
+    assert!(did("en").contains("What seogo did") && did("en").contains("Give Helper the tools"), "{}", did("en"));
+    // what was done is said in the sentences of the plan, not in the words of the JSON
+    for a in done["actions"].as_array().unwrap().iter().filter(|a| a["status"] == "done") {
+        for lang in ["en", "ko"] {
+            let plain = format!("{}: {}", a["step"].as_str().unwrap(), a["detail"].as_str().unwrap());
+            assert!(!did(lang).contains(&plain), "{lang}: {plain}\n{}", did(lang));
+        }
+    }
+}
+
+/// Without `--lang` the folder says it: its rooms are written in one.
+#[test]
+fn a_connection_speaks_the_language_of_the_folder() {
+    common::isolate_state();
+    for lang in ["en", "ko"] {
+        let d = tempfile::tempdir().unwrap();
+        let some = |s: &str| Some(s.to_string());
+        let o = seogo::server::InitOptions { preset: some("personas"), lang: some(lang), access: some("full"), ..Default::default() };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        assert_eq!(connect::folder_language(&ws), lang);
+    }
 }

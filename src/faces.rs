@@ -1,0 +1,297 @@
+//! The small picture of a person, and the line that puts it above their answer.
+//!
+//! The panel shows the picture; in a chat a person answers with it when the rules or the room
+//! ask for that ([`MARK`], [`OFF`]). It is made on this PC from the portrait, and made again
+//! when the portrait changes; git never gets it.
+
+use crate::config::Config;
+use crate::graph::Graph;
+use crate::{guide, persona, util};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// In a rule that every room gets, or in the document of a room: answers come with the face.
+/// Comments, so an older seogo reads past them.
+pub const MARK: &str = "<!-- seogo:faces -->";
+/// The same place: they do not.
+pub const OFF: &str = "<!-- seogo:no-faces -->";
+
+/// The side of a small picture. A chat shows it as large as it is.
+pub(crate) const SIDE: u32 = 160;
+
+/// Largest file that is made smaller.
+const MOST_FILE: u64 = 64 << 20;
+
+/// Most small pictures kept on this PC.
+const MOST_KEPT: usize = 2_000;
+
+/// How much of the hash is in the name of a small picture.
+const TAIL: usize = 8;
+
+/// After this time a file that could not be made smaller is tried again: the PC may only have been busy.
+const AGAIN: Duration = Duration::from_secs(3600);
+
+/// The small pictures that could not be made, and when: also where that cannot be written down as a file, a
+/// text has the same faces each time it is made, and nobody waits again.
+static FAILED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Most people whose faces a text has.
+const MOST: usize = 12;
+
+/// How many are made at once.
+const AT_ONCE: usize = 4;
+
+/// Whether answers in a room come with a face. What the room's own document says counts before the rules.
+pub(crate) fn wanted(rules: &str, room: &str) -> bool {
+    let says = |text: &str| {
+        if text.contains(OFF) { Some(false) } else { text.contains(MARK).then_some(true) }
+    };
+    says(room).or_else(|| says(rules)).unwrap_or(false)
+}
+
+/// The registered portrait of everybody who has one, by type and id of the person.
+pub(crate) fn portraits(cfg: &Config, g: &Graph) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    let Some(rc) = &cfg.resources else { return out };
+    for t in persona::types(cfg) {
+        let Some(kind) = guide::portrait(cfg, &t) else { continue };
+        for (_, n) in g.of_type(&rc.node_type) {
+            if n.get_str("status") == "active" && n.get_str("kind") == kind.name && n.get_str("owner_type") == t {
+                out.insert((t.clone(), n.get_str("owner")), n.get_str("path"));
+            }
+        }
+    }
+    out
+}
+
+/// The file of a picture, when it is a file of the workspace.
+pub(crate) fn file(root: &Path, rel: &str) -> Option<PathBuf> {
+    crate::catalog::inside(root, rel).filter(|p| p.is_file())
+}
+
+/// The small picture of a file of the workspace: a square webp of at most [`SIDE`] pixels, kept in the
+/// state folder of this PC. None: there is none (no picture, broken, too large).
+pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
+    let p = file(root, rel)?;
+    let about = std::fs::metadata(&p).ok()?;
+    if about.len() > MOST_FILE {
+        return None;
+    }
+    let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
+    // a chat shows this name while it loads the picture, and reads it aloud
+    let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}", about.len()).as_bytes())[..TAIL];
+    let kept = dir.join(format!("{}-{tail}.webp", whose(rel)));
+    let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Ok(m) = std::fs::metadata(&kept)
+        && m.is_file()
+    {
+        if m.len() > 0 {
+            return Some(kept);
+        }
+        // an empty one: this file cannot be made smaller, which need not be tried each time
+        if m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t < AGAIN) {
+            return None;
+        }
+    }
+    if failed().get(&kept).is_some_and(|t| t.elapsed() < AGAIN) {
+        return None;
+    }
+    tidy(&dir);
+    let new = dir.join(format!("{}.new", util::ulid()));
+    let made = crate::convert::small(&p, &new, SIDE, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
+    let _ = std::fs::remove_file(&new);
+    let b = made.unwrap_or_default();
+    let put = util::replace_file(&kept, &b).is_ok();
+    // (somebody else may have made it meanwhile, and a program that reads it can keep it from being replaced)
+    if (put && !b.is_empty()) || std::fs::metadata(&kept).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Some(kept);
+    }
+    let mut failed = failed();
+    failed.retain(|_, t| t.elapsed() < AGAIN);
+    failed.insert(kept, Instant::now());
+    None
+}
+
+/// Folders that say what a picture is, not whose.
+const KINDS: &[&str] = &["avatar", "face", "image", "media", "photo", "picture", "portrait", "reference", "resource"];
+
+/// Whose picture a path is, for the name of a file: the innermost folder that is not named after a
+/// kind of picture, else the picture. Letters of any language stay, all others become `-`.
+fn whose(rel: &str) -> String {
+    let kind = |name: &str| {
+        let low = name.to_lowercase();
+        KINDS.contains(&low.strip_suffix('s').unwrap_or(&low))
+    };
+    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let named = |skip: usize| dirs.split('/').skip(skip).filter(|d| !d.is_empty() && !kind(d)).last();
+    // (the outermost folder is mostly the one for all people)
+    let inner = named(1).or((!kind(stem)).then_some(stem)).or_else(|| named(0)).unwrap_or(stem);
+    let plain: String = inner.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '-' }).take(40).collect();
+    let name = plain.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+    if name.is_empty() { "face".into() } else { name }
+}
+
+fn is_hash(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether seogo gave a file this name: `<whose>-<hash>.webp`, and before 0.6.0 the hash alone.
+fn is_ours(name: &str) -> bool {
+    name.strip_suffix(".webp").is_some_and(|s| is_old(name) || s.rsplit_once('-').is_some_and(|(_, tail)| is_hash(tail, TAIL)))
+}
+
+fn is_old(name: &str) -> bool {
+    name.strip_suffix(".webp").is_some_and(|s| is_hash(s, 32))
+}
+
+/// Make room for another small picture: they can all be made again. Nothing uses the old names any more.
+fn tidy(dir: &Path) {
+    let files = || std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| is_ours(&f.file_name().to_string_lossy()));
+    for f in files().filter(|f| is_old(&f.file_name().to_string_lossy())) {
+        let _ = std::fs::remove_file(f.path());
+    }
+    if files().count() < MOST_KEPT {
+        return;
+    }
+    let mut all: Vec<_> = files().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+    all.sort();
+    for (_, p) in all.iter().take(MOST_KEPT / 4) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The picture of somebody as a line of markdown. In the address of a picture a space or a bracket would end it, and
+/// `#`, `?` and `%` mean something else, so they are written as their numbers.
+pub(crate) fn line(name: &str, path: &Path) -> String {
+    // (elsewhere a `\` is a letter of a name)
+    let path = if cfg!(windows) { util::slash_path(path) } else { util::display_path(path) };
+    // what could end the brackets or mean something in markdown is left out of the name
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).take(60).collect();
+    let mut out = format!("![{}](", name.split_whitespace().collect::<Vec<_>>().join(" "));
+    for c in path.chars() {
+        if c.is_ascii() && !c.is_ascii_alphanumeric() && !"/:-_.~".contains(c) {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out + ")"
+}
+
+/// Where the pictures of people are on this PC: the one that its panel shows, else the registered portrait.
+pub(crate) struct Pictures {
+    template: Option<String>,
+    registered: BTreeMap<(String, String), String>,
+}
+
+impl Pictures {
+    pub(crate) fn new(root: &Path, cfg: &Config, g: &Graph) -> Pictures {
+        let template = crate::panel::picture_of(root);
+        let registered = if template.is_none() { portraits(cfg, g) } else { BTreeMap::new() };
+        Pictures { template, registered }
+    }
+
+    /// The path of somebody's picture in the workspace.
+    pub(crate) fn of(&self, n: &crate::graph::Node) -> Option<String> {
+        match &self.template {
+            Some(t) => crate::panel::filled(t, n),
+            None => self.registered.get(&(n.ty.clone(), n.id.clone())).cloned(),
+        }
+    }
+}
+
+/// What the card says about the faces of the speakers. None: nobody of them has one.
+/// A picture that cannot be made is left out; it never fails the text.
+pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> Option<String> {
+    let pictures = Pictures::new(root, cfg, g);
+    let of = |i: &usize| Some((*i, pictures.of(&g.nodes[*i])?));
+    let name = |n: &crate::graph::Node| Some(n.get_str("name")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| n.label.clone());
+    let files: Vec<(usize, String)> = speakers.iter().filter_map(of).take(MOST).collect();
+    let mut lines = Vec::new();
+    for some in files.chunks(AT_ONCE) {
+        let made: Vec<Option<PathBuf>> = std::thread::scope(|s| {
+            let all: Vec<_> = some.iter().map(|(_, rel)| s.spawn(move || small(root, rel))).collect();
+            all.into_iter().map(|t| t.join().ok().flatten()).collect()
+        });
+        for ((i, _), p) in some.iter().zip(made) {
+            if let Some(p) = p {
+                lines.push(format!("  - {} ({}): {}", g.nodes[*i].label, g.nodes[*i].id, line(&name(&g.nodes[*i]), &p)));
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "Faces, only when your own instructions say that this chat shows pictures (else leave them out): every answer begins with the picture of the one who speaks, copied exactly from here, alone on the line directly above the name label. The same for each one when several speak. When somebody has no picture here, do not mention that.\n{}",
+            lines.join("\n")
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_room_says_it_before_the_rules() {
+        for (rules, room, want) in [("", "", false), (MARK, "", true), (OFF, "", false), (MARK, OFF, false), (OFF, MARK, true), ("", MARK, true)] {
+            assert_eq!(wanted(&format!("- x {rules}\n"), &format!("# y\n{room}")), want, "{rules:?} {room:?}");
+        }
+    }
+
+    #[test]
+    fn any_path_is_one_address() {
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        let path = format!("{}:/my team (1)/100% #1?/\u{C11C}\u{ACE0}/a_b-c.webp", "C").replace('/', &sep);
+        assert_eq!(line("Bori", Path::new(&path)).replacen("C:", "", 1), "![Bori](/my%20team%20%281%29/100%25%20%231%3F/\u{C11C}\u{ACE0}/a_b-c.webp)");
+        #[cfg(unix)]
+        assert_eq!(line("", Path::new("/a\\b/<c>.webp")), "![](/a%5Cb/%3Cc%3E.webp)");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shared_folder_is_an_address_too() {
+        for path in [r"\\?\UNC\server\share\a.webp", r"\\server\share\a.webp"] {
+            assert_eq!(line("", Path::new(path)), "![](//server/share/a.webp)");
+        }
+    }
+
+    #[test]
+    fn a_name_breaks_no_line() {
+        for (name, want) in
+            [("a]b\n(c)", "abc"), ("  Ada   Example ", "Ada Example"), ("\u{BCF4}\u{B9AC}", "\u{BCF4}\u{B9AC}"), ("[]", ""), ("![x](y)`*_", "xy")]
+        {
+            assert_eq!(line(name, Path::new("/p.webp")), format!("![{want}](/p.webp)"));
+        }
+    }
+
+    #[test]
+    fn the_file_says_whose_picture_it_is() {
+        for (rel, want) in [
+            ("people/0002-bori/avatar.webp", "0002-bori"),
+            ("people/0002-bori/portrait/x1.png", "0002-bori"),
+            ("people/my team (1)/\u{BCF4}\u{B9AC}/avatar.webp", "\u{BCF4}\u{B9AC}"),
+            ("people/Ada (the 1st)/avatar.webp", "Ada-the-1st"),
+            ("portraits/sora.png", "sora"),
+            ("sora.png", "sora"),
+            ("bori/avatar.webp", "bori"),
+            ("avatar.webp", "avatar"),
+            ("people/()/avatar.webp", "face"),
+        ] {
+            assert_eq!(whose(rel), want, "{rel}");
+        }
+        let old = "0123456789abcdef".repeat(2);
+        for (name, ours) in [
+            (format!("{old}.webp"), true),
+            ("0002-bori-0123abcd.webp".into(), true),
+            ("bori.webp".into(), false),
+            (format!("{old}.png"), false),
+            ("my-picture.webp".into(), false),
+        ] {
+            assert_eq!(is_ours(&name), ours, "{name}");
+        }
+    }
+}

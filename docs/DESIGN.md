@@ -625,7 +625,7 @@ that person (what the ledger says they are called, else the whole name: a surnam
   `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
 - A photo that is [kept](config.md#keeping-a-photo) is read and converted before the write and without a lock, in a process of its own
   (the hidden command `convert-picture`) with a time limit, one at a time: a picture made to break a decoder breaks nothing else. JPEG and PNG
-  are decoded strictly, and `image-webp` only gets the pixels: all of it is Rust, and the webp of others is never decoded. A PNG is made lossless too, and the
+  are decoded strictly, and `image-webp` only gets the pixels: all of it is Rust. The webp of others is decoded only for a small copy (below), never to keep it. A PNG is made lossless too, and the
   smaller one is taken. The webp is decoded again and compared before it counts. It lies in
   `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
   seogo leaves there goes an hour later.
@@ -633,7 +633,10 @@ that person (what the ledger says they are called, else the whole name: a surnam
   goes out, comes in, or is a backup; the code that looks does not know who asks, and `tests/pack.rs` has a bad pack for every row. The zip reader is seogo's own (`zip.rs`; only
   *deflate* is a library) because it has to be strict and not able: the list and the files have to say the same and lie in one row without gaps, so that no other program sees other
   files. Sizes that are written there reserve no memory. All names are looked at before the first byte is unpacked, everything stays in memory, and nothing is run.
-- The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is never decoded, so
+- The small picture of a person (`src/faces.rs`, `convert-picture --side 160`) is made in such a process too, of a JPEG, a PNG or a webp that does not move. It is a square of at most 160 pixels: the middle of a wide picture, nearly the top
+  of a high one, and never larger than the picture is. It lies in `.seogo/local/faces/`, by path, size and time of the portrait, so a changed portrait gets a new one. What cannot be made smaller (it is broken) is noted
+  with an empty file, or in memory where none can be written, and tried again after an hour; a file over 64 MiB is passed over each time. The panel and the room card use the same ones; a card is never late or refused because of one that fails.
+- The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is not decoded there, so
   one that is damaged inside its picture data is not noticed.
 - What becomes of a pack in a folder is planned in one place (`pack/place.rs`, which writes nothing): numbers, lines, texts, pictures, and what the user has to say first. `pack/import.rs` puts that into a folder in use,
   as one transaction with the facts after it, like the memories of a change of a name; one record undoes both. `pack/new.rs` makes a new folder from it, beside its place, and then renames it. A note in the state folder,

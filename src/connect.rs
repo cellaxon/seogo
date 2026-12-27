@@ -16,6 +16,7 @@ use crate::agents::{self, Doc, Section};
 use crate::config::Config;
 use crate::fail::{Fail, Kind};
 use crate::store::Workspace;
+use crate::summary::text::sentence;
 use crate::{persona, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ mod embedded;
 pub mod picture;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 3;
+const SECTION_VERSION: u32 = 4;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -922,8 +923,8 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         }
     };
     let lang = ask.lang.clone().or(before.map(|c| c.lang.clone())).unwrap_or_else(|| {
-        let set = std::env::var("SEOGO_LANG").ok();
-        crate::summary::text::language(set.as_deref()).to_string()
+        let set = std::env::var("SEOGO_LANG").ok().filter(|l| !l.is_empty());
+        set.map_or_else(|| folder_language(ws), |l| crate::summary::text::language(Some(&l))).to_string()
     });
     if !languages().any(|l| l == lang) {
         return Err(format!("no language {lang:?}; there are {}", languages().collect::<Vec<_>>().join(", ")));
@@ -975,6 +976,30 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         picture::step(&mut out, ws, host, a, &c);
     }
     Ok(out)
+}
+
+/// The language that the rooms of this folder are written in, else its people. `en` when that says nothing.
+pub fn folder_language(ws: &Workspace) -> &'static str {
+    let Ok(s) = ws.snapshot() else { return "en" };
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let people = persona::people_types(cfg);
+    let rooms: Vec<String> = persona::bundles_of(cfg, &people).iter().map(|b| b.target.clone()).collect();
+    let text = |types: &[String]| types.iter().flat_map(|t| g.of_type(t)).take(20).flat_map(|(_, n)| &n.docs).map(|d| d.text().to_string()).collect::<String>();
+    let of = |text: String| {
+        let hangul = text.chars().filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c)).count();
+        let latin = text.chars().filter(char::is_ascii_alphabetic).count();
+        // (a Korean text names tools and files in Latin letters, and one syllable is about two letters)
+        (hangul + latin > 0).then_some(if hangul * 4 > latin { "ko" } else { "en" })
+    };
+    of(text(&rooms)).or_else(|| of(text(&people))).unwrap_or("en")
+}
+
+/// The language for a person who sets this PC up: the one of the connection, else what is set for seogo,
+/// else that of the folder.
+pub fn language_here(ws: &Workspace) -> String {
+    let made = record(&ws.root).ok().flatten().and_then(|r| r.connections.into_iter().next()).map(|c| c.lang);
+    let set = || std::env::var("SEOGO_LANG").ok().filter(|l| !l.is_empty());
+    made.or_else(set).unwrap_or_else(|| folder_language(ws).into())
 }
 
 fn keep(out: &mut Plan, old: &Option<Record>, new: Record, detail: String) {
@@ -2459,16 +2484,25 @@ fn own_lines(text: &str, workspace: &str) -> Vec<String> {
 
 /// Ask on a terminal what `--connect` would say. `ask` prints a question and
 /// returns the answer. None: nothing to choose, or not now.
-pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<Ask>, String> {
+pub fn questions(
+    ws: &Workspace,
+    cfg: &Config,
+    host: &Host,
+    lang: Option<&str>,
+    ask: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<Option<Ask>, String> {
     if record(&ws.root)?.is_some() {
         return Ok(None);
     }
+    let say = |name: &str, values: &[(&str, String)]| sentence(lang, &format!("setup.{name}"), values).trim().to_string();
+    let choose = |title: &str, lines: Vec<String>, ask: &mut dyn FnMut(&str) -> Result<String, String>| choose(title, lines, &say("number", &[]), ask);
     for a in adapters().iter().filter(|a| is_here(host, a)) {
+        let target = crate::setup_text::of_client(lang, &format!("target_{}", a.target), &a.target);
         let names = loop {
             match targets(a, host) {
                 Ok(n) if n.is_empty() => {
-                    let how = format!("{} is here, but it has no {} yet that could answer from this folder.\nTo make one: {}.", a.title, a.target, a.make);
-                    let answer = ask(&format!("{how}\nEnter: it is there now, look again. n: later: "))?;
+                    let make = crate::setup_text::of_client(lang, &format!("make_{}", a.client), &a.make);
+                    let answer = ask(&format!("{} ", say("no_target", &[("client", a.title.clone()), ("target", target.clone()), ("make", make)])))?;
                     // without a line the input is over, and nobody makes one
                     if answer.is_empty() || matches!(answer.trim(), "n" | "N" | "no" | "later") {
                         break None;
@@ -2479,16 +2513,16 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
             }
         };
         let Some(names) = names else { continue };
-        let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust. (Enter: not now)", a.title, a.target);
-        let none = "none, and do not ask again".to_string();
-        let Some(i) = choose(&title, names.iter().cloned().chain([none]), ask)? else { continue };
+        let title = say("which", &[("client", a.title.clone()), ("target", target)]);
+        let none = say("which_none", &[]);
+        let Some(i) = choose(&title, names.iter().cloned().chain([none]).collect(), ask)? else { continue };
         let Some(target) = names.get(i) else {
             return Ok(Some(Ask { connect: Some("none".into()), ..Ask::default() }));
         };
         let home_room = match home_room(ws, cfg, None)? {
             Home::Choose(rooms) => {
-                let labels = rooms.iter().map(|r| util::value_str(&r["label"]));
-                match choose("Which room is its main chat?", labels, ask)? {
+                let labels = rooms.iter().map(|r| util::value_str(&r["label"])).collect();
+                match choose(&say("main_room", &[]), labels, ask)? {
                     Some(i) => Some(util::value_str(&rooms[i]["id"])),
                     None => return Ok(None),
                 }
@@ -2496,18 +2530,13 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
             _ => None,
         };
         let langs: Vec<&str> = languages().collect();
-        let Some(i) = choose("In which language should the instructions be?", langs.iter().map(|l| l.to_string()), ask)? else { return Ok(None) };
+        let Some(i) = choose(&say("instructions", &[]), langs.iter().map(|l| l.to_string()).collect(), ask)? else { return Ok(None) };
         let mut nightly = None;
         if commits_already(ws, cfg)?.is_none() {
             let jobs = ["commit", "push", "off"];
-            let lines = [
-                "commit and post a summary",
-                "commit, push every commit of this branch that is not on the remote yet (yours too) and post a summary",
-                "nothing",
-            ]
-            .map(String::from);
-            let title = format!("What should it do every day at {NIGHTLY_AT} with what seogo wrote? (Enter: nothing)");
-            nightly = choose(&title, lines.into_iter(), ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
+            let lines = jobs.iter().map(|j| say(&format!("nightly_{j}"), &[])).collect();
+            let title = say("nightly", &[("at", NIGHTLY_AT.into())]);
+            nightly = choose(&title, lines, ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
         }
         return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
@@ -2515,35 +2544,34 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
 }
 
 /// What a person does next, after `seogo setup`.
-pub fn next(ws: &Workspace) -> String {
+pub fn next(ws: &Workspace, lang: Option<&str>) -> String {
+    next_as(ws, lang, "new_chat")
+}
+
+fn next_as(ws: &Workspace, lang: Option<&str>, name: &str) -> String {
     let made = record(&ws.root).ok().flatten().and_then(|r| r.connections.into_iter().next());
     let known = made.and_then(|c| adapters().iter().find(|a| a.client == c.client).map(|a| (a.title.clone(), c.target)));
     match known {
-        Some((title, target)) => format!("Now open a new chat with {target} in {title} and say hello."),
-        None => "Now connect an agent: `seogo token` prints the address of its tools (a secret). Where each client wants it: https://github.com/cellaxon/seogo/blob/main/docs/clients/README.md".into(),
+        Some((client, target)) => crate::setup_text::init(lang, name, &[("client", client), ("target", target)]),
+        None => crate::setup_text::init(lang, "connect_one", &[]),
     }
 }
 
 /// Instead of [`next`] when the tools of a target wait for the server (`done`: the answer of
 /// `seogo setup --apply`): a chat now would have none. Not when it is still a plan (`would`): a
 /// person who said no is told nothing more.
-pub fn server_first(ws: &Workspace, done: &Value) -> Option<String> {
+pub fn server_first(ws: &Workspace, done: &Value, lang: Option<&str>) -> Option<String> {
     let waits = |x: &Value| x["status"] == "manual" && x["step"].as_str().is_some_and(|s| s.ends_with(" tools"));
     let all = done["actions"].as_array()?;
-    (all.iter().any(waits) && !all.iter().any(|x| x["status"] == "would")).then(|| {
-        format!(
-            "Not done yet: the server does not run, and without it the agent gets no tools. In another window run `seogo serve --http` in the folder, and leave it open. Then run `seogo setup --apply` in the folder once more. {}",
-            next(ws).replacen("Now open", "After that open", 1)
-        )
-    })
+    (all.iter().any(waits) && !all.iter().any(|x| x["status"] == "would"))
+        .then(|| format!("{} {}", crate::setup_text::init(lang, "server_first", &[]), next_as(ws, lang, "new_chat_later")))
 }
 
 /// The number of the chosen line; None for an empty answer.
-fn choose(title: &str, lines: impl Iterator<Item = String>, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<usize>, String> {
-    let lines: Vec<String> = lines.collect();
+fn choose(title: &str, lines: Vec<String>, number: &str, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<usize>, String> {
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
     loop {
-        let answer = ask(&format!("{title}\n{list}Number: "))?;
+        let answer = ask(&format!("{title}\n{list}{number} "))?;
         let answer = answer.trim();
         if answer.is_empty() {
             return Ok(None);

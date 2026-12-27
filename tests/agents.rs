@@ -351,7 +351,14 @@ fn setup_plans_and_applies_the_agents_file() {
     assert!(!fx.root().join("AGENTS.md").exists(), "the plan writes nothing");
     let done = seogo::setup::setup(&fx.ws, true).unwrap();
     assert_eq!(status_of(&done, "AGENTS.md")["status"], "done", "{done}");
-    assert_eq!(fx.read("AGENTS.md"), agents::render_template());
+    // the template with the values of this folder in their places
+    let (made, plain) = (fx.read("AGENTS.md"), agents::render_template());
+    let differ: Vec<_> = made.lines().zip(plain.lines()).filter(|(a, b)| a != b).collect();
+    assert_eq!((made.lines().count(), differ.len()), (plain.lines().count(), 6), "{differ:?}");
+    let section = agents::Doc::parse(&made).unwrap();
+    assert!(agents::placeholders(&section).is_empty() && differ[1].0.contains("the owner of this folder"), "{differ:?}");
+    let d = seogo::setup::doctor(&fx.ws);
+    assert!(!d["items"].as_array().unwrap().iter().any(|i| i["code"] == "agents_values"), "{d}");
     let again = seogo::setup::setup(&fx.ws, false).unwrap();
     assert_eq!(status_of(&again, "AGENTS.md")["status"], "ok", "{again}");
     // an edited section: the plan shows it and apply leaves it

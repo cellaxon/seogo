@@ -370,7 +370,7 @@ pub fn undone(ws: &Workspace, cfg: &Config, setup: &Setup) -> Result<bool, Strin
         return Ok(true);
     }
     if let Some(a) = &setup.agents
-        && crate::agents::plan(&ws.root, &a.file)?.new_text.is_some()
+        && crate::agents::plan(ws, &a.file)?.new_text.is_some()
     {
         return Ok(true);
     }
@@ -628,7 +628,7 @@ pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, St
 /// The seogo sections of the agent instructions file: missing and untouched
 /// outdated sections are written with --apply; edited ones are only shown.
 fn agents_action(ws: &Workspace, file: &str, apply: bool, actions: &mut Vec<Value>) {
-    let plan = match crate::agents::plan(&ws.root, file) {
+    let plan = match crate::agents::plan(ws, file) {
         Ok(p) => p,
         Err(e) => {
             actions.push(json!({"step": file, "status": "failed", "detail": e}));
@@ -638,7 +638,7 @@ fn agents_action(ws: &Workspace, file: &str, apply: bool, actions: &mut Vec<Valu
     let (status, detail) = match (&plan.new_text, apply) {
         (None, _) => ("ok", plan.summary()),
         (Some(_), false) => ("would", plan.summary()),
-        (Some(_), true) => match crate::agents::apply(&ws.root, file) {
+        (Some(_), true) => match crate::agents::apply(ws, file) {
             Ok(p) => ("done", p.summary()),
             Err(e) => ("failed", e),
         },

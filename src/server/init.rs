@@ -2,6 +2,7 @@
 
 use crate::starter::{self, Starter};
 use crate::store::Workspace;
+use crate::summary::text::sentence;
 use crate::tools;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -145,6 +146,8 @@ struct Questions<'a> {
     output: &'a mut dyn std::io::Write,
     /// The input is over: nobody answers any more.
     ended: bool,
+    /// The language of the questions: the one of this PC until a person chose one.
+    lang: &'static str,
     /// Instead of a world of the list: a pack that the user has.
     pack: Option<PathBuf>,
 }
@@ -158,6 +161,24 @@ impl InitOptions {
 }
 
 impl Questions<'_> {
+    /// A sentence of `init` in the language of the questions.
+    fn text(&self, name: &str, values: &[(&str, String)]) -> String {
+        sentence(Some(self.lang), &format!("init.{name}"), values).trim().to_string()
+    }
+
+    fn tell(&mut self, name: &str, values: &[(&str, String)]) {
+        let text = self.text(name, values);
+        self.say(&text);
+    }
+
+    /// One of the known words. (Options are for scripts, and their errors are in English.)
+    fn known(&self, given: &Option<String>, what: &str, value: String, known: &[&str]) -> Result<String, String> {
+        match one_of(what, value.clone(), known) {
+            Err(_) if given.is_none() => Err(self.text("unknown", &[("answer", value), ("known", known.join(", "))])),
+            r => r,
+        }
+    }
+
     fn say(&mut self, text: &str) {
         let _ = writeln!(self.output, "{text}");
     }
@@ -181,14 +202,14 @@ impl Questions<'_> {
 
     /// [`Questions::ask`] until `read` takes the answer. A wrong option is an
     /// error at once, and so is a wrong answer when nobody gives another one.
-    fn until<T>(&mut self, given: &Option<String>, q: &str, default: &str, read: impl Fn(String) -> Result<T, String>) -> Result<T, String> {
+    fn until<T>(&mut self, given: &Option<String>, q: &str, default: &str, read: impl Fn(&Self, String) -> Result<T, String>) -> Result<T, String> {
         let mut wrong: Option<String> = None;
         loop {
             let answer = self.ask(given, q, default);
             if let Some(e) = wrong.filter(|_| self.ended) {
                 return Err(e);
             }
-            match read(answer) {
+            match read(self, answer) {
                 Err(e) if given.is_none() => {
                     self.say(&e);
                     wrong = Some(e);
@@ -199,14 +220,15 @@ impl Questions<'_> {
     }
 
     fn choose(&mut self, given: &Option<String>, what: &str, q: &str, default: &str, known: &[&str]) -> Result<String, String> {
-        self.until(given, q, default, |a| one_of(what, a, known))
+        self.until(given, q, default, |q, a| q.known(given, what, a, known))
     }
 
     fn yes(&mut self, given: &Option<String>, q: &str, default: &str) -> Result<bool, String> {
-        self.until(given, &format!("{q} yes|no"), default, |a| match a.to_lowercase().as_str() {
+        self.until(given, &format!("{q} yes|no"), default, |say, a| match a.to_lowercase().as_str() {
             "yes" | "y" => Ok(true),
             "no" | "n" => Ok(false),
-            other => Err(format!("answer yes or no, not {other:?}: {q}")),
+            other if given.is_some() => Err(format!("answer yes or no, not {other:?}: {q}")),
+            other => Err(say.text("yes_or_no", &[("answer", other.into())])),
         })
     }
 }
@@ -219,29 +241,34 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
     init_options(dir, &InitOptions::default(), input, output)
 }
 
+pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output: &mut dyn std::io::Write) -> Result<PathBuf, String> {
+    init_asking(dir, o, input, output).map(|(path, _)| path)
+}
+
 /// `seogo init`: ask what the options leave open, then write. `seogo.toml` comes
 /// last, and what was written before a failure is taken back: `init` refuses a
 /// folder that has a `seogo.toml`, so it must be there only when all is there.
-pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output: &mut dyn std::io::Write) -> Result<PathBuf, String> {
+fn init_asking(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output: &mut dyn std::io::Write) -> Result<(PathBuf, &'static str), String> {
     let path = dir.join("seogo.toml");
     if path.exists() {
         return Err(format!("{} already exists; edit it instead", path.display()));
     }
-    let mut q = Questions { input, output, ended: false, pack: None };
+    let lang = crate::summary::text::language(o.lang.as_deref().or(crate::pc::language().as_deref()));
+    let mut q = Questions { input, output, ended: false, lang, pack: None };
     let answers = init_answers(dir, o, &mut q)?;
     if let Some(from) = q.pack.take() {
-        return with_pack(dir, from, &answers, &mut q).map(|_| path);
+        return with_pack(dir, from, &answers, &mut q).map(|_| (path, q.lang));
     }
     let text = render_init(&answers);
     let files = answers.starter.as_ref().map(|s| s.files(&crate::util::today(answers.utc_offset_hours))).unwrap_or_default();
-    let (said, kept) = fill(dir, &answers, &text, &files, "init", &|| {})?;
+    let (said, kept) = fill(dir, &answers, q.lang, &text, &files, "init", &|| {})?;
     said.iter().for_each(|l| q.say(l));
     match kept {
         Ok(0) => {}
-        Ok(n) => q.say(&format!("wrote down what you said about the world ({n} memories)")),
+        Ok(n) => q.tell("remembered", &[("n", n.to_string())]),
         Err(e) => q.say(&e),
     }
-    Ok(path)
+    Ok((path, q.lang))
 }
 
 /// Read what [`render_init`] made.
@@ -255,23 +282,19 @@ pub(crate) fn read_config(text: &str) -> Result<crate::config::Config, String> {
 /// language.
 pub(crate) fn usual_answers(dir: &Path, o: &InitOptions, language: &str) -> Result<InitAnswers, String> {
     let is = |v: &Option<String>, usual: &str| v.as_deref().is_none_or(|v| v.trim().eq_ignore_ascii_case(usual));
-    if !is(&o.preset, "personas") || !(is(&o.starter, "yes") || is(&o.starter, "y")) {
-        return Err("a pack has people, so the folder is one for people with its first person: leave out --preset and --starter".into());
+    let who = who(o.starter.as_deref().unwrap_or("all"))?;
+    if !is(&o.preset, "personas") || who == "no" {
+        return Err("a pack has people, so the folder is one for people with its first person: leave out --preset, and --starter no".into());
     }
     if [&o.world, &o.world_name, &o.world_facts].iter().any(|v| v.is_some()) {
         return Err("the world is the one of the pack: leave out --world, --world-name and --world-facts".into());
     }
     let some = |v: &Option<String>, usual: &str| v.clone().or_else(|| Some(usual.into()));
     let language = starter::language(language).unwrap_or_else(|| crate::summary::text::language(crate::pc::language().as_deref()));
-    let o = InitOptions {
-        preset: Some("personas".into()),
-        starter: Some("yes".into()),
-        lang: some(&o.lang, language),
-        access: some(&o.access, "full"),
-        ..o.clone()
-    };
+    let o =
+        InitOptions { preset: Some("personas".into()), starter: Some(who.into()), lang: some(&o.lang, language), access: some(&o.access, "full"), ..o.clone() };
     let (mut nothing, mut nowhere) = (std::io::empty(), std::io::sink());
-    init_answers(dir, &o, &mut Questions { input: &mut nothing, output: &mut nowhere, ended: false, pack: None })
+    init_answers(dir, &o, &mut Questions { input: &mut nothing, output: &mut nowhere, ended: false, lang: "en", pack: None })
 }
 
 /// The rest of `seogo init` when the user has a pack: the answers so far, and what the pack asks.
@@ -279,6 +302,7 @@ fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> R
     let s = a.starter.as_ref().ok_or("a folder for a pack has people")?;
     let yes = |v: bool| Some(if v { "yes" } else { "no" }.to_string());
     let options = InitOptions {
+        starter: Some(if s.friends { "all" } else { "one" }.into()),
         lang: Some(s.language().into()),
         access: Some(a.access.clone()),
         personal: s.settled[2].then(|| s.personal.to_string()),
@@ -320,17 +344,25 @@ fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> R
 pub(crate) fn fill(
     dir: &Path,
     a: &InitAnswers,
+    lang: &str,
     config: &str,
     files: &[(String, Vec<u8>)],
     source: &str,
     written: &dyn Fn(),
 ) -> Result<(Vec<String>, Result<usize, String>), String> {
     let cfg = read_config(config)?;
+    // the folder is there when all the questions are answered
+    let made = !dir.exists();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", crate::util::display_path(dir)))?;
     let mut new = starter::New::default();
-    let mut said = match init_write(dir, a, config, files, &mut new) {
+    let mut said = match init_write(dir, a, lang, config, files, &mut new) {
         Ok(said) => said,
         Err(e) => {
             new.undo();
+            if made {
+                // (only when it is empty)
+                let _ = std::fs::remove_dir(dir);
+            }
             return Err(e);
         }
     };
@@ -347,22 +379,22 @@ pub(crate) fn fill(
 }
 
 fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAnswers, String> {
-    q.say("seogo init: answers can be changed later in seogo.toml.");
+    q.tell("start", &[]);
     let empty = starter::is_empty(dir);
     let proposed = if empty { "personas" } else { "notes" };
-    let preset = q.choose(&o.preset, "preset", "What is this folder? notes | personas | wiki", proposed, &["notes", "personas", "wiki"])?;
+    let question = q.text("preset", &[]);
+    let preset = q.choose(&o.preset, "preset", &question, proposed, &["notes", "personas", "wiki"])?;
     let mut starter = if preset == "personas" { init_starter(dir, o, q)? } else { None };
-    q.say(
-        "Who may write?\n  read-only : nobody (safest)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)",
-    );
+    q.tell("access", &[]);
     if let Some(s) = &starter {
-        q.say(&format!("With full, {} can add people and rooms for you. So can every other agent that is connected to this server.", s.name()));
+        q.tell("access_starter", &[("name", s.name().into())]);
     }
-    let access = q.until(&o.access, "access", if starter.is_some() { "full" } else { "read-only" }, |a| {
+    let question = q.text("access_q", &[]);
+    let access = q.until(&o.access, &question, if starter.is_some() { "full" } else { "read-only" }, |q, a| {
         if preset == "wiki" && a == "memory" {
-            return Err("the wiki preset has no memory store: choose read-only or full".into());
+            return Err(q.text("wiki_memory", &[]));
         }
-        one_of("access level", a, &["read-only", "memory", "full"])
+        q.known(&o.access, "access level", a, &["read-only", "memory", "full"])
     })?;
     // writing is never turned on when there was nobody to say so
     let access = if q.ended && o.access.is_none() { "read-only".to_string() } else { access };
@@ -392,10 +424,12 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| first.then(|| answer.to_string()));
     if access == "full" {
         if starter.is_none() {
-            q.say("Write access is granted per room (chat, client or agent) with a room token.");
+            q.tell("rooms_why", &[]);
         }
-        let r = q.until(&usual(&o.rooms, ""), "Rooms that may write (names, comma-separated; empty = none)", "", |a| match a.to_lowercase().as_str() {
-            "yes" | "y" | "no" | "n" => Err(format!("give the names of the rooms, not {a:?}")),
+        let question = q.text("rooms", &[]);
+        let r = q.until(&usual(&o.rooms, ""), &question, "", |q, a| match a.to_lowercase().as_str() {
+            "yes" | "y" | "no" | "n" if o.rooms.is_some() => Err(format!("give the names of the rooms, not {a:?}")),
+            "yes" | "y" | "no" | "n" => Err(q.text("rooms_names", &[("answer", a)])),
             _ => Ok(a),
         })?;
         for room in r.split(',').map(str::trim).filter(|x| !x.is_empty()) {
@@ -408,19 +442,27 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
         if let Some(s) = &mut starter {
             s.tokens = !rooms.is_empty();
         }
-        confirm = q.yes(&usual(&o.confirm, "yes"), "Require owner confirmation for deletes and full replaces?", "yes")?;
+        let question = q.text("confirm", &[]);
+        confirm = q.yes(&usual(&o.confirm, "yes"), &question, "yes")?;
     }
     let memory_backend = if access == "read-only" || preset == "wiki" {
         "markdown".to_string()
     } else {
-        q.choose(&usual(&o.memory, "markdown"), "memory backend", "Memory backend: markdown | sqlite", "markdown", &["markdown", "sqlite"])?
+        let question = q.text("memory", &[]);
+        q.choose(&usual(&o.memory, "markdown"), "memory backend", &question, "markdown", &["markdown", "sqlite"])?
     };
     let usual_port = crate::config::ServerConfig::default().port;
     let free = crate::service::free_port(usual_port);
     if free != usual_port && o.port.is_none() {
-        q.say(&format!("The usual port {usual_port} is used on this PC."));
+        q.tell("port_used", &[("port", usual_port.to_string())]);
     }
-    let port = q.until(&o.port, "HTTP port", &free.to_string(), |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
+    let question = q.text("port", &[]);
+    let port = q.until(&o.port, &question, &free.to_string(), |q, a| {
+        a.parse::<u16>().map_err(|_| match &o.port {
+            Some(_) => format!("port must be a number up to 65535, not {a:?}"),
+            None => q.text("port_number", &[("answer", a)]),
+        })
+    })?;
     let utc_offset_hours = crate::pc::utc_offset_hours().unwrap_or(0);
     Ok(InitAnswers { preset, access, rooms, confirm, memory_backend, port, utc_offset_hours, starter })
 }
@@ -430,17 +472,37 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
     let there = starter::in_the_way(dir);
     if !there.is_empty() {
         let why = format!("a first person needs a folder without {}", there.join(", "));
-        if o.starter.as_deref().is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "yes" | "y")) {
+        if o.starter.as_deref().is_some_and(|v| who(v).is_ok_and(|w| w != "no")) {
             return Err(why);
         }
-        q.say(&format!("No first person is put in: {why}."));
+        q.tell("in_the_way", &[("names", there.join(", "))]);
         return Ok(None);
     }
     let known: Vec<&str> = starter::languages().collect();
-    let default = crate::summary::text::language(crate::pc::language().as_deref());
-    let s = q.until(&o.lang, &format!("Language of the first person: {}", known.join(" | ")), default, |a| Starter::new(&a))?;
-    let want = q.yes(&o.starter, &format!("Put in {}, a librarian cat who shows you around, with a first room and its rules?", s.name()), "yes")?;
-    Ok(want.then_some(s))
+    let question = format!("{}: {}", q.text("language", &[]), known.join(" | "));
+    let default = q.lang;
+    let mut s = q.until(&o.lang, &question, default, |q, a| {
+        Starter::new(&a).map_err(|e| if o.lang.is_some() { e } else { q.text("unknown", &[("answer", a), ("known", known.join(", "))]) })
+    })?;
+    // from here on in the language of the people
+    q.lang = s.language();
+    if o.starter.is_none() {
+        q.say(s.who());
+    }
+    let want = q.until(&o.starter, &starter::WHO.join(" | "), "all", |q, a| {
+        who(&a).map_err(|e| if o.starter.is_some() { e } else { q.text("unknown", &[("answer", a), ("known", starter::WHO.join(", "))]) })
+    })?;
+    s.friends = want == "all";
+    Ok((want != "no").then_some(s))
+}
+
+/// Whom an answer puts in, one of [`starter::WHO`]. The question was one for yes or no before.
+fn who(answer: &str) -> Result<&'static str, String> {
+    match answer.trim().to_lowercase().as_str() {
+        "yes" | "y" => Ok("all"),
+        "n" => Ok("no"),
+        a => starter::WHO.into_iter().find(|w| *w == a).ok_or_else(|| format!("answer {}, not {answer:?}", starter::WHO.join(", "))),
+    }
 }
 
 /// The world, the user and the personal details. A conversation can settle all
@@ -482,13 +544,14 @@ fn init_rest(dir: &Path, s: &mut Starter, o: &InitOptions, q: &mut Questions) ->
 fn init_personal(s: &Starter, given: &Option<String>, q: &mut Questions) -> Result<&'static str, String> {
     const WHY: &str = "nothing can be written down here, and a made-up answer would be another one next time";
     let answer = if given.is_none() && !s.remembers {
-        q.say(&format!("People will say that they do not know personal details that are not written down: {WHY}."));
+        q.tell("closed_personal", &[]);
         "unknown".to_string()
     } else {
         if given.is_none() {
             q.say(s.question());
         }
-        let a = q.choose(given, "answer", "personal", "invent", &starter::PERSONAL)?;
+        let question = q.text("personal", &[]);
+        let a = q.choose(given, "answer", &question, "invent", &starter::PERSONAL)?;
         if q.ended && given.is_none() { "unknown".to_string() } else { a }
     };
     if answer == "invent" && !s.remembers {
@@ -529,16 +592,17 @@ fn init_world(dir: &Path, s: &Starter, o: &InitOptions, q: &mut Questions, ask: 
         }
     }
     let kind = o.world.clone().or_else(|| (!ask).then(String::new));
-    let mut w = q.until(&kind, "world", "", |a| match a.parse::<usize>() {
+    let question = q.text("world", &[]);
+    let mut w = q.until(&kind, &question, "", |q, a| match a.parse::<usize>() {
         Ok(n) if (1..=samples.len()).contains(&n) => Ok(samples[n - 1].world()),
         Ok(n) if own && n == samples.len() + 1 => Ok(starter::World { kind: OWN_PACK.into(), ..Default::default() }),
-        Ok(n) => Err(format!("there is no world {n}: choose 1 to {}, or write your own", samples.len() + usize::from(own))),
+        Ok(n) => Err(q.text("no_world", &[("n", n.to_string()), ("most", (samples.len() + usize::from(own)).to_string())])),
         Err(_) => Ok(samples.iter().find(|w| w.id == a).map(starter::Sample::world).unwrap_or(starter::World { kind: a, ..Default::default() })),
     })?;
     if own && w.kind == OWN_PACK {
-        let from = q.until(&None, s.own_pack_where(), "", |a| match a.trim_matches('"') {
-            "" => Err("give the folder or the zip of the pack".to_string()),
-            a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| format!("{a} is not there")),
+        let from = q.until(&None, s.own_pack_where(), "", |q, a| match a.trim_matches('"') {
+            "" => Err(q.text("no_pack", &[])),
+            a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| q.text("not_there", &[("path", a.into())])),
         })?;
         q.pack = Some(from);
         return Ok(starter::World::default());
@@ -583,27 +647,29 @@ fn remember_world(dir: &Path, s: &Starter, source: &str) -> Result<usize, String
 }
 
 /// Write the files of `init`; returns what to say about them.
-fn init_write(dir: &Path, a: &InitAnswers, config: &str, files: &[(String, Vec<u8>)], new: &mut starter::New) -> Result<Vec<String>, String> {
+fn init_write(dir: &Path, a: &InitAnswers, lang: &str, config: &str, files: &[(String, Vec<u8>)], new: &mut starter::New) -> Result<Vec<String>, String> {
+    let text = |name: &str, values: &[(&str, String)]| sentence(Some(lang), &format!("init.{name}"), values);
+    let file = |p: PathBuf| [("file", crate::util::display_path(&p))];
     let mut said = Vec::new();
     if let Some(s) = &a.starter {
         for (rel, data) in files {
             new.file(dir, rel, data)?;
         }
-        said.push(format!("wrote {}, the first room and the rules ({} files in people, rooms, rules and templates)", s.name(), files.len()));
+        said.push(text("wrote_people", &[("names", s.people().join(", ")), ("n", files.len().to_string())]));
     }
     let setup = dir.join(crate::setup::SETUP_FILE);
     if setup.exists() {
-        said.push(format!("kept {}", setup.display()));
+        said.push(text("kept", &file(setup)));
     } else {
         let rooms: Vec<String> = a.rooms.iter().map(|(r, _)| r.clone()).collect();
         new.file(dir, crate::setup::SETUP_FILE, render_setup(&rooms, a.port).as_bytes())?;
-        said.push(format!("wrote {}", setup.display()));
+        said.push(text("wrote", &file(setup)));
     }
     if ensure_gitignore(dir)? {
-        said.push("added .seogo/local/ to .gitignore (per-PC state: locks, journals, audit log)".into());
+        said.push(text("gitignore", &[]));
     }
     new.file(dir, "seogo.toml", config.as_bytes())?;
-    said.push(format!("wrote {}", dir.join("seogo.toml").display()));
+    said.push(text("wrote", &file(dir.join("seogo.toml"))));
     Ok(said)
 }
 
@@ -631,9 +697,10 @@ pub fn ensure_gitignore(dir: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-pub fn init_interactive(dir: &Path, options: &InitOptions) -> Result<(), String> {
+/// Returns the language of the questions at the end.
+pub fn init_interactive(dir: &Path, options: &InitOptions) -> Result<&'static str, String> {
     let stdin = std::io::stdin();
     let mut lock = stdin.lock();
     let mut out = std::io::stdout();
-    init_options(dir, options, &mut lock, &mut out).map(|_| ())
+    init_asking(dir, options, &mut lock, &mut out).map(|(_, lang)| lang)
 }

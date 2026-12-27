@@ -653,7 +653,7 @@ fn pictures_are_small_and_only_from_the_folder() {
     assert_eq!(start("0001"), "data:image/png");
     assert_eq!(start("0002"), "data:image/jpeg");
     assert_eq!(start("0003"), "data:image/webp");
-    assert!(f["0003"].as_str().unwrap().len() < 20_000);
+    assert!(f["0003"].as_str().unwrap().len() < 100_000);
     // (the broken one still begins like a picture, and is small enough to be given; the panel shows a letter then)
     assert!(!f.contains_key("0004") && !f.contains_key("0006") && !f.contains_key("0099"), "{:?}", f.keys());
     // kept: the second time nothing is decoded
@@ -686,7 +686,7 @@ fn the_registered_portrait_is_the_picture() {
     let some = |s: &str| Some(s.to_string());
     let o = seogo::server::InitOptions {
         preset: some("personas"),
-        starter: some("yes"),
+        starter: some("one"),
         lang: some("en"),
         access: some("full"),
         personal: some("ask"),
@@ -940,7 +940,7 @@ fn with_a_portrait(avatar: &str) -> (Fx, PathBuf) {
     let some = |s: &str| Some(s.to_string());
     let o = seogo::server::InitOptions {
         preset: some("personas"),
-        starter: some("yes"),
+        starter: some("one"),
         lang: some("en"),
         access: some("full"),
         personal: some("ask"),

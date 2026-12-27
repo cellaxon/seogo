@@ -20,6 +20,8 @@ pub struct Request<'a> {
     pub have: &'a [String],
     /// How seogo chose `people`, for the card.
     pub choice: Option<&'a crate::speaker::Choice>,
+    /// The folder, for a text that somebody answers with: only that one has the faces ([`crate::faces`]).
+    pub faces: Option<&'a std::path::Path>,
 }
 
 /// Every `wrap` names a bundle and no chain of wraps comes back to itself
@@ -851,6 +853,9 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.mark(Part::PickDocs, p, None);
         body.text.push_str(&text);
         body.text.push('\n');
+    }
+    if let Some(root) = req.faces.filter(|_| crate::faces::wanted(rules, &target_text)) {
+        notes.extend(crate::faces::note(root, cfg, g, &speakers));
     }
     let who = crate::persona::Speakers {
         case,
