@@ -38,7 +38,7 @@ const MOST_PER_MILLION: f64 = 2.5;
 pub(crate) const LONGEST: Duration = Duration::from_secs(270);
 
 /// The same for a small picture, which a person waits for.
-const SMALL_LIMIT: Duration = Duration::from_secs(10);
+const SMALL_LIMIT: Duration = Duration::from_secs(3);
 
 /// The hidden command that does the work.
 pub const COMMAND: &str = "convert-picture";

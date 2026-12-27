@@ -85,7 +85,7 @@ fn shown(opened: &Opened, d: &Draft, into: &Path, whole: &Path) -> Value {
     let mut out = opened.json();
     head(&mut out, whole);
     out["would_make"] = json!({
-        "folder": util::display_path(into), "first_person": d.first(), "people": import::all(&d.placed.people), "rooms": import::all(&d.placed.rooms),
+        "folder": util::display_path(into), "first_person": d.first(), "with_them": d.with_them(), "people": import::all(&d.placed.people), "rooms": import::all(&d.placed.rooms),
         "pictures": d.placed.pictures.len(), "facts_about_the_world": d.facts(),
     });
     d.more(&mut out);
@@ -202,6 +202,11 @@ impl Draft {
 
     fn first(&self) -> &str {
         self.answers.starter.as_ref().map(|s| s.name()).unwrap_or_default()
+    }
+
+    /// Who comes from seogo beside the first person.
+    fn with_them(&self) -> Vec<String> {
+        self.answers.starter.as_ref().map(|s| s.people().split_off(1)).unwrap_or_default()
     }
 
     fn facts(&self) -> usize {

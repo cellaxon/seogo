@@ -18,7 +18,8 @@ In development; it reports itself as `0.6.0-dev`.
 - **New: Bori and Dduktak.** A new folder has two more people beside Seorangi: a dog who tries things first and a beaver who measures before building, so a question to everyone gets three opinions. When nobody is called Seorangi answers as before.
   `seogo init --starter` takes `all` (proposed), `one` (only Seorangi) or `no`; **`yes` now means `all`**, so the next person of such a folder is number 0004. A folder from before gets them only when you ask (`seogo guide person`).
 - **Changed:** `seogo init` asks in one language, makes the folder only after the last question, and says in words what it is going to do on the PC; so does `seogo setup` at a terminal. Without a
-  terminal, and with the new `--json`, `seogo setup` answers in JSON as before. When `--lang` is left out, both take the language the folder is written in.
+  terminal, and with the new `--json`, `seogo setup` answers in JSON as before. When `--lang` is left out, `seogo init` takes the language of this PC for a new folder, and `seogo setup`
+  the one of the connection, then `SEOGO_LANG`, then the one the folder is written in.
 - **Changed:** a new `AGENTS.md` has its values filled in, so `seogo doctor` no longer warns about blanks in a new folder. The first interview leaves out how people answer about
   personal details when that was chosen already.
 - **Changed:** the [README](README.md#start-in-orca) begins by chat: one sentence to the bot, which installs seogo and asks what it needs.

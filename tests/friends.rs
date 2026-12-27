@@ -109,8 +109,21 @@ fn their_names_are_their_own() {
     for lang in starter::languages() {
         let mut s = starter::Starter::new(lang).unwrap();
         s.friends = true;
-        let ours: BTreeSet<String> = s.people().into_iter().collect();
+        let mut ours: BTreeSet<String> = s.people().into_iter().collect();
         assert_eq!(ours.len(), 3);
+        let files = s.files("2026-01-01");
+        let log = String::from_utf8(files.iter().find(|(p, _)| p == "people.jsonl").unwrap().1.clone()).unwrap();
+        // their pictures are told with the words of the pack, as when they are taken in later
+        let pictures = String::from_utf8(files.iter().find(|(p, _)| p == "resources.jsonl").unwrap().1.clone()).unwrap();
+        let pack = std::fs::read_to_string(format!("{}/locales/init/{lang}/friends/pack.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let pack: toml::Table = toml::from_str(&pack).unwrap();
+        for p in pack["pictures"].as_array().unwrap() {
+            assert!(pictures.contains(p["description"].as_str().unwrap()), "{lang}: {pictures}");
+        }
+        for l in log.lines() {
+            let l: serde_json::Value = serde_json::from_str(l).unwrap();
+            ours.extend(l["aliases"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()));
+        }
         for w in starter::worlds(lang).unwrap() {
             for p in &w.people {
                 for name in p.aliases.iter().chain([&p.name]) {

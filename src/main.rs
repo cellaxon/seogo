@@ -1297,8 +1297,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
+                // what is done has other words than what is planned, and the sentences are for the plan
+                let plan = if say.json { None } else { Some(seogo::setup::setup_connected(&ws, Go::Plan, recheck, &ask, &host)?) };
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
-                say.show(&r, None);
+                // (a plan that is another one now was not shown yet)
+                say.show(&r, plan.as_ref().filter(|_| r["applied"] == true));
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
             let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
@@ -1576,7 +1579,11 @@ impl Said {
     }
 
     fn init(&self, name: &str) -> String {
-        seogo::setup_text::init(Some(&self.lang), name, &[])
+        self.init_with(name, &[])
+    }
+
+    fn init_with(&self, name: &str, values: &[(&str, String)]) -> String {
+        seogo::setup_text::init(Some(&self.lang), name, values)
     }
 }
 
@@ -1635,6 +1642,10 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         if !done || !person {
             return Ok(code);
         }
+        // the folder has the language of the pack
+        if o.lang.is_none() {
+            say.lang = seogo::connect::language_here(&Workspace::open(&root, None)?);
+        }
     } else if root.join("seogo.toml").exists() {
         if o.given() {
             return Err(format!(
@@ -1646,11 +1657,11 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         if o.lang.is_none() {
             say.lang = seogo::connect::language_here(&ws);
         }
-        println!("{} is a seogo folder already; this sets this PC up for it.", util::display_path(&ws.root));
+        println!("{}", say.init_with("already", &[("folder", util::display_path(&ws.root))]));
         if let Some(text) = server::missing_setup(&ws)? {
-            println!("It has no {} yet, which says how a PC is set up. This is the usual one:\n\n{text}", seogo::setup::SETUP_FILE);
-            if !confirm("write it? (It goes to the other PCs with the next commit.)", "a person runs `seogo init` in a terminal, or writes this file")? {
-                println!("Nothing was written.");
+            println!("{}\n\n{text}", say.init_with("no_setup", &[("file", seogo::setup::SETUP_FILE.into())]));
+            if !confirm(&say.init("write_setup"), "a person runs `seogo init` in a terminal, or writes this file")? {
+                println!("{}", say.init("not_written"));
                 return Ok(1);
             }
             server::write_setup(&ws, &text)?;
@@ -1697,9 +1708,9 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
             ServerIs::Off => format!("{} {next}", say.init("no_server")),
         }
     );
-    let chats = r["actions"].as_array().and_then(|a| a.iter().find(|x| x["rooms_without_chat"].is_u64()));
-    if let Some(d) = chats.and_then(|x| x["detail"].as_str()) {
-        println!("{d}");
+    let chats = r["actions"].as_array().and_then(|a| a.iter().find_map(|x| x["rooms_without_chat"].as_u64()));
+    if let Some(n) = chats {
+        println!("{}", say.init_with("rooms_wait", &[("n", n.to_string())]));
     }
     if let Some(c) = go_there {
         println!("{}", seogo::setup_text::init(Some(&say.lang), "go_there", &[("command", c)]));

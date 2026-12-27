@@ -129,6 +129,70 @@ fn a_portrait_that_changes_or_cannot_be_read() {
     assert!(faces(&card(&ws, "01", "0001")).is_empty());
 }
 
+/// What cannot be kept is not tried each time: a text is made twice, and has the same faces both times.
+#[test]
+fn a_picture_that_cannot_be_kept_is_tried_once() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(d.path(), "en");
+    let first = faces(&card(&ws, "01", "0001"));
+    // (a folder in its place: nobody can write there, root neither)
+    std::fs::remove_file(&first[0]).unwrap();
+    std::fs::create_dir(&first[0]).unwrap();
+    std::fs::write(first[0].join("x"), "x").unwrap();
+    assert!(!card(&ws, "01", "0001").contains("Faces"));
+    std::fs::remove_dir_all(&first[0]).unwrap();
+    assert!(!card(&ws, "01", "0001").contains("Faces"));
+    let kept: Vec<_> = std::fs::read_dir(first[0].parent().unwrap()).unwrap().flatten().map(|f| f.file_name()).collect();
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+/// Twelve faces are the most, and those without a picture do not count.
+#[test]
+fn the_ones_without_a_picture_take_no_place() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(d.path(), "en");
+    let mut log = std::fs::read_to_string(ws.root.join("people.jsonl")).unwrap();
+    let mut ids = Vec::new();
+    for n in 11..=22 {
+        let id = format!("00{n}");
+        log +=
+            &format!("{}\n", json!({"date": "2026-01-01", "op": "join", "id": id, "folder": format!("{id}-x"), "name": format!("Name{n}"), "rooms": ["01"]}));
+        std::fs::create_dir(ws.root.join(format!("people/{id}-x"))).unwrap();
+        std::fs::write(ws.root.join(format!("people/{id}-x/PROFILE.md")), "# x\n").unwrap();
+        ids.push(id);
+    }
+    std::fs::write(ws.root.join("people.jsonl"), log).unwrap();
+    ids.push("0001".into());
+    let ws = Workspace::open(d.path(), None).unwrap();
+    let text = tools::bundle(&ws, "session", "01", &ids, &[]).unwrap();
+    assert_eq!(faces(text.split("\n# Rules").next().unwrap()).len(), 1, "{text}");
+}
+
+/// The guide says what the card does.
+#[test]
+fn the_guide_and_the_card_agree() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(d.path(), "en");
+    let text = || guide::guide(&ws, Some("faces"), Some("en")).unwrap();
+    assert!(text().contains("Every room: with faces") && text().contains("People with a portrait: 1"), "{}", text());
+    // two rules that say something else: the one that says no counts, and is the one to change
+    write_text(&ws, "rule", "personal", "RULE.md", |t| format!("{t}\n- Faces: none {OFF}\n"));
+    assert!(faces(&card(&ws, "01", "0001")).is_empty());
+    assert!(text().contains("Every room: without faces") && text().contains("The rule is `personal`"), "{}", text());
+    assert!(text().contains(&format!("`- Faces: on in this room {ON}`")), "{}", text());
+    // only the document that the card reads
+    std::fs::write(ws.root.join("rooms/01-home/TODO.md"), format!("# To do\n{ON}\n")).unwrap();
+    assert!(text().contains("Rooms that say something else: -"), "{}", text());
+    write_text(&ws, "room", "01", "ROOM.md", |t| format!("{t}\n- Faces: on in this room {ON}\n"));
+    assert!(faces(&card(&ws, "01", "0001")).len() == 1 && !text().contains("something else: -"), "{}", text());
+    let ko = guide::guide(&ws, Some("faces"), Some("ko")).unwrap();
+    let line = format!("`- \u{C5BC}\u{AD74}: \u{C774} \u{BC29}\u{C5D0}\u{C11C}\u{B294} \u{B123}\u{B294}\u{B2E4} {ON}`");
+    assert!(ko.contains(&line), "{ko}");
+    // a picture that the panel would take counts only when it is there
+    std::fs::remove_file(ws.root.join("people/0001-guide/avatar.webp")).unwrap();
+    assert!(text().contains("People with a portrait: 0"), "{}", text());
+}
+
 /// A folder from before has no such line, so its cards stay as they were.
 #[test]
 fn a_folder_in_use_stays_as_it_is() {

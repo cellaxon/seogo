@@ -392,7 +392,7 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let question = q.text("access_q", &[]);
     let access = q.until(&o.access, &question, if starter.is_some() { "full" } else { "read-only" }, |q, a| {
         if preset == "wiki" && a == "memory" {
-            return Err("the wiki preset has no memory store: choose read-only or full".into());
+            return Err(q.text("wiki_memory", &[]));
         }
         q.known(&o.access, "access level", a, &["read-only", "memory", "full"])
     })?;
@@ -550,7 +550,8 @@ fn init_personal(s: &Starter, given: &Option<String>, q: &mut Questions) -> Resu
         if given.is_none() {
             q.say(s.question());
         }
-        let a = q.choose(given, "answer", "personal", "invent", &starter::PERSONAL)?;
+        let question = q.text("personal", &[]);
+        let a = q.choose(given, "answer", &question, "invent", &starter::PERSONAL)?;
         if q.ended && given.is_none() { "unknown".to_string() } else { a }
     };
     if answer == "invent" && !s.remembers {
@@ -591,16 +592,17 @@ fn init_world(dir: &Path, s: &Starter, o: &InitOptions, q: &mut Questions, ask: 
         }
     }
     let kind = o.world.clone().or_else(|| (!ask).then(String::new));
-    let mut w = q.until(&kind, "world", "", |_, a| match a.parse::<usize>() {
+    let question = q.text("world", &[]);
+    let mut w = q.until(&kind, &question, "", |q, a| match a.parse::<usize>() {
         Ok(n) if (1..=samples.len()).contains(&n) => Ok(samples[n - 1].world()),
         Ok(n) if own && n == samples.len() + 1 => Ok(starter::World { kind: OWN_PACK.into(), ..Default::default() }),
-        Ok(n) => Err(format!("there is no world {n}: choose 1 to {}, or write your own", samples.len() + usize::from(own))),
+        Ok(n) => Err(q.text("no_world", &[("n", n.to_string()), ("most", (samples.len() + usize::from(own)).to_string())])),
         Err(_) => Ok(samples.iter().find(|w| w.id == a).map(starter::Sample::world).unwrap_or(starter::World { kind: a, ..Default::default() })),
     })?;
     if own && w.kind == OWN_PACK {
-        let from = q.until(&None, s.own_pack_where(), "", |_, a| match a.trim_matches('"') {
-            "" => Err("give the folder or the zip of the pack".to_string()),
-            a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| format!("{a} is not there")),
+        let from = q.until(&None, s.own_pack_where(), "", |q, a| match a.trim_matches('"') {
+            "" => Err(q.text("no_pack", &[])),
+            a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| q.text("not_there", &[("path", a.into())])),
         })?;
         q.pack = Some(from);
         return Ok(starter::World::default());

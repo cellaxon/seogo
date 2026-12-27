@@ -9,7 +9,8 @@ use crate::graph::Graph;
 use crate::{guide, persona, util};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// In a rule that every room gets, or in the document of a room: answers come with the face.
 /// Comments, so an older seogo reads past them.
@@ -31,6 +32,10 @@ const TAIL: usize = 8;
 
 /// After this time a file that could not be made smaller is tried again: the PC may only have been busy.
 const AGAIN: Duration = Duration::from_secs(3600);
+
+/// The small pictures that could not be made, and when: also where that cannot be written down as a file, a
+/// text has the same faces each time it is made, and nobody waits again.
+static FAILED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 
 /// Most people whose faces a text has.
 const MOST: usize = 12;
@@ -79,7 +84,10 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     // a chat shows this name while it loads the picture, and reads it aloud
     let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}", about.len()).as_bytes())[..TAIL];
     let kept = dir.join(format!("{}-{tail}.webp", whose(rel)));
-    if let Ok(m) = std::fs::metadata(&kept) {
+    let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Ok(m) = std::fs::metadata(&kept)
+        && m.is_file()
+    {
         if m.len() > 0 {
             return Some(kept);
         }
@@ -88,13 +96,23 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
             return None;
         }
     }
+    if failed().get(&kept).is_some_and(|t| t.elapsed() < AGAIN) {
+        return None;
+    }
     tidy(&dir);
     let new = dir.join(format!("{}.new", util::ulid()));
     let made = crate::convert::small(&p, &new, SIDE, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
     let _ = std::fs::remove_file(&new);
     let b = made.unwrap_or_default();
-    util::replace_file(&kept, &b).ok()?;
-    (!b.is_empty()).then_some(kept)
+    let put = util::replace_file(&kept, &b).is_ok();
+    // (somebody else may have made it meanwhile, and a program that reads it can keep it from being replaced)
+    if (put && !b.is_empty()) || std::fs::metadata(&kept).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Some(kept);
+    }
+    let mut failed = failed();
+    failed.retain(|_, t| t.elapsed() < AGAIN);
+    failed.insert(kept, Instant::now());
+    None
 }
 
 /// Folders that say what a picture is, not whose.
@@ -149,8 +167,8 @@ fn tidy(dir: &Path) {
 /// The picture of somebody as a line of markdown. In the address of a picture a space or a bracket would end it, and
 /// `#`, `?` and `%` mean something else, so they are written as their numbers.
 pub(crate) fn line(name: &str, path: &Path) -> String {
-    let path = util::display_path(path).replace(std::path::MAIN_SEPARATOR, "/");
-    let path = path.strip_prefix("//?/").unwrap_or(&path);
+    // (elsewhere a `\` is a letter of a name)
+    let path = if cfg!(windows) { util::slash_path(path) } else { util::display_path(path) };
     // what could end the brackets or mean something in markdown is left out of the name
     let name: String = name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).take(60).collect();
     let mut out = format!("![{}](", name.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -164,22 +182,35 @@ pub(crate) fn line(name: &str, path: &Path) -> String {
     out + ")"
 }
 
+/// Where the pictures of people are on this PC: the one that its panel shows, else the registered portrait.
+pub(crate) struct Pictures {
+    template: Option<String>,
+    registered: BTreeMap<(String, String), String>,
+}
+
+impl Pictures {
+    pub(crate) fn new(root: &Path, cfg: &Config, g: &Graph) -> Pictures {
+        let template = crate::panel::picture_of(root);
+        let registered = if template.is_none() { portraits(cfg, g) } else { BTreeMap::new() };
+        Pictures { template, registered }
+    }
+
+    /// The path of somebody's picture in the workspace.
+    pub(crate) fn of(&self, n: &crate::graph::Node) -> Option<String> {
+        match &self.template {
+            Some(t) => crate::panel::filled(t, n),
+            None => self.registered.get(&(n.ty.clone(), n.id.clone())).cloned(),
+        }
+    }
+}
+
 /// What the card says about the faces of the speakers. None: nobody of them has one.
 /// A picture that cannot be made is left out; it never fails the text.
 pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> Option<String> {
-    // the picture that the panel of this PC shows, else the registered portrait
-    let template = crate::panel::picture_of(root);
-    let registered = if template.is_none() { portraits(cfg, g) } else { BTreeMap::new() };
-    let of = |i: &usize| {
-        let n = &g.nodes[*i];
-        let rel = match &template {
-            Some(t) => crate::panel::filled(t, n)?,
-            None => registered.get(&(n.ty.clone(), n.id.clone()))?.clone(),
-        };
-        Some((*i, rel))
-    };
+    let pictures = Pictures::new(root, cfg, g);
+    let of = |i: &usize| Some((*i, pictures.of(&g.nodes[*i])?));
     let name = |n: &crate::graph::Node| Some(n.get_str("name")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| n.label.clone());
-    let files: Vec<(usize, String)> = speakers.iter().take(MOST).filter_map(of).collect();
+    let files: Vec<(usize, String)> = speakers.iter().filter_map(of).take(MOST).collect();
     let mut lines = Vec::new();
     for some in files.chunks(AT_ONCE) {
         let made: Vec<Option<PathBuf>> = std::thread::scope(|s| {
@@ -218,6 +249,14 @@ mod tests {
         assert_eq!(line("Bori", Path::new(&path)).replacen("C:", "", 1), "![Bori](/my%20team%20%281%29/100%25%20%231%3F/\u{C11C}\u{ACE0}/a_b-c.webp)");
         #[cfg(unix)]
         assert_eq!(line("", Path::new("/a\\b/<c>.webp")), "![](/a%5Cb/%3Cc%3E.webp)");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shared_folder_is_an_address_too() {
+        for path in [r"\\?\UNC\server\share\a.webp", r"\\server\share\a.webp"] {
+            assert_eq!(line("", Path::new(path)), "![](//server/share/a.webp)");
+        }
     }
 
     #[test]

@@ -58,17 +58,17 @@ https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴
 
 1. **설치.** `seogo --version`이 0.5.0 이상이면 건너뜁니다. Windows(PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS와 Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. 지금 쓰는 셸은 바뀐 `PATH`를 아직 모를 수 있습니다. 그러면
-   `%LOCALAPPDATA%\Programs\seogo\bin\seogo.exe`나 `~/.local/bin/seogo`로 부릅니다.
+   `seogo` 대신 `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"`(PowerShell)나 `~/.local/bin/seogo`로 부릅니다.
 2. **폴더 만들기.** `seogo init "$HOME/my-team" --preset personas --lang ko --access full`(영어면 `--lang en`). `--access full`의 뜻을 먼저 말합니다. 이 폴더에 연결한
    에이전트가 폴더의 파일을 더하고 고칠 수 있다는 뜻입니다. 원하지 않으면 `--access read-only`로 합니다. 그러면 채팅에서 인물을 더할 수 없습니다. 이 옵션들을 주면
    터미널이 없을 때 아무것도 묻지 않고 보통의 답으로 정합니다. 셸에 터미널이 있으면 빈 입력을 줍니다(`</dev/null`, PowerShell은 `$null | seogo init ...`).
    폴더에 `seogo.toml`이 이미 있으면 이 번호는 건너뜁니다.
 3. **연결하면 무엇이 바뀌는지 보여 주기.** 인물들이 나올 패널의 이름을 묻습니다(24자까지, 예: "구성원". `none`이면 만들지 않습니다). 그다음 새 폴더 안에서
    `seogo setup --connect "orca=helper" --lang ko --panel "구성원"`를 실행합니다. `helper` 자리에는 `orca bot list`에 나오는 당신의 이름을 씁니다. 이 명령은 아무것도 바꾸지 않습니다.
-   `would`라고 표시된 일을 모두 쉬운 말로 알립니다. 지금과 로그인할 때 켜지는 서버, 당신이 받을 도구, 당신의 지침에 들어갈 구역, 패널입니다.
+   `would`라고 표시된 일(말로 나오면 "이 PC에서 할 일" 아래의 것)을 모두 쉬운 말로 알립니다. 지금과 로그인할 때 켜지는 서버, 당신이 받을 도구, 당신의 지침에 들어갈 구역, 패널입니다.
 4. **좋다고 하면 실행하기.** 그 답의 `next`에 적힌 명령(`seogo setup --apply ... --plan <코드>`)을 실행합니다. 보여 준 것만 그대로 합니다. 계획이 달라졌다고 하면 새 계획을
    보여 주고 다시 묻습니다. 서버가 답하기 시작했는지는 `seogo status`로 봅니다.
-5. **넘겨주기.** 위의 3번과 4번을 사용자에게 알립니다. **＋**로 새 채팅을 열어 "안녕?"이라고 적는 것과, 패널을 켜는 방법입니다. 이 둘은 당신이 할 수 없고, 이 채팅에는 새 도구가 보이지 않습니다.
+5. **넘겨주기.** 사용자가 하는 3단계와 4단계를 알립니다. **＋**로 새 채팅을 열어 "안녕?"이라고 적는 것과, 패널을 켜는 방법입니다. 이 둘은 당신이 할 수 없고, 이 채팅에는 새 도구가 보이지 않습니다.
 
 ### 터미널에서 같은 일 하기
 

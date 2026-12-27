@@ -158,6 +158,8 @@ fn the_example_of_the_quick_start_works() {
         String::from_utf8(o.stdout).unwrap()
     };
     let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+    let korean = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.ko.md")).unwrap();
+    assert!(!readme.contains("%LOCALAPPDATA%") && !korean.contains("%LOCALAPPDATA%"), "PowerShell runs no such path");
     for step in ["seogo check ", "seogo search \"event log\"", "seogo bundle session 01"] {
         assert!(readme.contains(step), "the README no longer has {step:?}");
     }
@@ -485,7 +487,7 @@ fn init_offers_worlds_to_choose_from() {
             let typed = tempfile::tempdir().unwrap();
             let o = server::InitOptions { personal: None, ..starter(lang) };
             let out = init_with_options(typed.path(), &o, &format!("now\n99\n{}\n\n\n\n\n\n", i + 1)).unwrap();
-            assert!(out.contains("no world 99") && out.contains(&w.line) && out.contains(&format!("[{}]", w.call)), "{out}");
+            assert!(out.contains("99") && out.contains(&w.line) && out.contains(&format!("[{}]", w.call)), "{out}");
             let option = tempfile::tempdir().unwrap();
             init_with_options(option.path(), &server::InitOptions { world: some(&w.id), ..starter(lang) }, "").unwrap();
             for root in [typed.path(), option.path()] {
@@ -784,7 +786,7 @@ fn seogo(d: &Path, at: &str, args: &[&str]) -> (i32, String, String) {
 
 fn command(d: &Path, program: &str) -> std::process::Command {
     let mut c = std::process::Command::new(program);
-    c.current_dir(d).stdin(std::process::Stdio::null()).env_remove("SEOGO_WORKSPACE");
+    c.current_dir(d).stdin(std::process::Stdio::null()).env_remove("SEOGO_WORKSPACE").env("SEOGO_LANG", "en");
     for v in ["HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR"] {
         c.env(v, d.join("pc"));
     }
@@ -971,16 +973,48 @@ fn init_asks_first_and_in_one_language() {
     // a wrong last answer, and nobody who gives another one
     let e = init_with_options(&to, &o, "ko\n\n\n\nno port").unwrap_err();
     assert!(e.contains("port") && !to.exists(), "{e}");
-    for access in ["full", "read-only", "maybe\nmemory"] {
-        let to = d.path().join(access.len().to_string());
-        let said = init_with_options(&to, &o, &format!("ko\nall\n{access}\n\n\n\n\n\n\n\n")).unwrap_or_else(|e| panic!("{access:?}: {e}"));
-        let after = said.split_once("en | ko").unwrap().1;
-        let hangul = |l: &&str| l.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
-        let other: Vec<&str> = after.lines().skip(1).filter(|l| l.contains(' ') && !hangul(l)).collect();
-        assert!(other.is_empty(), "{access}: {other:?}");
+    let hangul = |l: &&str| l.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    // (what is written after a question is on its line; the words to choose from are the same in every language)
+    let other = |said: &str| -> Vec<String> {
+        let after = said.split_once("en | ko").unwrap().1.split_once('\n').map_or("", |x| x.1).to_string();
+        let parts = after.lines().flat_map(|l| l.split("]: ")).filter(|l| !hangul(l) && !l.contains(" | "));
+        parts.filter(|l| l.contains(' ') || l.starts_with("personal") || l.starts_with("world")).map(String::from).collect()
+    };
+    for (n, access) in ["full", "read-only", "maybe\nmemory", "full\nnow\n99\n2", "full\nnow\n1"].into_iter().enumerate() {
+        let to = d.path().join(n.to_string());
+        let said = init_with_options(&to, &o, &format!("ko\nall\n{access}\n\n\n\n\n\n\n\n\n\n")).unwrap_or_else(|e| panic!("{access:?}: {e}"));
+        assert!(other(&said).is_empty(), "{access}: {:?}", other(&said));
         assert!(!said.contains("init."), "a sentence without a text: {said}");
         assert!(tools::check(&Workspace::open(&to, None).unwrap()).unwrap()["ok"] == true);
     }
+}
+
+/// The way to a pack, up to the place where nobody answers any more.
+#[test]
+fn init_asks_for_a_pack_in_one_language() {
+    let d = tempfile::tempdir().unwrap();
+    let o = server::InitOptions { preset: Some("personas".into()), ..Default::default() };
+    let e = init_with_options(&d.path().join("team"), &o, "ko\nall\nfull\nnow\n6\nnowhere\n").unwrap_err();
+    assert!(e.starts_with("nowhere: ") && !e.contains("is not there"), "{e}");
+    let wiki = server::InitOptions { preset: Some("wiki".into()), ..Default::default() };
+    let e = init_with_options(&d.path().join("wiki"), &wiki, "memory\n").unwrap_err();
+    assert!(e.contains("read-only") && e.contains("wiki"), "{e}");
+}
+
+/// A folder where nothing could be written down got the text for that, which nobody chose either.
+#[test]
+fn the_interview_asks_when_writing_is_turned_on_later() {
+    let d = tempfile::tempdir().unwrap();
+    let some = |s: &str| Some(s.to_string());
+    let o = |access| server::InitOptions { preset: some("personas"), lang: some("en"), access: some(access), ..Default::default() };
+    init_with_options(&d.path().join("closed"), &o("read-only"), "").unwrap();
+    init_with_options(&d.path().join("open"), &o("full"), "").unwrap();
+    std::fs::copy(d.path().join("open/seogo.toml"), d.path().join("closed/seogo.toml")).unwrap();
+    std::fs::create_dir_all(d.path().join("closed/rules/world")).unwrap();
+    std::fs::copy(d.path().join("open/rules/world/RULE.md"), d.path().join("closed/rules/world/RULE.md")).unwrap();
+    let ws = Workspace::open(&d.path().join("closed"), None).unwrap();
+    let text = seogo::guide::guide(&ws, Some("interview"), Some("en")).unwrap();
+    assert!(text.lines().find(|l| l.starts_with("6. ")).unwrap().contains("`invent`"), "{text}");
 }
 
 /// What was chosen when the folder was made is not asked again; what `init` wrote because nobody said anything is.

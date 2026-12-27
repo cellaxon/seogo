@@ -1589,8 +1589,15 @@ fn the_plan_in_words() {
         }
     }
     let done = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &fx.ask("Helper")).unwrap();
-    let text = seogo::setup_text::text(&done, Some(&plan), Some("en"));
-    assert!(text.contains("What seogo did") && text.contains("Give Helper the tools"), "{text}");
+    let did = |lang| seogo::setup_text::text(&done, Some(&plan), Some(lang));
+    assert!(did("en").contains("What seogo did") && did("en").contains("Give Helper the tools"), "{}", did("en"));
+    // what was done is said in the sentences of the plan, not in the words of the JSON
+    for a in done["actions"].as_array().unwrap().iter().filter(|a| a["status"] == "done") {
+        for lang in ["en", "ko"] {
+            let plain = format!("{}: {}", a["step"].as_str().unwrap(), a["detail"].as_str().unwrap());
+            assert!(!did(lang).contains(&plain), "{lang}: {plain}\n{}", did(lang));
+        }
+    }
 }
 
 /// Without `--lang` the folder says it: its rooms are written in one.

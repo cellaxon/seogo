@@ -474,6 +474,7 @@ What the user asks for decides; ask back only when it is not clear whether they 
 
 - **"Leave the faces out"**: every room. {every} In the line about faces put `{nomark}` in the place of `{mark}`, and let the line say that answers have no faces. Take the lines that say something else out of the rooms above.
 - **"Not in this room"**: put this line into the document of the room, or change the one about faces: `- Faces: none in this room {nomark}`. {room}
+- **"Only in this room"**: when all rooms are off and only this one should have them, put this into its document: `- Faces: on in this room {mark}`.
 - **"Put them back"**: in the same place `{mark}` instead of `{nomark}`. When only this room was off, take its line out.
 - **A folder that never had them** has no such line. When the user wants them, add it to the rule for every room: `- Faces: where your own instructions say that the chat shows pictures, the picture line that the room card has for the one who speaks stands directly above the name label. When the user does not want the faces, or wants them back: workspace_guide(topic="faces") {mark}`. A rule or a room that says that an answer begins with the name label wins: show that line to the user and offer to add "only a face from the room card stands above it".
 

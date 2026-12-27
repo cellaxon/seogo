@@ -634,8 +634,8 @@ that person (what the ledger says they are called, else the whole name: a surnam
   *deflate* is a library) because it has to be strict and not able: the list and the files have to say the same and lie in one row without gaps, so that no other program sees other
   files. Sizes that are written there reserve no memory. All names are looked at before the first byte is unpacked, everything stays in memory, and nothing is run.
 - The small picture of a person (`src/faces.rs`, `convert-picture --side 160`) is made in such a process too, of a JPEG, a PNG or a webp that does not move. It is a square of at most 160 pixels: the middle of a wide picture, nearly the top
-  of a high one, and never larger than the picture is. It lies in `.seogo/local/faces/`, by path, size and time of the portrait, so a changed portrait gets a new one. What cannot be made smaller (broken, over 64 MiB) is noted
-  with an empty file and tried again after an hour. The panel and the room card use the same ones; a card is never late or refused because of one that fails.
+  of a high one, and never larger than the picture is. It lies in `.seogo/local/faces/`, by path, size and time of the portrait, so a changed portrait gets a new one. What cannot be made smaller (it is broken) is noted
+  with an empty file, or in memory where none can be written, and tried again after an hour; a file over 64 MiB is passed over each time. The panel and the room card use the same ones; a card is never late or refused because of one that fails.
 - The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is not decoded there, so
   one that is damaged inside its picture data is not noticed.
 - What becomes of a pack in a folder is planned in one place (`pack/place.rs`, which writes nothing): numbers, lines, texts, pictures, and what the user has to say first. `pack/import.rs` puts that into a folder in use,

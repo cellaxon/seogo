@@ -537,9 +537,12 @@ impl Starter {
         };
         let mut pictures = portrait(PERSON.0, &avatar, FACE, &n.name);
         let mut people = joins(PERSON.0, PERSON.1, &n.name, &n.aliases, "\u{1F431}", &n.role);
-        for (((id, folder, p), (_, face)), (profile, notes)) in self.friends().iter().zip(FRIENDS).zip(t.friend_texts) {
+        // people know their picture by this, so it is the text that the pack has for it
+        let told = crate::pack::manifest::read(t.friends).manifest.map(|m| m.pictures).unwrap_or_default();
+        for (((id, folder, p), (key, face)), (profile, notes)) in self.friends().iter().zip(FRIENDS).zip(t.friend_texts) {
             let avatar = format!("people/{folder}/avatar.webp");
-            pictures.extend(portrait(id, &avatar, face, &p.name));
+            let what = told.iter().find(|x| x.file == format!("people/{key}/portrait.webp")).map_or(p.name.as_str(), |x| x.description.as_str());
+            pictures.extend(portrait(id, &avatar, face, what));
             people.extend(joins(id, folder, &p.name, &p.aliases, &p.emoji, &p.role));
             out.extend([(format!("people/{folder}/PROFILE.md"), profile.into()), (format!("people/{folder}/NOTES.md"), notes.into()), (avatar, face.to_vec())]);
         }

@@ -550,7 +550,11 @@ fn personal_is_chosen(cfg: &Config, g: &crate::graph::Graph) -> bool {
     let Some(i) = ty.and_then(|t| g.node(&t.name, "personal")) else { return false };
     let text: String = g.nodes[i].docs.iter().map(|d| d.text().to_string()).collect();
     let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
-    let usual = |l: &str| crate::starter::personal_rules(l, true).iter().any(|(answer, t)| *answer == "unknown" && same(t, &text));
+    // (writing may have been turned on since)
+    let usual = |l: &str| {
+        let all = [true, false].into_iter().flat_map(|remembers| crate::starter::personal_rules(l, remembers));
+        all.into_iter().any(|(answer, t)| answer == "unknown" && same(t, &text))
+    };
     text.contains(crate::starter::CHOSEN) || !(text.trim().is_empty() || crate::starter::languages().any(usual))
 }
 
@@ -593,20 +597,35 @@ fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
     let texts =
         |id: &str| ty.and_then(|t| g.node(&t.name, id)).map(|i| g.nodes[i].docs.iter().map(|d| d.text().to_string()).collect::<String>()).unwrap_or_default();
     // (the order of the list: `common` comes before the others in a new folder)
-    let marked = every.iter().find(|id| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| texts(id).contains(m)));
-    let on = marked.is_some_and(|id| crate::faces::wanted(&texts(id), ""));
+    let with_mark = |mark: &str| every.iter().find(|id| texts(id).contains(mark));
+    // all of them are in the card, and there one that says no counts
+    let on = crate::faces::wanted(&every.iter().map(|id| texts(id)).collect::<String>(), "");
+    let marked = with_mark(crate::faces::OFF).or_else(|| with_mark(crate::faces::MARK));
     let rule = marked.or_else(|| every.iter().find(|id| ***id == "common")).or(every.first()).map(|id| id.to_string());
+    // (the card reads the one document of the room that its bundle names)
+    let mut bundle = persona::bundles_of(cfg, &persona::people_types(cfg)).into_iter().find(|b| b.target == room.name);
+    for _ in 0..cfg.bundles.len() {
+        // (one that wraps another has the rules, and the inner one the room)
+        let inner = bundle.and_then(|b| cfg.bundles.iter().find(|o| b.wrap.as_ref() == Some(&o.name)));
+        bundle = inner.or(bundle);
+    }
+    let said = |n: &crate::graph::Node| {
+        let case = crate::bundle::pick_case(bundle?, n).ok()?;
+        Some(n.doc(&case.target_doc)?.text().to_string())
+    };
     let differ: Vec<String> = g
         .of_type(&room.name)
         .filter(|(_, n)| persona::working(cfg, n))
-        .filter(|(_, n)| n.docs.iter().any(|d| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| d.text().contains(m))))
-        .map(|(i, n)| {
-            let on = n.docs.iter().any(|d| crate::faces::wanted("", &d.text()));
+        .filter_map(|(i, n)| Some((i, said(n)?)))
+        .filter(|(_, text)| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| text.contains(m)))
+        .map(|(i, text)| {
+            let on = crate::faces::wanted("", &text);
             format!("{}: {}", persona::names(g, &[i]), say(l, if on { "faces.on" } else { "faces.off" }, &[]))
         })
         .collect();
-    let have = crate::faces::portraits(cfg, g);
-    let with = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && have.contains_key(&(n.ty.clone(), n.id.clone()))).count();
+    let pictures = crate::faces::Pictures::new(&ws.root, cfg, g);
+    let has = |n: &crate::graph::Node| pictures.of(n).is_some_and(|rel| crate::faces::file(&ws.root, &rel).is_some());
+    let with = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && has(n)).count();
     let tool = cfg.write.enabled && cfg.write.docs.get(&room.name).is_some_and(|d| !d.is_empty());
     let of_room = if tool {
         say(l, "rules.tool", &[("type", &room.name), ("docs", &quoted(cfg.write.docs[&room.name].clone()))])

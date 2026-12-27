@@ -89,6 +89,7 @@ fn the_code_is_for_what_was_shown() {
     assert!(v["confirm"].is_null() && v["needs"].as_array().unwrap().len() == 1 && v["needs"][0]["field"] == "emoji", "{v}");
 
     let first = pc.import(&FITS).unwrap();
+    assert_eq!(first["would_make"]["with_them"], json!(["Bori", "Dduktak"]));
     let code = first["confirm"].as_str().unwrap();
     let with = |more: &[&str]| pc.import(&[more, &["--confirm", code]].concat()).unwrap();
     let not_yet = |v: Value| {
@@ -250,6 +251,8 @@ fn init_takes_a_pack() {
     let v = pc.run(&args).unwrap();
     assert_eq!(pc.there(), [""; 0]);
     assert!(v["confirmation_required"].as_str().unwrap().contains("--pack-code"), "{v}");
+    let one = pc.run(&[&args[..], &["--starter", "one"]].concat()).unwrap();
+    assert_eq!(one["would_make"]["with_them"], json!([]), "{one}");
     let v = pc.run(&[&args[..], &["--pack-code", v["confirm"].as_str().unwrap()]].concat()).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     pc.check("village");

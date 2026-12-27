@@ -29,7 +29,7 @@ Install https://github.com/cellaxon/seogo on this computer, then make a my-team 
 ```
 
 Answer what it asks. It says what it will do before it changes the computer, and waits for your yes. It installs seogo, makes the
-folder with a first person, Seorangi, a librarian cat who looks after it (from seogo 0.6.0 also Bori, a puppy who tries
+folder with a first person, Seorangi, a librarian cat who looks after it (from seogo 0.6.0 also Bori, a dog who tries
 things first, and Dduktak, a beaver who measures before building), and connects itself: it gets the seogo tools and a marked section
 in its instructions. The seogo server starts, now and at every login. If the bot cannot do it, use [the terminal](#the-same-in-a-terminal).
 
@@ -56,17 +56,17 @@ Never use `--yes`, and never print a token.
 
 1. **Install.** If `seogo --version` answers with 0.5.0 or newer, skip this. Windows (PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS and Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. Your shell may not know the new `PATH` yet: then call
-   `%LOCALAPPDATA%\Programs\seogo\bin\seogo.exe` or `~/.local/bin/seogo`.
+   `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"` (PowerShell) or `~/.local/bin/seogo` in the place of `seogo`.
 2. **Make the folder.** `seogo init "$HOME/my-team" --preset personas --lang en --access full` (`--lang ko` for Korean). First say what `--access full` means: the agents
    connected to this folder may add and change its files. If they should not, use `--access read-only`; then nobody can be added in the chat. With these options it asks nothing
    when it has no terminal and takes the usual answers; if your shell has a terminal, give it an empty input (`</dev/null`, in PowerShell `$null | seogo init ...`).
    When the folder has a `seogo.toml` already, leave this part out.
 3. **Show what the connection does.** Ask for a name for the panel with the people (at most 24 characters, for example "Members"; `none`: no panel). Then in the new folder:
    `seogo setup --connect "orca=helper" --lang en --panel "Members"`, with your own name, as `orca bot list` shows it, in place of `helper`. This changes nothing. Tell the user in plain words
-   every action marked `would`: the server that starts now and at login, your tools, the section in your instructions, the panel.
+   every action marked `would` (when it answers in words: what stands under "What seogo will do on this PC"): the server that starts now and at login, your tools, the section in your instructions, the panel.
 4. **Do it after a yes.** Run the command that `next` in that answer names, `seogo setup --apply ... --plan <code>`. It does exactly what was shown. When it says that the plan is another
    one now, show the new one and ask again. `seogo status` says when the server answers.
-5. **Hand over.** Tell the user steps 3 and 4 above: the new chat with **＋**, "Hi", and how to turn the panel on. You cannot do these two, and this chat does not see the new tools.
+5. **Hand over.** Tell the user the steps 3 and 4 that are theirs, further above: the new chat with **＋**, "Hi", and how to turn the panel on. You cannot do these two, and this chat does not see the new tools.
 
 ### The same in a terminal
 
