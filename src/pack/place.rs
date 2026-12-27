@@ -290,7 +290,7 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
             if !old.left {
                 room_ids.insert(&r.key, old.id.clone());
             }
-            out.out.push(stays(before(old, m)));
+            out.out.push(stays(before(old, m, "room:")));
             continue;
         }
         let name = own.get("name").copied().unwrap_or(&r.name).to_string();
@@ -333,7 +333,7 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
             if !old.left {
                 ids.insert(&h.key, old.id.clone());
             }
-            out.out.push(stays(before(old, m)));
+            out.out.push(stays(before(old, m, "")));
             continue;
         }
         let name = own.get("name").copied().unwrap_or(&h.name).to_string();
@@ -445,7 +445,7 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
 }
 
 /// Why one that is there already does not come again.
-fn before(old: &Known, m: &manifest::Manifest) -> String {
+fn before(old: &Known, m: &manifest::Manifest, of: &str) -> String {
     let version = value_str(&old.from["version"]);
     let which = match manifest::compare(&m.version, &version) {
         std::cmp::Ordering::Greater => format!(", from version {version}, and this is the newer {}", m.version),
@@ -454,7 +454,7 @@ fn before(old: &Known, m: &manifest::Manifest) -> String {
     };
     let gone = if old.left { "; it is not active any more, and node_restore brings it back" } else { "" };
     format!(
-        "here already as {} {}{which}{gone}. Nothing of it is changed. With another name (--set {}.name=...) it comes in once more",
+        "here already as {} {}{which}{gone}. Nothing of it is changed. With another name (--set {of}{}.name=...) it comes in once more",
         old.id,
         old.name,
         value_str(&old.from["key"])

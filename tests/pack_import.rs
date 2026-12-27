@@ -146,6 +146,10 @@ fn in_and_back() {
                 assert!(pc.text("people/0002-person/NOTES.md").contains("rye"), "the files stay");
                 let after = import(&pc, &FITS[..2]).unwrap();
                 assert!(after["stays_out"].to_string().contains("node_restore"), "{after}");
+                // the world comes in again, and what the answer says is there
+                let v = done(&pc, &FITS[..2]);
+                assert_eq!(v["memories"], 2, "{v}");
+                until(&pc, |world| world.len() == 2);
             });
         }
     });
@@ -161,7 +165,7 @@ fn undo_leaves_what_was_changed_since() {
     std::fs::write(&notes, "# Sora\n\n- Voice: mine\n").unwrap();
     let args = json!({"id": v["request_id"], "room": "Home", "actor": "tester"}).to_string();
     let u = run(&pc, &["call", "workspace_undo", "--json", &args]);
-    assert!(u.as_ref().is_err_and(|e| e.contains("changed")) || u.as_ref().is_ok_and(|v| v["ok"] != true), "{u:?}");
+    assert!(u.as_ref().is_ok_and(|v| v["error"]["message"].as_str().is_some_and(|e| e.contains("PROFILE.md was changed again"))), "{u:?}");
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "# Sora\n\n- Voice: mine\n");
     assert_eq!(people(&pc).len(), 2);
     pc.check("village");
@@ -330,6 +334,16 @@ fn approval_in_a_terminal() {
     assert_eq!(people(&pc).len(), 1);
     seogo::approval::approve(&ws(&pc).root, &code(&v)).unwrap();
     assert_eq!(import(&pc, &with).unwrap()["ok"], true);
+    // a code from before the line is there is no way around it
+    let other = Pc::new(&Pack::good());
+    other.init(&[]);
+    let early = code(&import(&other, &FITS).unwrap());
+    let settings_of = other.at("w/village/seogo.toml");
+    let plain = std::fs::read_to_string(&settings_of).unwrap();
+    std::fs::write(&settings_of, plain.replacen("[permissions]\n", "[permissions]\napproval = \"terminal\"\n", 1)).unwrap();
+    let v = import(&other, &[&FITS[..], &["--confirm", &early]].concat()).unwrap();
+    assert!(v["ok"].is_null() && v["confirmation_required"].as_str().unwrap().contains("seogo approve"), "{v}");
+    assert_eq!(people(&other).len(), 1);
     // without the line a chat is enough, whatever else the folder asks for
     std::fs::write(&settings, text).unwrap();
     Pack::good().change("id = \"sora\"", "id = \"other\"").write(&pc.at("p"));
@@ -451,6 +465,8 @@ fn a_folder_with_its_own_fields() {
         let Some(needs) = v["needs"].as_array() else {
             // a list that a script of this folder makes: it has to be made again, and that is said first
             assert!(v["check"]["new_errors"].to_string().contains("regenerate"), "{v}");
+            let v = import(&pc, &[&args[..], &["--confirm", "0123456789abcdef"]].concat()).unwrap();
+            assert!(v["ok"].is_null() && v["check"]["new_errors"].to_string().contains("regenerate"), "{v}");
             assert_eq!(done(&pc, &args)["people"].as_array().unwrap().len(), 1);
             assert!(people(&pc).contains(&("0005".into(), "Sora".into())));
             return;
@@ -465,4 +481,135 @@ fn a_folder_with_its_own_fields() {
         }
     }
     panic!("it goes on asking: {set:?}");
+}
+
+/// Only the world of the pack `good`.
+fn world_only() -> Pack {
+    let list = bad_pack::LIST.split("[[people]]").next().unwrap();
+    Pack(vec![("pack.toml".into(), list.into())])
+}
+
+fn undo(pc: &Pc, v: &Value) -> Value {
+    let u = call(pc, "workspace_undo", json!({"id": v["request_id"]}));
+    assert_eq!(u["ok"], true, "{u}");
+    u
+}
+
+fn world(pc: &Pc) -> Vec<String> {
+    let mut all = memories(&ws(pc), "world");
+    all.sort();
+    all
+}
+
+/// Facts are written after the files, and are something to do even when there is no file.
+#[test]
+fn a_world_alone_comes_goes_and_comes_back() {
+    std::thread::scope(|t| {
+        for store in STORES {
+            t.spawn(move || {
+                let pc = Pc::new(&world_only());
+                pc.init(&["--memory", store]);
+                let v = done(&pc, &[]);
+                let all = world(&pc);
+                assert_eq!((v["memories"].clone(), all.len()), (json!(2), 2), "{v} {all:?}");
+                let gone = undo(&pc, &v);
+                assert_eq!((gone["memories"].clone(), world(&pc).len()), (json!(2), 0), "{gone}");
+                let back = undo(&pc, &gone);
+                assert_eq!((back["memories"].clone(), world(&pc)), (json!(2), all.clone()), "{back}");
+
+                // out, the pack once more, and then the first undo is undone: each fact is there once
+                let gone = undo(&pc, &back);
+                assert_eq!(done(&pc, &[])["memories"], 2);
+                let back = undo(&pc, &gone);
+                assert_eq!((back["memories"].clone(), world(&pc)), (json!(0), all), "{back}");
+                pc.check("village");
+            });
+        }
+    });
+}
+
+/// A fact that the user corrected is theirs: an undo leaves it, counts only what it took, and undoing
+/// that does not bring back what it said before.
+#[test]
+fn a_corrected_fact_stays_corrected() {
+    std::thread::scope(|t| {
+        for store in STORES {
+            t.spawn(move || {
+                let pc = Pc::new(&world_only());
+                pc.init(&["--memory", store]);
+                let v = done(&pc, &[]);
+                let active = seogo::memory::ListFilter { status: Some("active".into()), ..Default::default() };
+                let items = ws(&pc).memory().unwrap().unwrap().list(Some("world"), &active).unwrap();
+                let id = &items.iter().find(|i| i.text.contains("Mondays")).unwrap().id;
+                call(&pc, "memory_update", json!({"id": id, "text": "It rains on Tuesdays."}));
+                let gone = undo(&pc, &v);
+                assert_eq!((gone["memories"].clone(), world(&pc)), (json!(1), vec!["It rains on Tuesdays.".to_string()]), "{gone}");
+                let back = undo(&pc, &gone);
+                let now = world(&pc);
+                assert!(back["memories"] == 1 && now.len() == 2 && now.contains(&"It rains on Tuesdays.".into()), "{back} {now:?}");
+                assert!(!now.iter().any(|t| t.contains("Mondays")), "{now:?}");
+            });
+        }
+    });
+}
+
+/// Ids that are made anew each time are no difference between two calls.
+#[test]
+fn a_folder_with_long_ids_takes_a_pack_with_a_picture() {
+    let pc = Pc::new(&Pack::good());
+    copy_example(&pc);
+    pc.init(&[]);
+    let settings = pc.at("w/village/seogo.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let long = text.replacen("id_width = 4\n", "", 1).replace("'^\\d{4}$'", "'^\\w+$'").replace("'^(\\d{4})-'", "'^(\\w+)-'");
+    assert_eq!(text.matches("\\d{4}").count(), 2);
+    std::fs::write(&settings, long).unwrap();
+    let v = done(&pc, &["--world", "skip"]);
+    assert!(v["pictures"].as_u64().unwrap() > 0 && v["people"][0]["id"].as_str().unwrap().len() == 26, "{v}");
+}
+
+/// The pack of the repository in the place of `p`.
+fn copy_example(pc: &Pc) {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pack");
+    std::fs::remove_dir_all(pc.at("p")).unwrap();
+    for rel in ["pack.toml", "people/sora/PROFILE.md", "people/sora/NOTES.md", "people/sora/portrait.webp", "people/ben/PROFILE.md"] {
+        std::fs::create_dir_all(pc.at("p").join(rel).parent().unwrap()).unwrap();
+        std::fs::copy(from.join(rel), pc.at("p").join(rel)).unwrap();
+    }
+}
+
+/// Two people whose texts would be one file.
+#[test]
+fn a_folder_for_two_people_is_refused() {
+    let pc = Pc::new(&Pack::good());
+    copy_example(&pc);
+    pc.init(&[]);
+    let settings = pc.at("w/village/seogo.toml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let text = text.replacen("folder = \"{id}-{slug}\"", "folder = \"{slug}\"", 1).replacen("require_all_sources = true", "require_all_sources = false", 1);
+    std::fs::write(&settings, text).unwrap();
+    let before = tree(&pc);
+    let e = import(&pc, &[]).map(|v| v.to_string()).unwrap_err();
+    assert!(e.contains("for two of the pack") && e.contains("{id}"), "{e}");
+    assert_eq!(tree(&pc), before);
+}
+
+#[test]
+fn a_folder_that_is_only_read_gets_nothing() {
+    let pc = Pc::new(&Pack::good());
+    let args = ["init", "village", "--preset", "personas", "--lang", "en", "--access", "read-only", "--port", "47999"];
+    assert!(pc.command(&args).output().unwrap().status.success());
+    assert!(import(&pc, &FITS).is_err());
+    assert!(!pc.at("w/village/.seogo/local/pack").exists());
+}
+
+/// A person and a room may have one key: the way to take a room in again names the room.
+#[test]
+fn the_way_in_again_names_the_room() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    done(&pc, &FITS);
+    let v = import(&pc, &[]).unwrap();
+    let out = v["stays_out"].to_string();
+    assert!(out.contains("--set room:home.name=") && out.contains("--set sora.name="), "{out}");
 }

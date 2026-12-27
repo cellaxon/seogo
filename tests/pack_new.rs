@@ -111,6 +111,21 @@ fn the_code_is_for_what_was_shown() {
     assert!(again.contains("no pending approval"), "{again}");
 }
 
+/// A pack in a language that seogo does not have: the first person speaks the one of the PC, and that is part of what was shown.
+#[test]
+fn the_code_is_for_the_first_person_too() {
+    let pc = Pc::new(&Pack::good().change("language = \"en\"", "language = \"ja\""));
+    let run = |lang: &str, more: &[&str]| {
+        let args = [&["pack", "import", "../p", "--into", "village"], &FITS[..], more].concat();
+        read(&pc.command(&args).env("SEOGO_LANG", lang).output().unwrap()).unwrap()
+    };
+    let first = run("en", &[]);
+    let code = first["confirm"].as_str().unwrap_or_else(|| panic!("{first}"));
+    let v = run("ko", &["--confirm", code]);
+    assert!(v["ok"].is_null() && v["confirm"].is_string() && v["would_make"]["first_person"] != first["would_make"]["first_person"], "{v}");
+    assert_eq!(run("en", &["--confirm", code])["ok"], true);
+}
+
 #[test]
 fn what_is_refused_gets_no_code() {
     let pc = Pc::new(&Pack::good().with("people/sora/run.exe", "MZ\u{0}\u{0}"));
@@ -147,6 +162,11 @@ fn where_a_new_folder_can_be() {
     std::fs::create_dir(pc.at("w/village")).unwrap();
     let here = pc.command(&["pack", "import", "../../p", "--into", "."]).current_dir(pc.at("w/village")).output().unwrap();
     assert!(read(&here).unwrap_err().contains("the folder you are in"));
+    #[cfg(windows)]
+    {
+        let here = pc.command(&["pack", "import", "../../p", "--into", "../VILLAGE"]).current_dir(pc.at("w/village")).output().unwrap();
+        assert!(read(&here).unwrap_err().contains("the folder you are in"));
+    }
     pc.done(&FITS);
     pc.check("village");
     assert!(pc.import(&FITS).unwrap_err().contains("without --into"));

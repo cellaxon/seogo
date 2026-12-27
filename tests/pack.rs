@@ -741,3 +741,12 @@ fn the_command() {
     assert!(found.contains(&("secret", Some(2))) && found.contains(&("hidden", Some(2))) && !v.to_string().contains(&token()), "{v}");
     assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 3, "nothing else was written");
 }
+
+/// `./` is the folder itself and says nothing, but not when it is a link.
+#[test]
+fn a_link_in_the_place_of_the_folder_itself() {
+    let with = |e: Entry| bad_pack::zip(&[Pack::good().entries(), vec![e]].concat());
+    assert!(open_zip(&with(Entry::folder("./"))).pack.is_some());
+    let o = open_zip(&with(Entry::link("./", "")));
+    assert!(o.pack.is_none() && codes(&o).contains(&"link"), "{}", o.json());
+}

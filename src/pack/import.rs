@@ -53,6 +53,7 @@ pub struct Req {
 
 /// Show what would come in, or with the right code take it in.
 pub fn import(ws: &Workspace, r: &Req) -> Result<Value, String> {
+    write::writable(&*ws.config()?)?;
     let opened = super::open(&r.from, Use::Import, &ws.config()?.settings)?;
     let Some(p) = &opened.pack else { return Ok(opened.json()) };
     // what an earlier one still has to write belongs to what is here
@@ -193,6 +194,10 @@ fn once(ws: &Workspace, p: &Pack, r: &Req, o: &Opts, whole: &Path) -> Result<(Ma
         if ws.exists(rel) {
             return Err(accept::unless_newer(ws, format!("{rel} is there already; nothing was written")));
         }
+        // (two names that differ only in capitals are one file on many PCs)
+        if plan.files.iter().any(|f| f.rel.to_lowercase() == rel.to_lowercase()) {
+            return Err(format!("{rel} would be there for two of the pack: `folder` in seogo.toml needs {{id}}; nothing was written"));
+        }
         plan.put(ws, rel, Some(data.clone()))?;
     }
     let mut items = Vec::new();
@@ -221,9 +226,9 @@ fn once(ws: &Workspace, p: &Pack, r: &Req, o: &Opts, whole: &Path) -> Result<(Ma
         ..Default::default()
     };
     plan.moving.aside = Some(serde_json::to_string(&rest).map_err(|e| e.to_string())?);
-    plan.also = json!({"fingerprint": p.fingerprint, "choice": r.choice, "facts": made.facts}).to_string();
+    plan.also = json!({"fingerprint": p.fingerprint, "choice": r.choice, "facts": made.facts, "terminal": only_in_a_terminal(ws)}).to_string();
     plan.shown = Some(json!({"files": listed(&plan, whole)}));
-    if r.confirm.is_none()
+    if r.confirm.as_deref() != Some(plan.confirm_token().as_str())
         && let Some(base) = accept::base()
     {
         let known = tools::errors(&base);
@@ -428,7 +433,7 @@ fn world<'a>(ws: &Workspace, s: &Snapshot, p: &'a Pack, c: &Choice) -> Result<Wo
     if same && choice.is_none() {
         let told = json!({"in_pack": name, "comes_in": "ask", "new_facts": new.len()});
         let ask = format!(
-            "the world here has the same name, {name:?}, and says other things. Is it the same world? --world add writes the {} new fact(s) beside those that are here; --world skip leaves them out",
+            "something written about the world here has the name {name:?} in it. Is it the same world? --world add writes the {} new fact(s) beside those that are here; --world skip leaves them out",
             new.len()
         );
         return Ok(World { told, needs: vec![json!({"about": "world", "ask": ask})], ..Default::default() });

@@ -533,7 +533,7 @@ fn tell(r: &mut Record, texts: &mut Texts, cfg: &Config, plan: &Plan, after: Opt
     for f in plan.changed().into_iter().filter(|f| !plan.derived.contains(&f.rel)) {
         r.files.push(FileRec { path: f.rel.clone(), had: f.before.is_some(), after: f.after.as_deref().map(hash) });
     }
-    if r.files.is_empty() && r.nodes.is_empty() {
+    if r.files.is_empty() && r.nodes.is_empty() && r.moving.is_none() {
         return Err("it only wrote the wiki's index or log again".into());
     }
     // what a new node or resource has in its folder stays there

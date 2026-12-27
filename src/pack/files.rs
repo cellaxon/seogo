@@ -78,7 +78,7 @@ pub fn from_zip(from: impl std::io::Read + std::io::Seek) -> Files {
     };
     // (`tar -a -cf a.zip .` writes `./` before every name, and that folder itself)
     let path = |name: &str| name.strip_prefix("./").unwrap_or(name).trim_end_matches('/').to_string();
-    let itself = |e: &zip::Entry| e.folder && e.name == "./";
+    let itself = |e: &zip::Entry| !e.special && e.folder && e.name == "./";
     let all: Vec<(usize, Name)> = z
         .entries
         .iter()
