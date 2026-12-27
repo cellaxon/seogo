@@ -86,6 +86,47 @@ pub fn out(ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Valu
     }
 }
 
+/// The same for a backup, whose questions each have a few answers: `call` gets the one answer and the
+/// code. None: nothing was done, and that was said.
+pub fn few(ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result<Option<Value>, String> {
+    let mut answer: Option<String> = None;
+    loop {
+        let mut v = call(answer.as_deref(), None)?;
+        let need = v["needs"].take();
+        if let Some(n) = need.as_array().and_then(|n| n.first()).filter(|_| answer.is_none()) {
+            let values: Vec<&str> = n["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let question = printable(n["ask"].as_str().unwrap_or_default());
+            answer = loop {
+                match ask(&format!("{question} ({}) ", values.join(", "))) {
+                    None => return Ok(None),
+                    Some(a) if values.contains(&a.trim()) => break Some(a.trim().to_string()),
+                    Some(_) => {}
+                }
+            };
+            continue;
+        }
+        let code = v["confirm"].as_str().map(str::to_string);
+        if v["ok"] == true {
+            return Ok(Some(v));
+        }
+        if let Some(o) = v.as_object_mut() {
+            for k in ["needs", "confirm", "confirmation_required", "dry_run"] {
+                o.shift_remove(k);
+            }
+        }
+        say(&printable(&serde_json::to_string_pretty(&v).unwrap_or_default()));
+        let Some(code) = code else { return Ok(None) };
+        if !matches!(ask(&format!("{last} [y/N] ")).as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
+            say("Nothing was done.");
+            return Ok(None);
+        }
+        return call(answer.as_deref(), Some(&code)).map(Some);
+    }
+}
+
+/// Calls `seogo backup` or `seogo restore` with this answer and this code.
+pub type Few<'a> = &'a mut dyn FnMut(Option<&str>, Option<&str>) -> Result<Value, String>;
+
 /// Ask one thing until there is an answer.
 fn settle(need: &Value, choice: &mut Choice, ask: Ask) -> bool {
     let text = |k: &str| printable(need[k].as_str().unwrap_or_default());

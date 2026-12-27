@@ -176,7 +176,7 @@ fn room_for(root: &Path, commit: &str, dir: &Path) -> Result<(), String> {
 }
 
 /// Free bytes on the disk of `dir`; None: not known.
-fn free(dir: &Path) -> Option<u64> {
+pub(crate) fn free(dir: &Path) -> Option<u64> {
     if let Some(n) = crate::txn::fault::number("SEOGO_TEST_FREE") {
         return Some(n);
     }

@@ -846,6 +846,12 @@ impl Docs {
 }
 
 /// Who is in a room, who answers there first, and whether everybody answers a question to everybody.
+pub(crate) fn members(ws: &Workspace, cfg: &Config, g: &crate::graph::Graph, room: usize) -> Result<Vec<usize>, String> {
+    let map = Map::of(&ws.root, &[])?;
+    let types = map.people.clone().map_or_else(|| persona::people_types(cfg), |t| vec![t]);
+    Ok(in_room(cfg, g, room, &persona::bundles_of(cfg, &types), &map).0)
+}
+
 fn in_room(cfg: &Config, g: &crate::graph::Graph, i: usize, bundles: &[&crate::config::BundleDef], map: &Map) -> (Vec<usize>, Vec<usize>, bool) {
     let n = &g.nodes[i];
     let types = map.people.clone().map_or_else(|| persona::people_types(cfg), |t| vec![t]);

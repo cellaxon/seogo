@@ -170,6 +170,14 @@ fn exif(b: &[u8]) -> Option<Exif> {
     Some(out)
 }
 
+/// Whether a picture says where it was taken, as far as its beginning tells.
+pub(crate) fn says_where(head: &[u8]) -> bool {
+    let of_exif = |at: usize| exif(&head[at..]).is_some_and(|e| e.place);
+    let marks = head.windows(6).enumerate().filter(|(_, w)| *w == b"Exif\0\0" || w.starts_with(b"EXIF"));
+    let webp = |at: usize| head.len() > at + 8 && of_exif(at + 8);
+    marks.map(|(at, _)| at).any(|at| of_exif(at) || webp(at)) || has(head, b"GPSLatitude")
+}
+
 fn has(b: &[u8], what: &[u8]) -> bool {
     b.windows(what.len()).any(|w| w == what)
 }

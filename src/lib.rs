@@ -7,6 +7,7 @@ pub mod accept_place;
 pub mod agents;
 pub mod approval;
 mod audit;
+pub mod backup;
 pub mod bundle;
 pub mod calllog;
 mod calls;

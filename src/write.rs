@@ -180,8 +180,8 @@ pub(crate) enum Go {
 /// confirmation its gate needs.
 pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], notice: Option<&str>) -> Result<Go, String> {
     let mut preview = plan.preview();
-    if gate == crate::pack::import::TOOL {
-        return crate::pack::import::confirmed(ws, preview, targets, o);
+    if [crate::pack::import::TOOL, crate::backup::people::TOOL].contains(&gate) {
+        return crate::pack::import::confirmed(ws, gate, preview, targets, o);
     }
     if let Some(n) = notice {
         preview["notice"] = json!(n);

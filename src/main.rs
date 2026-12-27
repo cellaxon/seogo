@@ -469,6 +469,61 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PackCmd,
     },
+    /// A backup of this folder for yourself: one zip with its texts, pictures and memories, outside of
+    /// the folder. Not to be given away (for others: `seogo pack export`).
+    ///
+    /// It has the rules and the settings too, but no tokens and nothing of .seogo/local. Private
+    /// memories are only counted; --private puts them into a file of their own, which needs a yes:
+    /// the first call gives a code, and the same command with --confirm <code> makes both files.
+    Backup {
+        /// Only these people, by number or name, with their memories.
+        #[arg(long, value_delimiter = ',', value_name = "WHO")]
+        people: Vec<String>,
+        /// Only these rooms, with who is in them.
+        #[arg(long, value_delimiter = ',', value_name = "ROOM")]
+        room: Vec<String>,
+        /// Only the world and what is remembered of it.
+        #[arg(long, conflicts_with_all = ["people", "room"])]
+        world_only: bool,
+        /// Also the private memories, in a second file that is not encrypted.
+        #[arg(long)]
+        private: bool,
+        /// Which pictures and files (default: all).
+        #[arg(long, value_parser = ["all", "portraits", "none"])]
+        pictures: Option<String>,
+        /// The new file, or a folder for it (default: seogo-backups in your home folder). Never inside a seogo folder.
+        #[arg(long, value_name = "FILE|FOLDER")]
+        to: Option<PathBuf>,
+        /// The code of the call before, after a person said yes.
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+    },
+    /// Put a backup back: with --into as a new folder, with --people single people into this folder,
+    /// and a file of private memories into this folder.
+    ///
+    /// The first call changes nothing: it shows what would come back, asks for what is open, and gives
+    /// a code. The same command with --confirm <code> does it. At a terminal it asks instead. A folder
+    /// that is in use is never replaced; what is here stays unless --take names it, and
+    /// `workspace_undo` takes it back.
+    Restore {
+        #[arg(value_name = "BACKUP")]
+        from: PathBuf,
+        /// The new folder. No command of its .seogo/setup.toml runs by itself.
+        #[arg(long, value_name = "NEW FOLDER", conflicts_with_all = ["people", "back", "take"])]
+        into: Option<PathBuf>,
+        /// People of the backup who come back into this folder, by number or name.
+        #[arg(long, value_delimiter = ',', value_name = "WHO")]
+        people: Vec<String>,
+        /// Whether somebody who left since comes back to work.
+        #[arg(long, value_parser = ["yes", "no"])]
+        back: Option<String>,
+        /// A text that is another one here and becomes that of the backup, by its path, or all.
+        #[arg(long, value_delimiter = ',', value_name = "PATH")]
+        take: Vec<String>,
+        /// The code of the call before, after a person said yes.
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+    },
     /// What `resource_register` runs for each picture that it keeps ([`seogo::convert`]).
     #[command(name = seogo::convert::COMMAND, hide = true)]
     ConvertPicture {
@@ -997,7 +1052,6 @@ const PACK_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 /// `seogo pack import`: the server that runs for the folder does it, or this process when there is
 /// none.
 fn import_pack(ws: &Workspace, from: PathBuf, choice: seogo::pack::Choice, code: Option<String>) -> Result<i32, String> {
-    use seogo::client::{self, Reach};
     use seogo::pack::import::{Req, TOOL, import};
     // (the server is in another folder)
     let own = from.to_str().is_some_and(|f| f.starts_with(seogo::starter::FRIENDS_PACK));
@@ -1009,22 +1063,52 @@ fn import_pack(ws: &Workspace, from: PathBuf, choice: seogo::pack::Choice, code:
             // the person who could approve it is the one who said yes here
             seogo::approval::approve(&ws.root, code)?;
         }
-        let args = serde_json::to_value(&r).map_err(|e| e.to_string())?;
-        let args = args.as_object().cloned().unwrap_or_default();
-        match client::call(ws, TOOL, &args, client::Caller::Command, PACK_WAIT)? {
-            Reach::NoServer => import(ws, &r),
-            Reach::Answer { is_error: false, text, .. } => serde_json::from_str(&text).map_err(|e| e.to_string()),
-            Reach::Answer { text, version, .. } => {
-                Err(client::other_build(&version, TOOL, &args, &text).map_or(text.clone(), |note| format!("{text}; {note}")))
-            }
-            Reach::Refused { why, hint, .. } => Err(client::refused(&why, hint)),
-            Reach::Silent { why, sent: false } => Err(format!("a server runs for this folder and does not answer ({why}); nothing was done")),
-            Reach::Silent { why, .. } => Err(format!(
-                "the server did not say what became of it ({why}). It may still be at work: wait a moment and run the same command without --confirm. It says who is here already"
-            )),
-        }
+        by_server(ws, TOOL, &r)?.map_or_else(|| import(ws, &r), Ok)
     };
     Ok(with_pack(choice, code, &mut call)?.0)
+}
+
+/// The answer of the server that runs for the folder. None: there is none.
+fn by_server(ws: &Workspace, tool: &str, r: &impl serde::Serialize) -> Result<Option<serde_json::Value>, String> {
+    use seogo::client::{self, Reach};
+    let args = serde_json::to_value(r).map_err(|e| e.to_string())?;
+    let args = args.as_object().cloned().unwrap_or_default();
+    match client::call(ws, tool, &args, client::Caller::Command, PACK_WAIT)? {
+        Reach::NoServer => Ok(None),
+        Reach::Answer { is_error: false, text, .. } => serde_json::from_str(&text).map(Some).map_err(|e| e.to_string()),
+        Reach::Answer { text, version, .. } => Err(client::other_build(&version, tool, &args, &text).map_or(text.clone(), |note| format!("{text}; {note}"))),
+        Reach::Refused { why, hint, .. } => Err(client::refused(&why, hint)),
+        Reach::Silent { why, sent: false } => Err(format!("a server runs for this folder and does not answer ({why}); nothing was done")),
+        Reach::Silent { why, .. } => Err(format!(
+            "the server did not say what became of it ({why}). It may still be at work: wait a moment and run the same command without --confirm. It says who is here already"
+        )),
+    }
+}
+
+/// `seogo backup` and `seogo restore`: with the questions asked here when a person is at the terminal
+/// and there is no code yet.
+fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few) -> Result<i32, String> {
+    let v = if at_a_terminal() && code.is_none() {
+        let Some(v) = seogo::pack::person::few(&mut ask_there, &mut |t| println!("{t}"), last, call)? else { return Ok(1) };
+        v
+    } else {
+        call(None, code.as_deref())?
+    };
+    print(&v);
+    Ok(i32::from(v["ok"] == false))
+}
+
+/// `seogo restore` into a folder that is in use: the server that runs for it does it, or this process.
+fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, String> {
+    use seogo::backup::people::{Req, TOOL, restore};
+    let given = r.confirm.is_some();
+    with_backup(r.confirm.clone(), "Bring this back?", &mut |answer, code| {
+        let r = Req { back: answer.map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
+        if let Some(code) = code.filter(|_| !given) {
+            seogo::approval::approve(&ws.root, code)?;
+        }
+        by_server(ws, TOOL, &r)?.map_or_else(|| restore(ws, &r), Ok)
+    })
 }
 
 fn print(v: &serde_json::Value) {
@@ -1587,6 +1671,30 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
             Ok(i32::from(o.pack.is_none()))
+        }
+        Cmd::Backup { people, room, world_only, private, pictures, to, confirm } => {
+            use seogo::backup::make::{Req, backup};
+            let ws = workspace()?;
+            let whole = |p: PathBuf| std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()));
+            let r = Req { people, rooms: room, world_only, private, pictures, to: to.map(whole).transpose()?, confirm: None };
+            let given = confirm.is_some();
+            with_backup(confirm, "Make both files?", &mut |answer, code| {
+                if let Some(code) = code.filter(|_| !given) {
+                    seogo::approval::approve(&ws.root, code)?;
+                }
+                backup(&ws, &Req { pictures: answer.map(Into::into).or(r.pictures.clone()), confirm: code.map(Into::into), ..r.clone() })
+            })
+        }
+        Cmd::Restore { from, into, people, back, take, confirm } => {
+            let from = std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+            if let Some(into) = into {
+                use seogo::backup::restore::{Req, restore};
+                return with_backup(confirm, "Make this folder?", &mut |_, code| {
+                    restore(&Req { from: from.clone(), into: into.clone(), confirm: code.map(Into::into) })
+                });
+            }
+            let r = seogo::backup::people::Req { from, people, back: back.map(|b| b == "yes"), take, confirm };
+            restore_here(&workspace()?, &r)
         }
         Cmd::ConvertPicture { source, out, side: Some(side), most, .. } => {
             seogo::convert::small_work(&source, &out, side, most)?;

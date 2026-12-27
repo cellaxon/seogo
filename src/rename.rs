@@ -621,6 +621,13 @@ pub(crate) struct Edit {
     pub text: String,
 }
 
+/// A memory that becomes the version of a backup, which is the later one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Swap {
+    pub before: MemoryItem,
+    pub after: MemoryItem,
+}
+
 /// Which write left a [`Rest`]. A file without this is from 0.5.0, which knows only a change of a
 /// name; it finishes what a pack leaves in the same way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -630,15 +637,23 @@ pub(crate) enum After {
     Rename,
     /// A pack came in ([`crate::pack::import`]).
     Pack,
+    /// People came back from a backup ([`crate::backup::people`]).
+    Backup,
 }
 
 impl After {
     /// Why its memories are archived when it is undone.
-    fn undone(self) -> &'static str {
+    pub fn undone(self) -> &'static str {
         match self {
             After::Rename => "the change of the name was undone",
             After::Pack => "taking in the pack was undone",
+            After::Backup => "bringing it back from the backup was undone",
         }
+    }
+
+    /// It brings new memories, and what somebody writes into them since is theirs.
+    pub fn brings(self) -> bool {
+        self != After::Rename
     }
 }
 
@@ -650,6 +665,7 @@ pub(crate) struct Rest {
     pub record: Option<moves::Record>,
     pub edits: Vec<Edit>,
     pub facts: Vec<MemoryItem>,
+    pub swaps: Vec<Swap>,
     /// Of an undo: memories that are archived.
     pub forget: Vec<MemoryItem>,
     /// Lists of people that a script may make again, and what a caller has to be
@@ -678,6 +694,7 @@ impl Rest {
             edits: self.edits.iter().map(|e| Edit { before: e.text.clone(), text: e.before.clone(), ..e.clone() }).collect(),
             after: self.after,
             facts: self.forget.clone(),
+            swaps: self.swaps.iter().map(|s| Swap { before: s.after.clone(), after: s.before.clone() }).collect(),
             forget: self.facts.clone(),
             lists: self.lists.clone(),
             needs: self.needs.clone(),
@@ -1344,6 +1361,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         record: Some(record),
         edits,
         facts,
+        swaps: Vec::new(),
         forget: Vec::new(),
         lists: lists.clone(),
         needs: needs.iter().cloned().collect(),
@@ -1717,7 +1735,9 @@ impl Moved {
         let rest = serde_json::from_str(plan.moving.aside.as_deref()?).ok()?;
         let m = &plan.moving;
         let gone = m.old_dirs.iter().filter(|d| !m.new_dirs.contains(d)).cloned().collect();
-        Some(Moved { files: m.files.clone(), gone, came: m.new_dirs.clone(), rest })
+        // (a file that seogo wrote for the plan has nowhere to go back to: it stays)
+        let files = m.files.iter().filter(|f| !txn::is_incoming(&f.from)).cloned().collect();
+        Some(Moved { files, gone, came: m.new_dirs.clone(), rest })
     }
 
     /// Why it cannot go back now. What was written since would be lost or left alone in
@@ -1748,6 +1768,11 @@ impl Moved {
                     return Ok(Some(format!("memory {} {}", e.id, crate::undo::AGAIN)));
                 }
             }
+            for x in self.rest.swaps.iter().map(|x| &x.after) {
+                if svc.backend.get(&x.id)?.is_none_or(|i| i.text != x.text || i.status != x.status) {
+                    return Ok(Some(format!("memory {} {}", x.id, crate::undo::AGAIN)));
+                }
+            }
         }
         Ok(None)
     }
@@ -1764,7 +1789,7 @@ impl Moved {
         plan.says.insert("moved_back".into(), json!({"files": self.files.len(), "folders": folders}));
         let mut rest = self.rest.reversed(&ws.root, o);
         // what somebody changed or removed since is not taken back, so it is not brought back later either
-        if let Some(svc) = ws.memory()?.filter(|_| rest.after == After::Pack) {
+        if let Some(svc) = ws.memory()?.filter(|_| rest.after.brings()) {
             let mut here = Vec::new();
             for f in rest.forget {
                 if svc.backend.get(&f.id)?.is_some_and(|i| i.status == memory::ACTIVE) {
@@ -1773,7 +1798,7 @@ impl Moved {
             }
             rest.forget = here;
         }
-        plan.also = json!({"edits": rest.edits}).to_string();
+        plan.also = json!({"edits": rest.edits, "swaps": rest.swaps}).to_string();
         plan.moving.aside = Some(serde_json::to_string(&rest).map_err(|e| e.to_string())?);
         Ok(())
     }
@@ -1932,12 +1957,19 @@ pub fn go_on(ws: &Workspace) -> Result<Done, String> {
             }
             for f in &rest.facts {
                 let added = add(ws, &rest, f)?;
-                done.changed += usize::from(added && rest.after == After::Pack);
+                done.changed += usize::from(added && rest.after.brings());
                 txn::fault::run("pack_fact");
+            }
+            for x in &rest.swaps {
+                match swap(ws, &rest, x)? {
+                    true => done.changed += 1,
+                    false => done.other.push(x.after.id.clone()),
+                }
+                txn::fault::run("restore_memory");
             }
             for f in &rest.forget {
                 match forget(ws, &rest, f)? {
-                    true => done.changed += usize::from(rest.after == After::Pack),
+                    true => done.changed += usize::from(rest.after.brings()),
                     false => done.other.push(f.id.clone()),
                 }
             }
@@ -2001,12 +2033,31 @@ fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<bool, String> {
     Ok(ours.get())
 }
 
+/// False: somebody changed the entry meanwhile.
+fn swap(ws: &Workspace, rest: &Rest, x: &Swap) -> Result<bool, String> {
+    let ours = std::cell::Cell::new(true);
+    let same = |a: &MemoryItem, b: &MemoryItem| a.text == b.text && a.status == b.status && a.tags == b.tags;
+    apply(ws, rest, &x.after.owner, &|svc| match svc.backend.get(&x.after.id)? {
+        Some(now) if same(&now, &x.after) => Ok(None),
+        Some(now) if same(&now, &x.before) => {
+            // (whatever other PCs have, this is the last word)
+            let updated = if rest.tool == crate::undo::TOOL || x.after.updated.is_empty() { util::now_rfc3339() } else { x.after.updated.clone() };
+            Ok(Some(memory::Change::Replace { item: MemoryItem { updated, ..x.after.clone() }, old: Box::new(now) }))
+        }
+        _ => {
+            ours.set(false);
+            Ok(None)
+        }
+    })?;
+    Ok(ours.get())
+}
+
 /// False: what somebody wrote into the entry since is theirs, and stays.
 fn forget(ws: &Workspace, rest: &Rest, was: &MemoryItem) -> Result<bool, String> {
     let ours = std::cell::Cell::new(true);
     apply(ws, rest, &was.owner, &|svc| {
         let Some(item) = svc.backend.get(&was.id)?.filter(|i| i.status == memory::ACTIVE) else { return Ok(None) };
-        if rest.after == After::Pack && item.text != was.text {
+        if rest.after.brings() && item.text != was.text {
             ours.set(false);
             return Ok(None);
         }

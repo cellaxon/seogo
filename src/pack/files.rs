@@ -24,6 +24,11 @@ pub struct Files {
     pub found: Vec<Found>,
 }
 
+/// What a computer keeps for itself in a folder.
+pub(crate) fn of_the_computer(rel: &str) -> bool {
+    rel.split('/').any(|p| p.starts_with("._") || [".ds_store", "__macosx", "thumbs.db", "desktop.ini"].contains(&p.to_lowercase().as_str()))
+}
+
 /// What a computer puts beside the files of people. It is no part of a pack.
 pub fn passed_over(rel: &str) -> bool {
     rel.split('/').any(|p| p.starts_with('.') || ["__macosx", "thumbs.db", "desktop.ini"].contains(&p.to_lowercase().as_str()))
@@ -301,6 +306,12 @@ const RUNS: &[&str] = &[
     "sys", "so", "dylib", "sh", "bash", "zsh", "fish", "csh", "command", "app", "jar", "class", "py", "pyw", "pyc", "rb", "pl", "php", "lua", "lnk", "url",
     "desktop", "reg", "inf", "scf", "apk", "deb", "rpm", "dmg", "pkg", "iso", "appimage", "run", "wasm",
 ];
+
+/// Whether a system runs a file of this name.
+pub(crate) fn is_a_program(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    name.rsplit_once('.').is_some_and(|(_, ending)| RUNS.contains(&ending))
+}
 
 /// What a name alone says. `people/<key>/` is a name that the list gives.
 fn what_is_it(path: &str, folder: bool) -> Option<Found> {

@@ -552,7 +552,8 @@ fn tell(r: &mut Record, texts: &mut Texts, cfg: &Config, plan: &Plan, after: Opt
             }
         }
     }
-    let memories = r.moving.iter().flat_map(|m| &m.rest.edits).flat_map(|e| [&e.before, &e.text]);
+    let swaps = r.moving.iter().flat_map(|m| &m.rest.swaps).flat_map(|s| [&s.before.text, &s.after.text]);
+    let memories = r.moving.iter().flat_map(|m| &m.rest.edits).flat_map(|e| [&e.before, &e.text]).chain(swaps);
     if texts.values().chain(memories.clone()).map(String::len).sum::<usize>() > MOST_TEXTS {
         return Err(TOO_MUCH.into());
     }
@@ -653,8 +654,9 @@ fn what(r: &Record) -> String {
     if let Some(m) = &r.moving {
         out.extend((!m.files.is_empty()).then(|| format!("{} more file(s) to another place", m.files.len())));
         out.extend((!m.rest.edits.is_empty()).then(|| format!("{} memory entries", m.rest.edits.len())));
-        if m.rest.after == crate::rename::After::Pack {
+        if m.rest.after.brings() {
             out.extend((!m.rest.facts.is_empty()).then(|| format!("{} new memory entries", m.rest.facts.len())));
+            out.extend((!m.rest.swaps.is_empty()).then(|| format!("{} memory entries as a backup had them", m.rest.swaps.len())));
         }
     }
     for m in &r.memory {
@@ -808,7 +810,7 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
             undone.entry(u.clone()).or_insert_with(|| r.id.clone());
         }
         // (a command has no room, and an import may have ended before it said its number)
-        let here = r.room == room || r.tool == crate::pack::import::TOOL;
+        let here = r.room == room || [crate::pack::import::TOOL, crate::backup::people::TOOL].contains(&r.tool.as_str());
         if here && r.needs().into_iter().all(|(g, t)| *known.entry((g.clone(), t.clone())).or_insert_with(|| may(&g, t.as_deref()))) {
             found.push(r);
             // the undo of a write is newer than it

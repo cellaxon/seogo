@@ -436,14 +436,19 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         };
     }
-    // the command `seogo pack import`; no agent has it as a tool
-    if c.tool == crate::pack::import::TOOL && c.client != "stdio" {
+    // the commands `seogo pack import` and `seogo restore`; no agent has them as a tool
+    let back = c.tool == crate::backup::people::TOOL;
+    if (back || c.tool == crate::pack::import::TOOL) && c.client != "stdio" {
         let version = crate::util::version();
         let work = move || {
-            let r = serde_json::from_value(Value::Object(c.args)).map_err(|e| e.to_string());
-            let v = r.and_then(|r| crate::pack::import::import(&seogo.ws, &r));
+            let args = Value::Object(c.args);
+            let v = match back {
+                true => serde_json::from_value(args).map_err(|e| e.to_string()).and_then(|r| crate::backup::people::restore(&seogo.ws, &r)),
+                false => serde_json::from_value(args).map_err(|e| e.to_string()).and_then(|r| crate::pack::import::import(&seogo.ws, &r)),
+            };
             if let Some(v) = v.as_ref().ok().filter(|v| v["ok"] == true) {
-                seogo.changed(&crate::perms::Caller { role: String::new(), room: String::new(), actor: "seogo pack import".into() }, &c.tool, &v["changed"], v);
+                let actor = if back { crate::backup::people::ACTOR } else { "seogo pack import" };
+                seogo.changed(&crate::perms::Caller { role: String::new(), room: String::new(), actor: actor.into() }, &c.tool, &v["changed"], v);
             }
             v
         };
