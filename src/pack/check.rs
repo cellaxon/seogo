@@ -64,6 +64,9 @@ pub enum Rule {
     SecretFile,
     Contact,
     PcPath,
+    AboutUser,
+    OfPerson,
+    OtherName,
     // what is hidden, and what asks for a look
     Hidden,
     Html,
@@ -125,6 +128,10 @@ pub const TABLE: &[Row] = {
         row(Rule::SecretFile, "secret_file", Refuse, Refuse, LeaveOut),
         row(Rule::Contact, "contact", Ask, Tell, Pass),
         row(Rule::PcPath, "pc_path", Ask, Tell, Pass),
+        // only the folder that gives something away can know these: its memories, and who else is in it
+        row(Rule::AboutUser, "about_user", Refuse, Pass, Pass),
+        row(Rule::OfPerson, "memory_of_person", Ask, Pass, Pass),
+        row(Rule::OtherName, "name_of_somebody_else", Ask, Pass, Pass),
         row(Rule::Hidden, "hidden", Refuse, Refuse, Pass),
         row(Rule::Html, "html", LeaveOut, Refuse, Pass),
         row(Rule::LinkAddress, "link_address", Refuse, Refuse, Pass),

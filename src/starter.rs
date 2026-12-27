@@ -283,6 +283,63 @@ pub(crate) fn about_user(text: &str) -> [bool; 2] {
     [all.iter().any(|n| begins(&n.user_memory)), all.iter().any(|n| begins(&n.call_memory))]
 }
 
+/// What `init` wrote down with one of these texts, when this memory is that: what stood in the place
+/// of `{...}`.
+fn answer(text: &str, of: impl Fn(&Names) -> &String) -> Option<&str> {
+    languages().filter_map(|l| Some(Starter::new(l).ok()?.names)).find_map(|n| {
+        let (before, after) = of(&n).split_once('{')?;
+        let after = after.split_once('}')?.1;
+        text.trim().strip_prefix(before)?.strip_suffix(after).filter(|t| !t.is_empty())
+    })
+}
+
+/// What people call the user, when this memory says that.
+pub(crate) fn call_of(text: &str) -> Option<&str> {
+    answer(text, |n| &n.call_memory)
+}
+
+/// What the world is called (its kind and its name as one text) and what it is like, when this
+/// memory is the line that `init` and packs write about it.
+pub(crate) fn world_in(text: &str) -> Option<(&str, &str)> {
+    let all = answer(text, |n| &n.world_memory)?;
+    Some(all.split_once(". ").unwrap_or((all, "")))
+}
+
+/// The kind and the name of a world in the text for both. `names`: names it may have.
+pub(crate) fn kind_and_name(text: &str, names: &[&str]) -> (String, String) {
+    for n in languages().filter_map(|l| Some(Starter::new(l).ok()?.names)) {
+        let label = |kind: &str, name: &str| util::render_template(&n.world_label, |k| Some(if k == "kind" { kind } else { name }.to_string()));
+        for name in names.iter().filter(|x| !x.is_empty()) {
+            let kind = label("\0", name);
+            if let Some((before, after)) = kind.split_once('\0')
+                && let Some(kind) = text.strip_prefix(before).and_then(|t| t.strip_suffix(after)).filter(|t| !t.is_empty())
+            {
+                return (kind.into(), (*name).to_string());
+            }
+        }
+        // a mark between the two, and not only a space
+        let mark = label("\0", "\0").trim_matches('\0').to_string();
+        if !mark.trim().is_empty()
+            && let Some((a, b)) = text.split_once(&mark)
+            && !b.contains(&mark)
+        {
+            return if label("1", "2").starts_with('1') { (a.into(), b.into()) } else { (b.into(), a.into()) };
+        }
+    }
+    (String::new(), text.into())
+}
+
+/// Whether `init` gives one of the parts of the world this name.
+pub(crate) fn usual_name(name: &str) -> bool {
+    let of = |n: &Names| [&n.world_default, &n.user_default, &n.private_default].iter().any(|d| d.as_str() == name);
+    languages().filter_map(|l| Some(Starter::new(l).ok()?.names)).any(|n| of(&n))
+}
+
+/// Whether this hash is that of a face that comes with seogo.
+pub(crate) fn own_face(sha256: &str) -> bool {
+    std::iter::once(FACE).chain(FRIENDS.map(|(_, f)| f)).any(|f| crate::txn::sha256(f) == sha256)
+}
+
 /// The files of the pack with the two friends of the first person, by its name ([`FRIENDS_PACK`]):
 /// for a folder that is in use.
 pub(crate) fn friends_pack(name: &str) -> Option<Vec<(String, Vec<u8>)>> {

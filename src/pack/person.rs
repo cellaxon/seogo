@@ -42,6 +42,50 @@ pub fn with(choice: &mut Choice, ask: Ask, say: &mut dyn FnMut(&str), call: Call
     }
 }
 
+/// Calls `seogo pack export` with these values and this code.
+pub type Out<'a> = &'a mut dyn FnMut(&[String], Option<&str>) -> Result<Value, String>;
+
+/// The same for a pack that is made here. None: nothing was made, and that was said.
+pub fn out(ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result<Option<Value>, String> {
+    let mut set: Vec<String> = Vec::new();
+    loop {
+        let mut v = call(&set, None)?;
+        let needs = v["needs"].take();
+        if let Some(needs) = needs.as_array().filter(|n| !n.is_empty()) {
+            for n in needs {
+                let text = |k: &str| printable(n[k].as_str().unwrap_or_default());
+                let question = text("ask").split(": --set ").next().unwrap_or_default().to_string();
+                let values = n["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                let question = if values.is_empty() { question } else { format!("{question} ({values})") };
+                let made = text("set").ends_with(".made");
+                let answer = loop {
+                    match ask(&format!("{question}? ")) {
+                        None => return Ok(None),
+                        Some(a) if a.trim().is_empty() || made && !super::manifest::MADE.contains(&a.trim()) => {}
+                        Some(a) => break a.trim().to_string(),
+                    }
+                };
+                set.push(format!("{}={answer}", text("set")));
+            }
+            continue;
+        }
+        let code = v["confirm"].as_str().map(str::to_string);
+        if let Some(o) = v.as_object_mut() {
+            for k in ["needs", "confirm", "confirmation_required", "dry_run"] {
+                o.shift_remove(k);
+            }
+        }
+        say(&printable(&serde_json::to_string_pretty(&v).unwrap_or_default()));
+        let Some(code) = code else { return Ok(None) };
+        say(&format!("\nThe whole text of the pack is in {}. Read it before you say yes.", printable(v["whole_text"].as_str().unwrap_or_default())));
+        if !matches!(ask("Write this pack for others? [y/N] ").as_deref().map(str::trim), Some("y" | "Y" | "yes")) {
+            say("Nothing was made.");
+            return Ok(None);
+        }
+        return call(&set, Some(&code)).map(Some);
+    }
+}
+
 /// Ask one thing until there is an answer.
 fn settle(need: &Value, choice: &mut Choice, ask: Ask) -> bool {
     let text = |k: &str| printable(need[k].as_str().unwrap_or_default());

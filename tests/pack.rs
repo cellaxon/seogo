@@ -337,7 +337,9 @@ fn every_row_has_a_bad_pack() {
         rows.insert(rule.code());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let without: Vec<_> = TABLE.iter().map(|r| r.code).filter(|c| !rows.contains(c)).collect();
+    // (what only the folder can know that gives something away: tests/pack_export.rs)
+    let here = |r: &&seogo::pack::check::Row| r.import != Verdict::Pass;
+    let without: Vec<_> = TABLE.iter().filter(here).map(|r| r.code).filter(|c| !rows.contains(c)).collect();
     assert!(without.is_empty(), "no bad pack for {without:?}");
 }
 

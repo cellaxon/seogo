@@ -59,7 +59,7 @@ pub fn new(r: &Req) -> Result<Value, String> {
     if r.confirm.as_deref() != Some(code.as_str()) {
         let who = Caller { role: String::new(), room: String::new(), actor: "seogo pack import".into() };
         let files = json!([{"path": util::display_path(&whole), "action": "the whole text of the pack", "diff": ""}]);
-        import::ask(&root, &code, &[util::display_path(&into)], files, &who, false)?;
+        import::ask(&root, (TOOL, &code), &[util::display_path(&into)], files, &who, false)?;
         let mut out = shown(&opened, &d, &into, &whole);
         out["confirm"] = json!(code);
         out["confirmation_required"] = json!(import::say_yes(&code, r.flag));

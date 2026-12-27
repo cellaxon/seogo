@@ -7,6 +7,7 @@
 
 pub mod check;
 pub mod checksums;
+pub mod export;
 pub mod files;
 pub mod hidden;
 pub mod import;
@@ -477,7 +478,11 @@ impl Pack {
     /// Everything that an AI would read, for a person to read first. What cannot be seen is
     /// written out.
     pub fn readable(&self) -> String {
-        let mut out = format!("{WARNING}\n\n{}\n", self.fingerprint);
+        self.readable_after(WARNING)
+    }
+
+    fn readable_after(&self, first: &str) -> String {
+        let mut out = format!("{first}\n\n{}\n", self.fingerprint);
         out += &format!("\n==== {} ====\n\n", manifest::FILE);
         for s in &self.said {
             out += &format!("{}: {}\n", s.key, hidden::shown(&s.text, usize::MAX));

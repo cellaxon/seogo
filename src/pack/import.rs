@@ -251,7 +251,7 @@ fn listed(plan: &Plan, whole: &Path) -> Vec<Value> {
 
 /// Whether the settings of this folder say themselves that only a terminal approves. (Where they say
 /// nothing, that is so for other writes, and a chat is enough for this one.)
-fn only_in_a_terminal(ws: &Workspace) -> bool {
+pub(super) fn only_in_a_terminal(ws: &Workspace) -> bool {
     let text = std::fs::read_to_string(&ws.config_path).unwrap_or_default();
     let v: toml::Table = toml::from_str(&text).unwrap_or_default();
     v.get("permissions").and_then(|p| p.get("approval")).and_then(|a| a.as_str()) == Some("terminal")
@@ -265,7 +265,7 @@ pub(crate) fn confirmed(ws: &Workspace, mut preview: Value, targets: &[String], 
         return Ok(Go::Write { approval: Some(code) });
     }
     let terminal = only_in_a_terminal(ws);
-    ask(&ws.root, &code, targets, preview["files"].take(), o.caller, terminal)?;
+    ask(&ws.root, (TOOL, &code), targets, preview["files"].take(), o.caller, terminal)?;
     preview["confirmation_required"] = json!(match terminal {
         true => format!(
             "this folder wants the yes in a terminal (`approval = \"terminal\"`): show the user all of this; they run `seogo approve {code}` in a terminal; then run the same command again with --confirm {code}"
@@ -283,11 +283,11 @@ pub(super) fn say_yes(code: &str, flag: &str) -> String {
 }
 
 /// Remember that this code was given out.
-pub(super) fn ask(root: &Path, code: &str, targets: &[String], preview: Value, who: &Caller, terminal: bool) -> Result<(), String> {
+pub(super) fn ask(root: &Path, (gate, code): (&str, &str), targets: &[String], preview: Value, who: &Caller, terminal: bool) -> Result<(), String> {
     let now = util::now_rfc3339();
     let p = approval::Pending {
         confirm: code.into(),
-        gate: TOOL.into(),
+        gate: gate.into(),
         targets: targets.to_vec(),
         room: who.room.clone(),
         actor: who.actor.clone(),
@@ -333,6 +333,10 @@ pub(super) fn head(out: &mut Value, whole: &Path) {
 
 /// Write the whole text of the pack next to the other state of this PC, for a person to read.
 pub(super) fn whole_text(root: &Path, p: &Pack) -> Result<PathBuf, String> {
+    keep_text(root, p, &p.readable())
+}
+
+pub(super) fn keep_text(root: &Path, p: &Pack, text: &str) -> Result<PathBuf, String> {
     let dir = txn::local_folder(root, &["pack"], true)?;
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let ours = e.file_name().to_str().is_some_and(|n| n.starts_with("pack-") && n.ends_with(".txt"));
@@ -343,7 +347,7 @@ pub(super) fn whole_text(root: &Path, p: &Pack) -> Result<PathBuf, String> {
     }
     let hash = p.fingerprint.rsplit(':').next().unwrap_or_default();
     let path = dir.join(format!("pack-{}.txt", hash.get(..16).unwrap_or(hash)));
-    util::replace_file(&path, p.readable().as_bytes())?;
+    util::replace_file(&path, text.as_bytes())?;
     Ok(path)
 }
 

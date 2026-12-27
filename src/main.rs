@@ -523,6 +523,14 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum PackCmd {
+    /// Make a pack out of people, rooms and the world of this folder, for others. (For yourself, with
+    /// memories: `seogo backup`.)
+    ///
+    /// The first call makes nothing: it shows what would be in the pack and what a person should look
+    /// at, asks for what is open, and gives a code. The same command with --confirm <code> writes the
+    /// file. At a terminal it asks instead. No memory, rule or setting is ever in a pack; the facts
+    /// about the world are, and each of them is shown.
+    Export(PackExport),
     /// Look through a pack, a folder or a zip: what is wrong with it, what would be left out and
     /// which lines a person should look at. Only reads; prints JSON (exit 1 when it is refused).
     Check {
@@ -562,6 +570,68 @@ enum PackCmd {
         #[arg(long, requires = "into")]
         memory: Option<String>,
     },
+}
+
+/// What is in a new pack.
+#[derive(clap::Args)]
+struct PackExport {
+    /// Only these people, by number or name, and the world (default: everybody who works, the rooms and the world).
+    #[arg(long, value_delimiter = ',', value_name = "WHO")]
+    people: Vec<String>,
+    /// Only these rooms, with who is in them (or with --people), and the world.
+    #[arg(long, value_delimiter = ',', value_name = "ROOM")]
+    room: Vec<String>,
+    /// The world alone.
+    #[arg(long, conflicts_with_all = ["people", "room", "no_world"])]
+    world_only: bool,
+    #[arg(long)]
+    no_world: bool,
+    /// Pictures beside portraits and references, and every photo: ids of `resource_list`.
+    #[arg(long, value_delimiter = ',', value_name = "ID")]
+    photos: Vec<String>,
+    /// Leave out: a person, room:<room>, fact:<id> or picture:<id>.
+    #[arg(long, value_delimiter = ',', value_name = "WHAT")]
+    without: Vec<String>,
+    /// A value that is missing or another one: <what>.<field>=<value>, for example sora.role=Baker,
+    /// room:home.purpose="a rest", world.user="a neighbour", pictures.made=drawn. Can be given several times.
+    #[arg(long, value_name = "WHAT.FIELD=VALUE")]
+    set: Vec<String>,
+    /// Which part of a pack is what in this folder, when seogo cannot tell: people, rooms, world,
+    /// profile, notes, name, role, emoji, voice or purpose. Remembered in .seogo/pack-map.toml.
+    #[arg(long, value_delimiter = ',', value_name = "PART=NAME")]
+    map: Vec<String>,
+    /// What people call the pack (default: its world, or its one person).
+    #[arg(long)]
+    name: Option<String>,
+    /// Its short name for files and programs, the same in every version (default: made of the name).
+    #[arg(long)]
+    id: Option<String>,
+    /// One to four numbers, such as 1 or 1.2; the next one is higher (default: 1).
+    #[arg(long = "pack-version", value_name = "VERSION")]
+    pack_version: Option<String>,
+    /// One sentence about it.
+    #[arg(long)]
+    summary: Option<String>,
+    /// The language of its texts, such as en or ko (default: as they look).
+    #[arg(long)]
+    lang: Option<String>,
+    /// What it suits, the best first: work, learning, play.
+    #[arg(long)]
+    uses: Option<String>,
+    /// Who made it; a made-up name is fine.
+    #[arg(long)]
+    author: Option<String>,
+    #[arg(long, value_name = "https://...")]
+    author_url: Option<String>,
+    /// What others may do with it, such as CC-BY-4.0, or ask.
+    #[arg(long)]
+    license: Option<String>,
+    /// The new file, or a folder for it (default: seogo-packs in your home folder). Never inside a seogo folder.
+    #[arg(long, value_name = "FILE|FOLDER")]
+    to: Option<PathBuf>,
+    /// The code of the call before, after a person said yes.
+    #[arg(long, value_name = "CODE")]
+    confirm: Option<String>,
 }
 
 /// What the user chose about a pack.
@@ -848,19 +918,62 @@ fn rename(ws: &Workspace, mut r: seogo::rename::Req, code: Option<String>) -> Re
     }
 }
 
+/// Whether somebody sits at the terminal, and how to ask them.
+fn at_a_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+fn ask_there(q: &str) -> Option<String> {
+    use std::io::{BufRead as _, Write as _};
+    print!("{q}");
+    std::io::stdout().flush().ok()?;
+    let mut line = String::new();
+    (std::io::stdin().lock().read_line(&mut line).ok()? > 0).then_some(line)
+}
+
+/// `seogo pack export`, in this process: a server that runs saves first what it answered.
+fn export_pack(ws: &Workspace, a: PackExport) -> Result<i32, String> {
+    use seogo::pack::export::{Req, export};
+    let mut r =
+        Req { people: a.people, rooms: a.room, world_only: a.world_only, no_world: a.no_world, photos: a.photos, without: a.without, ..Default::default() };
+    (r.set, r.map) = (a.set, a.map);
+    let named = [
+        ("pack.name", a.name),
+        ("pack.id", a.id),
+        ("pack.version", a.pack_version),
+        ("pack.summary", a.summary),
+        ("pack.language", a.lang),
+        ("pack.uses", a.uses),
+        ("pack.license", a.license),
+        ("author.name", a.author),
+        ("author.url", a.author_url),
+    ];
+    r.set.extend(named.into_iter().filter_map(|(k, v)| Some(format!("{k}={}", v?))));
+    r.to = a.to.map(|t| std::path::absolute(&t).map_err(|e| format!("{}: {e}", t.display()))).transpose()?;
+    let v = if at_a_terminal() && a.confirm.is_none() {
+        let mut call = |set: &[String], code: Option<&str>| {
+            if let Some(code) = code {
+                // the person who could approve it is the one who said yes here
+                seogo::approval::approve(&ws.root, code)?;
+            }
+            export(ws, &Req { set: [&r.set[..], set].concat(), confirm: code.map(Into::into), ..r.clone() })
+        };
+        let Some(v) = seogo::pack::person::out(&mut ask_there, &mut |t| println!("{t}"), &mut call)? else { return Ok(1) };
+        v
+    } else {
+        r.confirm = a.confirm;
+        export(ws, &r)?
+    };
+    print(&v);
+    Ok(i32::from(v["ok"] == false))
+}
+
 /// `call`, with the questions of [`seogo::pack::person`] when a person is at the terminal and there
 /// is no code yet. Returns the exit code, and whether it was done.
 fn with_pack(choice: seogo::pack::Choice, code: Option<String>, call: seogo::pack::person::Call) -> Result<(i32, bool), String> {
-    use std::io::{BufRead as _, IsTerminal as _, Write as _};
-    let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let v = if person && code.is_none() {
-        let mut ask = |q: &str| {
-            print!("{q}");
-            std::io::stdout().flush().ok()?;
-            let mut line = String::new();
-            (std::io::stdin().lock().read_line(&mut line).ok()? > 0).then_some(line)
-        };
-        let Some(v) = seogo::pack::person::with(&mut { choice }, &mut ask, &mut |t| println!("{t}"), call)? else { return Ok((1, false)) };
+    let v = if at_a_terminal() && code.is_none() {
+        let Some(v) = seogo::pack::person::with(&mut { choice }, &mut ask_there, &mut |t| println!("{t}"), call)? else { return Ok((1, false)) };
         v
     } else {
         call(&choice, code.as_deref())?
@@ -1454,6 +1567,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             println!("{v}");
             Ok(0)
         }
+        Cmd::Pack { cmd: PackCmd::Export(a) } => export_pack(&workspace()?, a),
         Cmd::Pack { cmd: PackCmd::Import { from, into: Some(into), choice, world, confirm, lang, access, memory } } => {
             let options = server::InitOptions { lang, access, memory, ..Default::default() };
             let choice = seogo::pack::Choice { without: choice.without, set: choice.set, world };
