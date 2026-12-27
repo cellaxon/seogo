@@ -75,7 +75,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, private, personal, photos (pictures of people), faces (above answers), keeper, care, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, private, personal, photos (pictures of people), faces (above answers), keeper, care, nightly, pack (packs and backups) or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,

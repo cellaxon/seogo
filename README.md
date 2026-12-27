@@ -14,7 +14,7 @@ Start with [Start in Orca](#start-in-orca). For another tool, first see [what wo
 
 ## Start in Orca
 
-From nothing to a first conversation, in four steps, mostly by chat. They need seogo 0.5.0 or newer.
+From nothing to a first conversation, in four steps, mostly by chat. They need seogo 0.6.0 or newer.
 [Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people, their rooms and what they know.
 For other tools, first see [Orca and other tools](#orca-and-other-tools), then [Quick start](#quick-start), both below.
 
@@ -29,8 +29,8 @@ Install https://github.com/cellaxon/seogo on this computer, then make a my-team 
 ```
 
 Answer what it asks. It says what it will do before it changes the computer, and waits for your yes. It installs seogo, makes the
-folder with a first person, Seorangi, a librarian cat who looks after it (from seogo 0.6.0 also Bori, a dog who tries
-things first, and Dduktak, a beaver who measures before building), and connects itself: it gets the seogo tools and a marked section
+folder with its first people, Seorangi, a librarian cat who looks after it, Bori, a dog who tries
+things first, and Dduktak, a beaver who measures before building, and connects itself: it gets the seogo tools and a marked section
 in its instructions. The seogo server starts, now and at every login. If the bot cannot do it, use [the terminal](#the-same-in-a-terminal).
 
 **3. Say hello in a new chat.** The chat you are in does not have the new tools. Orca has no button for a new chat: press **＋** in the row of tabs and
@@ -54,7 +54,7 @@ are, who else is there, what should stay on this PC. You can skip any of them, o
 You are the bot that was sent the sentence of step 2. Talk in the user's language. Before each of the numbered parts say in plain words what it does, and wait for a yes.
 Never use `--yes`, and never print a token.
 
-1. **Install.** If `seogo --version` answers with 0.5.0 or newer, skip this. Windows (PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
+1. **Install.** If `seogo --version` answers with 0.6.0 or newer, skip this. Over an older one the installer first shows a plan and says how to go on. Windows (PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS and Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. Your shell may not know the new `PATH` yet: then call
    `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"` (PowerShell) or `~/.local/bin/seogo` in the place of `seogo`.
 2. **Make the folder.** `seogo init "$HOME/my-team" --preset personas --lang en --access full` (`--lang ko` for Korean). First say what `--access full` means: the agents
@@ -291,6 +291,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   or a video as it is, with your description. The original stays where it is. Needs a place for new files in `seogo.toml`. [How](docs/config.md#keeping-a-photo).
 - **A new name, everywhere** — give a person or a room another name, and it changes in the texts, folders, photos and memories
   at once. You see every place first, and it can be undone. [How](docs/config.md#changing-a-name).
+- **Packs and backups** — give people and their world to somebody else as one file, without your memories, or take in the pack of somebody else. And keep a backup of the whole folder, memories too, for
+  yourself. [Packs](docs/config.md#a-pack-of-somebody-else), [backups](docs/config.md#backups).
 - **Call by face** — in Orca, the people of your folder can be in the right sidebar. A click on a face calls that person in the
   chat of the room you chose. [How](docs/clients/orca.md#the-people-beside-the-chats).
 - **Several PCs** — the server can fetch what your other PCs pushed, every 30 minutes for example. It is off until you turn it on,
@@ -319,6 +321,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   memory add|list|search|review|upgrade|pending   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]] [--receive]
   setup [--apply [--yes | --plan <code>]] [--recheck] [--receive <minutes>|off]   doctor [--format text] [--fix]   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]   rename <id>   summary   guide [topic]   flush
+  pack check|import|export   backup [--people WHO] [--private]   restore <backup> --into DIR | --people WHO
   approve [<code>]   call <tool> --json ARGS [--direct]   init [DIR]   service install|uninstall
 ```
 

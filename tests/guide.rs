@@ -190,7 +190,8 @@ fn the_topics_fit_a_new_folder() {
             ("care", vec!["`push_plan`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
             ("care", vec![env!("CARGO_PKG_VERSION")]),
-            ("person", vec!["`node_suspend`"]),
+            ("person", vec!["`node_suspend`", "`seogo pack import "]),
+            ("pack", vec!["`seogo pack import <", "`seogo pack export --people ", "`seogo backup --private`", "`seogo restore <", "--confirm <", "`look_at`"]),
         ] {
             let text = guide(&ws, Some(topic), Some(lang)).unwrap();
             for part in parts {

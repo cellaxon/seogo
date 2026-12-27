@@ -119,6 +119,11 @@ pub fn question(lang: Option<&str>) -> String {
     say(lang, "question", &[])
 }
 
+/// What `seogo pack`, `seogo backup` and `seogo restore` ask a person at the terminal.
+pub fn pack(lang: &str, name: &str, values: &[(&str, String)]) -> String {
+    sentence(Some(lang), &format!("pack.{name}"), values)
+}
+
 /// A sentence of `seogo init`.
 pub fn init(lang: Option<&str>, name: &str, values: &[(&str, String)]) -> String {
     sentence(lang, &format!("init.{name}"), values).trim().to_string()

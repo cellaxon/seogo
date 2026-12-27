@@ -319,7 +319,8 @@ fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> R
         (r.choice, r.confirm) = (c.clone(), code.map(str::to_string));
         crate::pack::new::new(&r)
     };
-    let Questions { input, output, .. } = q;
+    let Questions { input, output, lang, .. } = q;
+    let lang = *lang;
     let output = std::cell::RefCell::new(output);
     let mut ask = |question: &str| {
         let mut out = output.borrow_mut();
@@ -328,12 +329,13 @@ fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> R
         (input.read_line(&mut line).unwrap_or(0) > 0).then(|| line.trim().to_string())
     };
     let mut say = |t: &str| drop(writeln!(output.borrow_mut(), "{t}"));
-    match crate::pack::person::with(&mut choice, &mut ask, &mut say, &mut call)? {
+    match crate::pack::person::with(lang, &mut choice, &mut ask, &mut say, &mut call)? {
         Some(v) if v["ok"] == true => {
-            say(&format!("made {} with {} people of the pack", crate::util::display_path(dir), v["people"].as_array().map_or(0, Vec::len)));
+            let n = v["people"].as_array().map_or(0, Vec::len);
+            say(crate::setup_text::init(Some(lang), "made_with_pack", &[("folder", crate::util::display_path(dir)), ("n", n.to_string())]).trim());
             Ok(())
         }
-        _ => Err("nothing was made: the pack was not taken in. Run `seogo init` again for a folder with another world".into()),
+        _ => Err(crate::setup_text::init(Some(lang), "pack_not_taken", &[])),
     }
 }
 
@@ -373,7 +375,7 @@ pub(crate) fn fill(
     if cfg.memory.is_some()
         && let Err(e) = rules()
     {
-        said.push(format!(".gitignore has no rules for the memory store yet: {e}"));
+        said.push(crate::setup_text::init(Some(lang), "no_rules", &[("why", e)]));
     }
     Ok((said, a.starter.as_ref().map_or(Ok(0), |s| remember_world(dir, s, source))))
 }
@@ -602,6 +604,7 @@ fn init_world(dir: &Path, s: &Starter, o: &InitOptions, q: &mut Questions, ask: 
     if own && w.kind == OWN_PACK {
         let from = q.until(&None, s.own_pack_where(), "", |q, a| match a.trim_matches('"') {
             "" => Err(q.text("no_pack", &[])),
+            a if crate::pack::github::is_address(Path::new(a)) => crate::pack::github::fetch(Path::new(a)),
             a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| q.text("not_there", &[("path", a.into())])),
         })?;
         q.pack = Some(from);

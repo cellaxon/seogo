@@ -245,6 +245,7 @@ pub const WRITES: &[(&str, &str)] = &[
     ("wiki_page_move", "wiki"),
     (crate::resolve::TOOL, "wiki"),
     (crate::pack::import::TOOL, "persona"),
+    (crate::backup::people::TOOL, "persona"),
     (crate::keeper::TOOL, WORKSPACE),
     // these two ask for the group of the writes they are about
     (crate::saver::FLUSH, WORKSPACE),
@@ -360,7 +361,8 @@ mod tests {
     fn every_write_tool_has_a_group() {
         let mut tools: Vec<String> = Seogo::tool_names().into_iter().filter(|t| Seogo::writes(t) == Some(true)).collect();
         // (no tool: only the command of that name does it)
-        let mut known: Vec<String> = WRITES.iter().map(|(t, _)| t.to_string()).filter(|t| t != crate::pack::import::TOOL).collect();
+        let mut known: Vec<String> =
+            WRITES.iter().map(|(t, _)| t.to_string()).filter(|t| ![crate::pack::import::TOOL, crate::backup::people::TOOL].contains(&t.as_str())).collect();
         tools.sort();
         known.sort();
         assert_eq!(tools, known);

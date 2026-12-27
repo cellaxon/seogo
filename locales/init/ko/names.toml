@@ -23,7 +23,7 @@ world = """
 번호를 고르거나 직접 적으세요. 예: 작은 빵집, 하늘에 뜬 섬나라. Enter를 누르면 건너뜁니다."""
 # the line after the worlds to choose from, and what is asked then
 own_pack = "가진 꾸러미에서"
-own_pack_where = "꾸러미는 어디에 있나요? (폴더나 zip 파일)"
+own_pack_where = "꾸러미는 어디에 있나요? (폴더, zip 파일, 또는 GitHub 주소)"
 world_name = "그 세계의 이름은 무엇인가요?"
 world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (여러 개면 / 로 나눕니다)"
 you = "그 세계에서 당신은 누구인가요? 예: 대표, 이웃"

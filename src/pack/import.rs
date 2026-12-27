@@ -37,7 +37,7 @@ const USER: &str = "user";
 /// The whole text of a pack stays so long for whoever wants to read it.
 const KEEP_TEXT: std::time::Duration = std::time::Duration::from_secs(86_400);
 
-pub(super) const NEEDS: &str = "nothing was changed. Ask the user what `needs` says, one thing at a time, and run the same command again with the answers. The code comes with that answer";
+pub(crate) const NEEDS: &str = "nothing was changed. Ask the user what `needs` says, one thing at a time, and run the same command again with the answers. The code comes with that answer";
 pub(super) const CHANGED: &str = "the pack, the choices or the folder changed since that code, or it is another one: show this again and ask again";
 pub(super) const WORLD_IS: &str = "--world is add or skip";
 
@@ -205,7 +205,9 @@ fn once(ws: &Workspace, p: &Pack, r: &Req, o: &Opts, whole: &Path) -> Result<(Ma
         let svc = ws.memory()?.ok_or("no [memory] store configured")?;
         let source = format!("pack:{}", p.manifest.id);
         for (owner, text) in &made.facts {
-            items.push(svc.plan_add(owner, text, &[], None, None, &source)?);
+            // (the folder may say how long a memory can be)
+            let item = svc.plan_add(owner, text, &[], None, None, &source);
+            items.push(item.map_err(|e| format!("a fact about the world of the pack does not fit into this folder: {e}; --world skip leaves the facts out"))?);
         }
     }
     let ids = |list: &[place::One]| list.iter().map(|o| format!("{}:{}", o.ty, o.id)).collect::<Vec<_>>();
@@ -251,24 +253,27 @@ fn listed(plan: &Plan, whole: &Path) -> Vec<Value> {
 
 /// Whether the settings of this folder say themselves that only a terminal approves. (Where they say
 /// nothing, that is so for other writes, and a chat is enough for this one.)
-fn only_in_a_terminal(ws: &Workspace) -> bool {
+pub(crate) fn only_in_a_terminal(ws: &Workspace) -> bool {
     let text = std::fs::read_to_string(&ws.config_path).unwrap_or_default();
     let v: toml::Table = toml::from_str(&text).unwrap_or_default();
     v.get("permissions").and_then(|p| p.get("approval")).and_then(|a| a.as_str()) == Some("terminal")
 }
 
-/// The code of this write: always needed, used once, for half an hour. [`write::confirmed`] asks here.
-pub(crate) fn confirmed(ws: &Workspace, mut preview: Value, targets: &[String], o: &Opts) -> Result<Go, String> {
+/// The code of this write, or of one that puts people back from a backup: always needed, used once, for half an hour. [`write::confirmed`] asks here.
+pub(crate) fn confirmed(ws: &Workspace, gate: &str, mut preview: Value, targets: &[String], o: &Opts) -> Result<Go, String> {
     let code = value_str(&preview["confirm"]);
     if o.confirm == Some(code.as_str()) {
-        approval::given(&ws.root, &code, TOOL)?;
+        approval::given(&ws.root, &code, gate)?;
         return Ok(Go::Write { approval: Some(code) });
     }
     let terminal = only_in_a_terminal(ws);
-    ask(&ws.root, &code, targets, preview["files"].take(), o.caller, terminal)?;
+    ask(&ws.root, (gate, &code), targets, preview["files"].take(), o.caller, terminal)?;
     preview["confirmation_required"] = json!(match terminal {
         true => format!(
             "this folder wants the yes in a terminal (`approval = \"terminal\"`): show the user all of this; they run `seogo approve {code}` in a terminal; then run the same command again with --confirm {code}"
+        ),
+        false if gate == crate::backup::people::TOOL => format!(
+            "nothing was changed. Show the user all of this: which backup it is and from when, who and what comes back, the texts that differ and what becomes of them, and the notes. Ask. Only after a clear yes run the same command again with --confirm {code} (it works once, for 30 minutes)"
         ),
         false => say_yes(&code, "--confirm"),
     });
@@ -283,11 +288,11 @@ pub(super) fn say_yes(code: &str, flag: &str) -> String {
 }
 
 /// Remember that this code was given out.
-pub(super) fn ask(root: &Path, code: &str, targets: &[String], preview: Value, who: &Caller, terminal: bool) -> Result<(), String> {
+pub(crate) fn ask(root: &Path, (gate, code): (&str, &str), targets: &[String], preview: Value, who: &Caller, terminal: bool) -> Result<(), String> {
     let now = util::now_rfc3339();
     let p = approval::Pending {
         confirm: code.into(),
-        gate: TOOL.into(),
+        gate: gate.into(),
         targets: targets.to_vec(),
         room: who.room.clone(),
         actor: who.actor.clone(),
@@ -333,6 +338,10 @@ pub(super) fn head(out: &mut Value, whole: &Path) {
 
 /// Write the whole text of the pack next to the other state of this PC, for a person to read.
 pub(super) fn whole_text(root: &Path, p: &Pack) -> Result<PathBuf, String> {
+    keep_text(root, p, &p.readable())
+}
+
+pub(super) fn keep_text(root: &Path, p: &Pack, text: &str) -> Result<PathBuf, String> {
     let dir = txn::local_folder(root, &["pack"], true)?;
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let ours = e.file_name().to_str().is_some_and(|n| n.starts_with("pack-") && n.ends_with(".txt"));
@@ -343,7 +352,7 @@ pub(super) fn whole_text(root: &Path, p: &Pack) -> Result<PathBuf, String> {
     }
     let hash = p.fingerprint.rsplit(':').next().unwrap_or_default();
     let path = dir.join(format!("pack-{}.txt", hash.get(..16).unwrap_or(hash)));
-    util::replace_file(&path, p.readable().as_bytes())?;
+    util::replace_file(&path, text.as_bytes())?;
     Ok(path)
 }
 
@@ -436,7 +445,7 @@ fn world<'a>(ws: &Workspace, s: &Snapshot, p: &'a Pack, c: &Choice) -> Result<Wo
             "something written about the world here has the name {name:?} in it. Is it the same world? --world add writes the {} new fact(s) beside those that are here; --world skip leaves them out",
             new.len()
         );
-        return Ok(World { told, needs: vec![json!({"about": "world", "ask": ask})], ..Default::default() });
+        return Ok(World { told, needs: vec![json!({"about": "world", "new_facts": new.len(), "ask": ask})], ..Default::default() });
     }
     // who the user is and what to call them is theirs: what is here stays
     let known = about_user.iter().fold([false; 2], |k, t| {

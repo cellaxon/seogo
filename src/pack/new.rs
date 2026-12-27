@@ -59,7 +59,7 @@ pub fn new(r: &Req) -> Result<Value, String> {
     if r.confirm.as_deref() != Some(code.as_str()) {
         let who = Caller { role: String::new(), room: String::new(), actor: "seogo pack import".into() };
         let files = json!([{"path": util::display_path(&whole), "action": "the whole text of the pack", "diff": ""}]);
-        import::ask(&root, &code, &[util::display_path(&into)], files, &who, false)?;
+        import::ask(&root, (TOOL, &code), &[util::display_path(&into)], files, &who, false)?;
         let mut out = shown(&opened, &d, &into, &whole);
         out["confirm"] = json!(code);
         out["confirmation_required"] = json!(import::say_yes(&code, r.flag));
@@ -93,7 +93,7 @@ fn shown(opened: &Opened, d: &Draft, into: &Path, whole: &Path) -> Value {
 }
 
 /// The place of the new folder: nothing is there, or an empty folder.
-fn target(into: &Path) -> Result<PathBuf, String> {
+pub(crate) fn target(into: &Path) -> Result<PathBuf, String> {
     let e = |e: std::io::Error| format!("{}: {e}", util::display_path(into));
     let whole = std::path::absolute(into).map_err(e)?;
     let (Some(name), Some(parent)) = (whole.file_name(), whole.parent()) else {
@@ -111,10 +111,13 @@ fn target(into: &Path) -> Result<PathBuf, String> {
         Ok(_) => {}
     }
     if whole.join("seogo.toml").exists() {
-        return Err(format!("{} is a seogo folder already: run `seogo pack import` in it, without --into", util::display_path(&whole)));
+        return Err(format!(
+            "{} is a seogo folder already, and --into makes a new one: run the command in that folder, without --into",
+            util::display_path(&whole)
+        ));
     }
     if std::fs::read_dir(&whole).map_err(e)?.next().is_some() {
-        return Err(format!("{} is not empty: a pack gets a new folder. Choose another name", util::display_path(&whole)));
+        return Err(format!("{} is not empty: this makes a new folder. Choose another name", util::display_path(&whole)));
     }
     if std::env::current_dir().ok().and_then(|d| d.canonicalize().ok()).is_some_and(|d| whole.canonicalize().is_ok_and(|w| d.starts_with(w))) {
         return Err("this is the folder you are in, and it cannot be put in place of itself: give the name of a new folder".into());
@@ -129,7 +132,7 @@ pub(crate) fn fits(into: &Path) -> bool {
 
 /// Where the codes, the texts and the notes about folders that are being made are: there is no
 /// folder yet that could have them.
-fn state() -> Result<PathBuf, String> {
+pub(crate) fn state() -> Result<PathBuf, String> {
     let dir = server::state_dir().join("pack");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
     Ok(dir)
@@ -220,20 +223,7 @@ impl Draft {
     /// Make it beside its place, look through it, and give it its name. Returns how many memories
     /// were written.
     fn make(&self, into: &Path, root: &Path, p: &Pack) -> Result<usize, String> {
-        let name = into.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let dir = into.with_file_name(format!(".{name}{MARK}{}", util::random_hex()));
-        let note = Note::write(root, &dir)?;
-        let made = self.fill(&dir, p).and_then(|kept| {
-            txn::fault::run("pack_new_ready");
-            in_place(&dir, into)?;
-            Ok(kept)
-        });
-        if made.is_err() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        txn::fault::run("pack_new_named");
-        note.over(&dir);
-        made
+        made_beside(into, root, |dir| self.fill(dir, p))
     }
 
     fn fill(&self, dir: &Path, p: &Pack) -> Result<usize, String> {
@@ -245,14 +235,37 @@ impl Draft {
         if check["ok"] != true {
             return Err(format!("the new folder would have errors, so it was not made: {}", check["errors"]));
         }
-        // it is about the folder under the name it has now
-        let local = dir.join(".seogo/local");
-        crate::update::patiently(|| match std::fs::remove_dir_all(&local) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", util::display_path(&local))),
-            _ => Ok(()),
-        })?;
+        without_state(dir)?;
         Ok(kept)
     }
+}
+
+/// `fill` makes the folder beside its place; when it is finished, it gets its name. It is there as a
+/// whole or not at all.
+pub(crate) fn made_beside<T>(into: &Path, root: &Path, fill: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let name = into.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let dir = into.with_file_name(format!(".{name}{MARK}{}", util::random_hex()));
+    let note = Note::write(root, &dir)?;
+    let made = fill(&dir).and_then(|made| {
+        txn::fault::run("pack_new_ready");
+        in_place(&dir, into)?;
+        Ok(made)
+    });
+    if made.is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    txn::fault::run("pack_new_named");
+    note.over(&dir);
+    made
+}
+
+/// What this PC keeps about a folder is about it under the name it had while it was made.
+pub(crate) fn without_state(dir: &Path) -> Result<(), String> {
+    let local = dir.join(".seogo/local");
+    crate::update::patiently(|| match std::fs::remove_dir_all(&local) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", util::display_path(&local))),
+        _ => Ok(()),
+    })
 }
 
 /// Give the finished folder its name.
@@ -302,7 +315,7 @@ impl Note {
 }
 
 /// Take away what interrupted calls left.
-fn sweep(root: &Path) {
+pub(crate) fn sweep(root: &Path) {
     let Ok(all) = notes(root).and_then(|d| std::fs::read_dir(d).map_err(|e| e.to_string())) else { return };
     for path in all.flatten().map(|e| e.path()) {
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };

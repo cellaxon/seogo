@@ -624,6 +624,37 @@ fn a_listing_error_in_the_only_walk_is_reported() {
     assert!(dst.all().unwrap().is_empty());
 }
 
+/// The audit log says of a new entry that nothing was there before, and of a corrected one what was;
+/// a write that comes again is there once.
+#[test]
+fn what_was_there_before_a_memory_write() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let add = |owner, text| {
+        let m = seogo::tools::NewMemory { owner, text, source: "t", caller: Some(&c), ..Default::default() };
+        seogo::tools::memory_add(&fx.ws, m).unwrap()
+    };
+    add("0002", "Has a red boat.");
+    let old = add("0001", "Rows on Sundays.")["item"]["id"].as_str().unwrap().to_string();
+    let store = fx.ws.memory().unwrap().unwrap();
+    let new = add("0001", "Plays the cello.");
+    // again: by its text it is the same one
+    let again = add("0001", "Plays the cello.");
+    assert!(again["duplicate"] == true && again["item"]["id"] == new["item"]["id"], "{again}");
+    seogo::tools::memory_update(&fx.ws, &old, "Rows on Mondays.", false, Some(&c)).unwrap();
+    let all = store.backend.of_owner("0001").unwrap();
+    assert_eq!(all.iter().filter(|m| m.text == "Plays the cello.").count(), 1);
+    // new: nothing was there before; corrected: what the file said
+    let log = fx.read(".seogo/local/audit.jsonl");
+    let log: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let before = |tool: &str, id: &str| {
+        let files = log.iter().filter(|l| l["tool"] == tool).flat_map(|l| l["files"].as_array().unwrap());
+        files.filter(|f| f["path"].as_str().unwrap().contains(id)).map(|f| f["before"].is_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(before("memory_add", new["item"]["id"].as_str().unwrap()), [false]);
+    assert_eq!(before("memory_update", &old), [true]);
+}
+
 /// The entries of one owner are kept between writes, and an outside change to
 /// a file is still seen.
 #[test]

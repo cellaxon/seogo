@@ -104,15 +104,34 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     let made = crate::convert::small(&p, &new, SIDE, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
     let _ = std::fs::remove_file(&new);
     let b = made.unwrap_or_default();
+    crate::txn::fault::run("faces_made");
+    // somebody else may have made it meanwhile: what failed here takes the place of no picture
+    let there = || std::fs::metadata(&kept).is_ok_and(|m| m.is_file() && m.len() > 0);
+    if b.is_empty() && there() {
+        return Some(kept);
+    }
     let put = util::replace_file(&kept, &b).is_ok();
-    // (somebody else may have made it meanwhile, and a program that reads it can keep it from being replaced)
-    if (put && !b.is_empty()) || std::fs::metadata(&kept).is_ok_and(|m| m.is_file() && m.len() > 0) {
+    // (a program that reads the one of somebody else can keep it from being replaced)
+    if (put && !b.is_empty()) || there() {
         return Some(kept);
     }
     let mut failed = failed();
     failed.retain(|_, t| t.elapsed() < AGAIN);
     failed.insert(kept, Instant::now());
     None
+}
+
+/// A picture is deleted for good: so are its small ones. (Others with the same name in front are made
+/// again when they are needed.)
+pub(crate) fn forget(root: &Path, rel: &str) {
+    let Ok(dir) = crate::txn::local_folder(root, &["faces"], false) else { return };
+    let start = format!("{}-", whose(rel));
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        if is_ours(&name) && name.strip_prefix(&start).is_some_and(|tail| tail.len() == TAIL + ".webp".len()) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
 }
 
 /// Folders that say what a picture is, not whose.
@@ -242,6 +261,24 @@ mod tests {
         }
     }
 
+    /// Two make the same picture, and only the slower one fails.
+    #[test]
+    fn what_fails_takes_the_place_of_no_picture() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("people/0002-bori")).unwrap();
+        std::fs::write(d.path().join("people/0002-bori/avatar.webp"), "broken").unwrap();
+        let dir = d.path().join(".seogo/local/faces");
+        // (its name is known when it was made once)
+        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp"), None);
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "webp")).unwrap();
+        std::fs::remove_file(&kept).unwrap();
+        FAILED.lock().unwrap().clear();
+        let good = kept.clone();
+        crate::txn::fault::on("faces_made", move || std::fs::write(&good, "good").unwrap());
+        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp"), Some(kept.clone()));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"good");
+    }
+
     #[test]
     fn any_path_is_one_address() {
         let sep = std::path::MAIN_SEPARATOR.to_string();
@@ -293,5 +330,17 @@ mod tests {
         ] {
             assert_eq!(is_ours(&name), ours, "{name}");
         }
+    }
+
+    /// The small pictures of a picture that was deleted for good, and no others.
+    #[test]
+    fn a_deleted_picture_leaves_no_small_one() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = crate::txn::local_folder(d.path(), &["faces"], true).unwrap();
+        let tail = "0a".repeat(TAIL / 2);
+        let names = [format!("0002-sora-{tail}.webp"), format!("0002-sora-2-{tail}.webp"), format!("0003-ben-{tail}.webp"), "0002-sora-mine.webp".into()];
+        names.iter().for_each(|n| std::fs::write(dir.join(n), "x").unwrap());
+        forget(d.path(), "people/0002-sora/avatar.webp");
+        assert_eq!(names.iter().map(|n| dir.join(n).exists()).collect::<Vec<_>>(), [false, true, true, true]);
     }
 }

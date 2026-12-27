@@ -2,15 +2,43 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased (0.6.0)
+## 0.6.0 (2026-12-28)
 
-In development; it reports itself as `0.6.0-dev`.
+People answer with their faces, a world with its people goes to others as one file, and a folder has a backup.
+The formats of the workspace files stay as they are, and no setting has to change.
+
+### Changes to make
+
+**On every upgrade**
+
+- `seogo update` (from 0.5.0), or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+- `min_seogo` can stay as it is: there is no new setting, and 0.5.0 on another PC reads the same folder.
+
+**When you use one of these**
+
+- **Faces in a folder that you have:** nothing changes until you ask for them. Say in a chat "put the faces in", then run `seogo setup --apply` for a connected bot and open a new chat ([how](docs/config.md#faces-above-the-answers)).
+- **Scripts:** `seogo init --starter yes` now makes three people, not one; for only Seorangi use `one`. `seogo setup` at a terminal answers in words; `--json` gives the JSON (without a terminal nothing changes).
+  `seogo init` without `--lang` takes the language of the PC.
+
+**What cannot be undone**
+
+- A pack that you gave away. Look through the text that `seogo pack export` writes for you before you say yes.
+- `workspace_undo` takes an import or a restore back for 7 days. Before you go back to 0.5.0, undo with 0.6.0 what you do not want to keep.
+- Going back is `seogo update --back`. 0.5.0 cannot read a backup file: restore what you need first ([more](docs/compatibility.md#going-back-from-060-to-050)).
+
+### Everything
 
 - **New: packs.** A pack is a made-up world with its people and rooms, as a folder or a zip, to give to others. [docs/pack-format.md](docs/pack-format.md) says how to make one by hand,
   and [examples/pack](examples/pack) is one.
 - **New: `seogo pack import <folder or zip>`** takes the people, the rooms and the world of a pack into a folder, or with `--into <new folder>` makes a new one; `seogo init <new folder> --pack <pack>` does the same, and the questions
   of `init` offer it after the five worlds. The first call only shows what would come in and gives a code; a yes in the chat is enough. Names that are taken are asked about, nobody is written over, and two worlds are not mixed. One
   `workspace_undo` takes all of it back ([how](docs/config.md#a-pack-of-somebody-else)).
+- **New: `seogo pack export`** makes a pack out of your people, rooms and world. It shows everything first. Memories, rules and settings are never in it, pictures lose the place where they were taken, and nothing is made when a text repeats what is
+  remembered about you ([how](docs/config.md#a-pack-for-others)).
+- **New: `seogo backup` and `seogo restore`.** A backup is one file with the texts, pictures and memories of your folder, for you alone. It comes back as a new folder, or single people come back into the one you use. Private memories are left out and
+  counted; `--private` puts them into a file of their own, which is not encrypted. A private memory that was deleted for good stays deleted on this PC ([how](docs/config.md#backups)).
+- **New: a pack from GitHub.** `seogo pack import https://github.com/<owner>/<repository>/tree/<branch>/<folder>` takes the pack in a public repository.
+- **New: `seogo guide pack`** (`workspace_guide(topic="pack")`): how an agent takes in a pack, makes one, and makes a backup.
 - **New: `seogo pack check <folder or zip>`** looks through a pack before anybody uses it: hidden characters, secrets, programs, tricks in a zip, and lines that a person should read. It changes
   nothing. `--text <file>` writes everything that an AI would read into one file.
 - **New: faces.** In an Orca chat a person answers with their small picture above the name label. New folders have it from the start; say "leave the faces out", for all rooms or for one, and it stops. A folder from before stays as it is until
@@ -26,6 +54,8 @@ In development; it reports itself as `0.6.0-dev`.
 - **Changed:** the side panel shows a large portrait as a square of 160 pixels, also one that is a webp.
 - The worlds that `seogo init` offers are packs now. What they bring stays the same.
 - **Changed:** a new file gets no name that Windows cannot have (with `< > " | ? *` in it, or `COM` or `LPT` with a small digit), also on Linux and macOS. What is there already is left alone.
+- **Changed:** the guide says where other programs were tested, and no longer offers Bori and Dduktak where they are already.
+- **Fixed:** a picture that is deleted for good (`resource_delete` with `purge`) leaves no small copy of it on this PC.
 - **Fixed:** `seogo migrate --merge` no longer lists an entry under `deleted_elsewhere` ("still here") that was deleted for good in the target too and only had its file left.
 
 ## 0.5.0 (2026-12-27)

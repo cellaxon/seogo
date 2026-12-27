@@ -7,7 +7,9 @@
 
 pub mod check;
 pub mod checksums;
+pub mod export;
 pub mod files;
+pub mod github;
 pub mod hidden;
 pub mod import;
 pub mod look;
@@ -99,6 +101,8 @@ fn place(path: &str) -> Option<Place> {
 pub struct Pack {
     pub manifest: Manifest,
     pub fingerprint: String,
+    /// The address that it was fetched from, with the commit ([`github`]).
+    pub source: Option<String>,
     /// `PROFILE.md` and `NOTES.md` by their path, with LF.
     pub texts: BTreeMap<String, String>,
     pub pictures: Vec<Picture>,
@@ -134,7 +138,10 @@ pub struct Opened {
 pub fn open(from: &Path, who: Use, settings: &Settings) -> Result<Opened, String> {
     let mut found = Vec::new();
     let own = from.to_str().is_some_and(|f| crate::starter::friends_pack(f).is_some());
-    let pack = files::read(from).and_then(|f| through(f, who, settings, &mut found))?;
+    let mut pack = files::read(from).and_then(|f| through(f, who, settings, &mut found))?;
+    if let Some(p) = &mut pack {
+        p.source = github::source_of(from);
+    }
     let with: BTreeSet<String> = found.iter().filter(|f| f.rule == Rule::Secret).map(|f| f.file.clone()).collect();
     few(&mut found);
     no_secret_in(&mut found, &with, settings);
@@ -278,7 +285,7 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
     // (it takes time, so only for a pack that may be used)
     let pictures = if refuses(found, who) { Vec::new() } else { clean(pictures, found)? };
     manifest.pictures.retain(|p| pictures.iter().any(|c| c.file == p.file));
-    Ok(Some(Pack { manifest, fingerprint: sums.fingerprint, texts, pictures, said: list.said }))
+    Ok(Some(Pack { manifest, fingerprint: sums.fingerprint, source: None, texts, pictures, said: list.said }))
 }
 
 /// A text of the pack without the mark that some editors put before it.
@@ -431,6 +438,9 @@ impl Opened {
         if let Some(p) = &self.pack {
             let m = &p.manifest;
             v["pack"] = json!({"id": m.id, "version": m.version, "name": m.name, "language": m.language, "fingerprint": p.fingerprint});
+            if let Some(s) = &p.source {
+                v["pack"]["source"] = json!(s);
+            }
             let world = m.world.as_ref();
             let more = [
                 ("summary", if m.summary.is_empty() { world.map_or("", |w| &w.line) } else { &m.summary }),
@@ -477,7 +487,11 @@ impl Pack {
     /// Everything that an AI would read, for a person to read first. What cannot be seen is
     /// written out.
     pub fn readable(&self) -> String {
-        let mut out = format!("{WARNING}\n\n{}\n", self.fingerprint);
+        self.readable_after(WARNING)
+    }
+
+    fn readable_after(&self, first: &str) -> String {
+        let mut out = format!("{first}\n\n{}\n", self.fingerprint);
         out += &format!("\n==== {} ====\n\n", manifest::FILE);
         for s in &self.said {
             out += &format!("{}: {}\n", s.key, hidden::shown(&s.text, usize::MAX));

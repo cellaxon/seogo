@@ -36,6 +36,7 @@ pub const TOPICS: &[&str] = &[
     "keeper",
     "care",
     "nightly",
+    "pack",
     "other-pc",
 ];
 
@@ -84,7 +85,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
             // the rights and the tokens of rooms go by the name
             let rights = if topic == "room" && !cfg.permissions.rooms.is_empty() { format!(" {}", say(l, "change.room-rights", &[])) } else { String::new() };
             let renamed = say(l, &format!("change.{topic}"), &[("rights", &rights)]);
-            let friends = if topic == "person" && cfg.write.enabled {
+            let friends = if topic == "person" && cfg.write.enabled && !friends_here(ws)? {
                 format!("\n\n{}", say(l, "person.friends", &[("pack", &format!("{}{l}", crate::starter::FRIENDS_PACK))]))
             } else {
                 String::new()
@@ -107,6 +108,24 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     };
     let room = if with_room(&*ws.config()?, topic) { format!("\n\n{}", say(l, "with-room", &[])) } else { String::new() };
     Ok(format!("{start}\n\n{body}{room}\n"))
+}
+
+/// Whether both who come with a new folder are or were here: their names are taken then, in any
+/// language of a folder.
+fn friends_here(ws: &Workspace) -> Result<bool, String> {
+    let s = ws.snapshot()?;
+    let Some(t) = person_type(&s.cfg) else { return Ok(false) };
+    let Some(field) = crate::graph::name_field(t) else { return Ok(false) };
+    let here: std::collections::HashSet<String> = s.graph.of_type(&t.name).map(|(_, n)| crate::pack::same_name(&n.get_str(field))).collect();
+    let mut missing: std::collections::BTreeMap<String, bool> = Default::default();
+    for l in languages() {
+        let files = crate::starter::friends_pack(&format!("{}{l}", crate::starter::FRIENDS_PACK)).unwrap_or_default();
+        let list = files.iter().find(|(path, _)| path == crate::pack::manifest::FILE).and_then(|(_, data)| std::str::from_utf8(data).ok());
+        for p in list.and_then(|t| crate::pack::manifest::read(t).manifest).into_iter().flat_map(|m| m.people) {
+            *missing.entry(p.key).or_insert(true) &= !here.contains(&crate::pack::same_name(&p.name));
+        }
+    }
+    Ok(!missing.values().any(|m| *m))
 }
 
 /// Whether memories can be written here.

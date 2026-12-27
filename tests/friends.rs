@@ -68,6 +68,7 @@ fn a_new_folder_has_three() {
                 continue;
             }
             assert_eq!(who(&ws, all), ["0001", "0002", "0003"]);
+            assert!(!guide::guide(&ws, Some("person"), Some(lang)).unwrap().contains("bori.rooms"), "they are here");
             assert_eq!(who(&ws, call), ["0002"]);
             for w in words {
                 assert_eq!(who(&ws, w), ["0001"], "{w}: nobody is called");
