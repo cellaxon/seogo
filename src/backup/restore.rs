@@ -9,11 +9,11 @@
 
 use super::{Backup, MOST_TEXT, What, made_here};
 use crate::memory::MemoryItem;
-use crate::pack::{import, new};
+use crate::pack::{files, import, new};
 use crate::perms::Caller;
 use crate::store::Workspace;
 use crate::util;
-use crate::{approval, copy, memory, server, tools, txn};
+use crate::{approval, memory, private, server, tools, txn};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -40,10 +40,7 @@ pub fn restore(r: &Req) -> Result<Value, String> {
     if b.list.what == What::Private {
         return Err("this file has only private memories: restore the folder first, and then this file in it, with `seogo restore <file>`".into());
     }
-    let (space, needs) = (into.parent().and_then(copy::free), b.all_bytes());
-    if let Some(free) = space.filter(|free| needs > free / 10 * 9) {
-        return Err(format!("the folder would have {}, and {} are free there", util::size_text(needs), util::size_text(free)));
-    }
+    super::room_for(into.parent(), b.all_bytes())?;
     let made = made_here(&b);
     let config = String::from_utf8(b.text("seogo.toml")?).map_err(|_| "seogo.toml of the backup is no text")?;
     let cfg = server::read_config(config.trim_start_matches('\u{feff}')).map_err(|e| format!("seogo.toml of the backup: {e}"))?;
@@ -51,6 +48,14 @@ pub fn restore(r: &Req) -> Result<Value, String> {
         "backup": b.json(made.as_ref()), "folder": util::display_path(&into), "people": b.list.people.len(), "rooms": b.list.rooms.len(),
         "about": "it has rules and settings, and agents in that folder will follow them. No command of its `.seogo/setup.toml` runs by itself",
     });
+    let programs = b.programs();
+    let left_out = (!programs.is_empty()).then(|| {
+        let first: Vec<String> = programs.iter().take(5).map(|p| super::shown(p)).collect();
+        json!([{"why": "programs and scripts: `seogo backup` puts none in, so somebody else did", "count": programs.len(), "first": first}])
+    });
+    if let Some(l) = &left_out {
+        shown["left_out"] = l.clone();
+    }
     let code = txn::sha256(json!([b.id, into.to_string_lossy()]).to_string().as_bytes()).rsplit(':').next().unwrap_or_default()[..16].to_string();
     if r.confirm.as_deref() != Some(code.as_str()) {
         let who = Caller { role: String::new(), room: String::new(), actor: "seogo restore".into() };
@@ -71,6 +76,8 @@ pub fn restore(r: &Req) -> Result<Value, String> {
         let files = unpack(&mut b, dir)?;
         txn::fault::run("restore_files");
         place.write(dir, &items)?;
+        // what was deleted for good before the backup stays so in the new folder
+        place.gone(dir, &b.list.purged)?;
         // (a folder that had errors is put back as it was, and that is said)
         let check = Workspace::open(dir, None).and_then(|ws| {
             let check = tools::check(&ws);
@@ -103,6 +110,9 @@ pub fn restore(r: &Req) -> Result<Value, String> {
     let mut out = json!({
         "ok": true, "folder": util::display_path(&into), "files": files, "memories": items.len(), "people": b.list.people.len(), "rooms": b.list.rooms.len(), "next": next,
     });
+    if let Some(l) = left_out {
+        out["left_out"] = l;
+    }
     match check {
         Ok(c) if c["ok"] == true => {}
         Ok(c) => out["check"] = json!({"errors": c["errors"], "note": "`seogo check` says this in the new folder; it may have been so in the old one too"}),
@@ -120,10 +130,10 @@ fn say_yes(code: &str) -> String {
     )
 }
 
-/// All files of the folder.
+/// All files of the folder but programs.
 fn unpack(b: &mut Backup, dir: &Path) -> Result<usize, String> {
     std::fs::create_dir(dir).map_err(|e| format!("{}: {e}", util::display_path(dir)))?;
-    let names: Vec<String> = b.files().map(|(rel, _)| rel.to_string()).collect();
+    let names: Vec<String> = b.files().map(|(rel, _)| rel.to_string()).filter(|rel| !files::is_a_program(rel)).collect();
     for rel in &names {
         #[cfg(windows)]
         if let Some(why) = rel.split('/').find_map(txn::not_on_windows) {
@@ -159,6 +169,13 @@ impl Store {
             return Store::Aside;
         }
         Store::Own { kind: m.backend.clone(), path, owner_type: (m.owner_types.len() == 1).then(|| m.owner_types[0].clone()) }
+    }
+
+    fn gone(&self, dir: &Path, ids: &[String]) -> Result<(), String> {
+        match self {
+            Store::Own { kind, path, .. } => private::add_gone(kind, &txn::safe_path(dir, path)?, ids),
+            _ => private::add_gone("markdown", &dir.join(LEFT_OUT), ids),
+        }
     }
 
     fn write(&self, dir: &Path, items: &[MemoryItem]) -> Result<(), String> {

@@ -32,6 +32,8 @@ pub(crate) const ACTOR: &str = "seogo restore";
 
 /// Texts that differ, in an answer.
 const MOST_SHOWN: usize = 20;
+/// The texts of a backup that are unpacked to find people in it.
+const MOST_TEXTS: u64 = 256 << 20;
 /// Lines of such a text.
 const MOST_LINES: usize = 40;
 
@@ -135,7 +137,8 @@ impl From {
         let config =
             String::from_utf8(if b.has("seogo.toml") { b.text("seogo.toml")? } else { Vec::new() }).map_err(|_| "seogo.toml of the backup is no text")?;
         let memories = b.memories()?;
-        let mut gone = HashSet::new();
+        let mut gone = private::gone_here()?;
+        gone.extend(b.list.purged.iter().cloned());
         let mut add = |root: &Path, cfg: &Config| -> Result<(), String> {
             if let Some(m) = &cfg.memory {
                 gone.extend(private::gone_in(&m.backend, &root.join(&m.path))?);
@@ -154,6 +157,17 @@ impl From {
         }
         f.cfg = server::read_config(config.trim_start_matches('\u{feff}')).map_err(|e| format!("seogo.toml of the backup: {e}"))?;
         (f.cfg.memory, f.cfg.wiki) = (None, None);
+        only_inside(&mut f.cfg);
+        let texts: Vec<String> = f.b.files().map(|(rel, _)| rel.to_string()).filter(|rel| super::restore::is_a_text(&f.b, rel)).collect();
+        let bytes = texts.iter().map(|rel| f.b.bytes(rel)).sum::<u64>();
+        if bytes > MOST_TEXTS {
+            return Err(format!(
+                "the backup has {} of texts, and at most {} are unpacked to look for people: --into <new folder> takes it as it is",
+                util::size_text(bytes),
+                util::size_text(MOST_TEXTS)
+            ));
+        }
+        super::room_for(Some(&ws.root), bytes)?;
         // the graph is made from files, so its texts are files for a moment
         let dir = txn::local_folder(&ws.root, &["restore"], true)?;
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -163,7 +177,6 @@ impl From {
             }
         }
         let aside = Aside(dir.join(util::random_hex()));
-        let texts: Vec<String> = f.b.files().map(|(rel, _)| rel.to_string()).filter(|rel| super::restore::is_a_text(&f.b, rel)).collect();
         std::fs::create_dir(&aside.0).map_err(|e| format!("{}: {e}", util::display_path(&aside.0)))?;
         for rel in texts {
             let path = txn::safe_path(&aside.0, &rel)?;
@@ -201,6 +214,23 @@ impl From {
         let name = i.rel.clone();
         self.staged.insert(to.into(), i);
         Ok(name)
+    }
+}
+
+/// Settings may name places outside of a folder, and those of a backup may be of somebody else.
+/// Nothing there belongs to the backup, so nothing there is opened.
+fn only_inside(cfg: &mut Config) {
+    use crate::config::SourceDef as S;
+    for t in &mut cfg.types {
+        t.sources.retain(|s| match s {
+            S::Files { pattern, .. } | S::Dirs { pattern, .. } => pattern.list().iter().all(|p| util::stays_inside(p)),
+            S::Records { path, .. } | S::Sections { path, .. } => util::stays_inside(path),
+            S::Events(e) => util::stays_inside(&e.path),
+            S::Inline { .. } => true,
+        });
+    }
+    if cfg.resources.as_ref().is_some_and(|r| !util::stays_inside(&r.registry)) {
+        cfg.resources = None;
     }
 }
 
@@ -314,9 +344,12 @@ fn once(ws: &Workspace, f: &mut From, r: &Req, o: &Opts) -> Result<(Back, Value)
         owners = f.memories.iter().map(|m| (m.owner.clone(), m.owner.clone())).collect();
         targets = owners.keys().cloned().collect();
     } else {
-        let mut last = None;
         let mut registry = Vec::new();
-        for id in chosen(f, &r.people)? {
+        let all = chosen(f, &r.people)?;
+        // a new number is none that another of them has in the backup
+        let numbers = all.iter().filter_map(|i| f.graph.nodes[*i].id.parse::<u64>().ok());
+        let mut last = place::types(cfg).0.map(|ty| numbers.chain([write::highest(ws, &s, &ty)]).max().unwrap_or(0));
+        for id in all {
             let one = person(
                 ws,
                 &s,
@@ -464,7 +497,7 @@ fn person(ws: &Workspace, s: &Snapshot, f: &mut From, r: &Req, (i, all_texts): (
             } else {
                 let width = new.w.id_width.ok_or_else(|| format!("{} is somebody else here; {whole}", n.id))?;
                 let last = to.last.get_or_insert_with(|| write::highest(ws, s, &ty));
-                *last += 1;
+                *last = last.checked_add(1).ok_or_else(|| format!("no number is left; {whole}"))?;
                 format!("{:0width$}", *last)
             };
             if let Ok(number) = id.parse::<u64>() {
@@ -522,6 +555,12 @@ fn person(ws: &Workspace, s: &Snapshot, f: &mut From, r: &Req, (i, all_texts): (
     pictures(ws, s, f, (&n, &ty, &id), (&folder_old, &folder), &mut files, to)?;
     let (mut new_texts, mut new_files) = (Vec::new(), 0);
     files.retain(|rel, _| f.b.has(rel));
+    let all = files.len();
+    files.retain(|rel, _| !crate::pack::files::is_a_program(rel));
+    if files.len() < all {
+        let n = all - files.len();
+        to.back.notes.push(format!("{n} program(s) or script(s) of the backup stay out: `seogo backup` puts none in, so somebody else did"));
+    }
     for (rel, place) in files {
         let text = super::restore::is_a_text(&f.b, &rel);
         let path = txn::safe_path(&ws.root, &place)?;
@@ -599,11 +638,16 @@ fn pictures(
     };
     let active = |x: &Node| x.get_str("status") == "active";
     let here = |x: &&Node| active(x) && x.get_str("owner") == id && x.get_str("owner_type") == ty;
-    let mut come = HashSet::new();
+    let (mut come, mut purged) = (HashSet::new(), HashSet::new());
     let (mut lost, mut no_kind, mut other) = (0, 0, 0);
     for x in &theirs {
         let paths: Vec<String> = parts::paths_of(x).into_iter().filter(|p| !p.is_empty()).collect();
         if let Some(h) = s.graph.node(&rc.node_type, &x.id).map(|i| &s.graph.nodes[i]) {
+            // what was deleted for good stays so
+            if h.get_str("status") == "purged" {
+                purged.extend(paths);
+                continue;
+            }
             // it is registered: only a file that is not on this PC comes back
             for (a, b) in paths.iter().zip(parts::paths_of(h)) {
                 files.insert(a.clone(), b);
@@ -639,7 +683,7 @@ fn pictures(
     let stays: HashSet<String> =
         theirs.iter().filter(|x| !come.contains(&x.id) && s.graph.node(&rc.node_type, &x.id).is_none()).flat_map(parts::paths_of).collect();
     let used: HashSet<String> = theirs.iter().filter(|x| come.contains(&x.id)).flat_map(parts::paths_of).collect();
-    files.retain(|rel, _| !stays.contains(rel) || used.contains(rel));
+    files.retain(|rel, _| used.contains(rel) || !(stays.contains(rel) || purged.contains(rel)));
     for (count, why) in [
         (lost, "are not in the backup, so they do not come back"),
         (no_kind, "are of a kind that this folder does not have"),

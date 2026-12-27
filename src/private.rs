@@ -102,6 +102,36 @@ pub(crate) fn below(place: &str, rel: &str) -> bool {
     fold(rel).strip_prefix(&fold(place)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest == ".md")
 }
 
+/// Whether a file of the workspace is what a store of memories left that is not in use any more, and
+/// has something private: the file of a private owner by its path or by what it says (`head`, the
+/// beginning of it), a database of memories, or what lies beside one. It may be a copy with any name.
+pub(crate) fn in_older_store(owners: &[String], rel: &str, head: &[u8]) -> bool {
+    if owners.is_empty() || crate::files::media(rel).is_some() {
+        return false;
+    }
+    let of_owner = |part: &str| owners.iter().any(|o| fold(part).strip_prefix(&fold(o)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
+    let beside = |end: &&str| fold(rel).ends_with(end);
+    if rel.split('/').any(|p| p == ".locks" || of_owner(p)) || ["-wal", "-journal", "-shm", crate::memory::sqlite_mem::DAMAGED].iter().any(beside) {
+        return true;
+    }
+    if head.starts_with(b"SQLite format 3\0") {
+        return head.windows(9).any(|w| w == b"memories(");
+    }
+    let text = String::from_utf8_lossy(&head[..head.len().min(4096)]);
+    let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim_end);
+    match lines.next() {
+        Some("---") => {
+            let front: Vec<&str> = lines.take_while(|l| *l != "---").collect();
+            let value = |k: &str| front.iter().find_map(|l| l.strip_prefix(k)?.strip_prefix(':')).map(|v| v.trim().trim_matches('"'));
+            let owner = value("owner").map(|v| v.rsplit(':').next().unwrap_or(v));
+            value("format").is_some_and(|f| f.starts_with("seogo-memory/")) && owner.is_none_or(|o| is_owner(owners, o))
+        }
+        // (the earlier layout: one file for each owner)
+        Some(l) => l.strip_prefix("# ").is_some_and(|o| is_owner(owners, o)) && String::from_utf8_lossy(head).contains("<!-- seogo "),
+        None => false,
+    }
+}
+
 /// What tells that a text is about something private: the names of the private
 /// owners and of their files. For a report that is posted where others read it.
 pub(crate) struct Names {
@@ -503,6 +533,34 @@ pub(crate) fn gone_in(kind: &str, store: &Path) -> Result<HashSet<String>, Strin
     gone(&if kind == "sqlite" { crate::memory::sqlite_mem::state_dir(store) } else { store.join(".locks") })
 }
 
+/// Add to the list of the store at `store`.
+pub(crate) fn add_gone(kind: &str, store: &Path, ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    note_gone(&if kind == "sqlite" { crate::memory::sqlite_mem::state_dir(store) } else { store.join(".locks") }, ids)
+}
+
+/// Where this PC has the numbers of all its folders. A folder may be moved or gone, and a backup of
+/// it is still there.
+fn of_this_pc() -> PathBuf {
+    crate::server::state_dir().join("backup")
+}
+
+/// What was deleted for good on this PC, in whatever folder.
+pub(crate) fn gone_here() -> Result<HashSet<String>, String> {
+    gone(&of_this_pc())
+}
+
+/// Remember them for this PC too. The deletion does not wait for it.
+fn note_here(ids: &[String], notes: &mut Vec<String>) {
+    let dir = of_this_pc();
+    let done = txn::lock_file(&dir.join("purged.lock"), txn::LOCK_TIMEOUT).map_err(|e| e.to_string()).and_then(|_lock| note_gone(&dir, ids));
+    if let Err(e) = done {
+        notes.push(format!("this PC could not write down the number for its other folders ({e}): an older backup could bring it back into another folder"));
+    }
+}
+
 /// Only a list that is not there is empty. Of a damaged one the lines count that can be read:
 /// else nothing private could be written until somebody repairs it. One that another program
 /// has open is tried again for a moment.
@@ -593,7 +651,8 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
         }
         // a run before this one may not have come to the end
         crate::accept::begin()?;
-        let (left, notes) = clean(ws, &cfg, &svc, &svc.private, &[id.to_string()], &[]);
+        let (left, mut notes) = clean(ws, &cfg, &svc, &svc.private, &[id.to_string()], &[]);
+        note_here(&[id.to_string()], &mut notes);
         return Ok(answer(json!({"purged": [], "already": id}), left, notes));
     };
     if !is_owner(&svc.private, &first.owner) {
@@ -624,7 +683,9 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     // first the note: whatever ends this in the middle, nothing brings the entry back
     note_gone(&locks, &ids)?;
     txn::fault::run("purge_noted");
-    let mut notes = svc.backend.purge(&first.owner, &ids)?;
+    let mut notes = Vec::new();
+    note_here(&ids, &mut notes);
+    notes.extend(svc.backend.purge(&first.owner, &ids)?);
     txn::fault::run("purge_deleted");
     let texts: Vec<String> = items.iter().map(|m| m.text.clone()).collect();
     let (left, more) = clean(ws, &cfg, &svc, std::slice::from_ref(&first.owner), &ids, &texts);

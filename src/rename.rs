@@ -2036,7 +2036,7 @@ fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<bool, String> {
 /// False: somebody changed the entry meanwhile.
 fn swap(ws: &Workspace, rest: &Rest, x: &Swap) -> Result<bool, String> {
     let ours = std::cell::Cell::new(true);
-    let same = |a: &MemoryItem, b: &MemoryItem| a.text == b.text && a.status == b.status && a.tags == b.tags;
+    let same = |a: &MemoryItem, b: &MemoryItem| a.text == b.text && a.status == b.status && a.tags == b.tags && a.date == b.date;
     apply(ws, rest, &x.after.owner, &|svc| match svc.backend.get(&x.after.id)? {
         Some(now) if same(&now, &x.after) => Ok(None),
         Some(now) if same(&now, &x.before) => {

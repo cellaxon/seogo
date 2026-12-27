@@ -79,6 +79,9 @@ pub struct List {
     /// Registered files that were not on that PC.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
+    /// Numbers of private memories that were deleted for good: no older backup brings them back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub purged: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub people: Vec<Who>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -155,7 +158,7 @@ impl Backup {
                 return damaged(name, "is not in its list");
             }
             let place = name.strip_prefix(WORKSPACE).or_else(|| name.strip_prefix(MEMORIES));
-            let inside = place.is_some_and(|rel| txn::plain_path(rel).is_ok() && !never(rel));
+            let inside = place.is_some_and(|rel| txn::plain_path(rel).is_ok() && !rel.split('/').any(|p| p.is_empty() || p == ".") && !never(rel));
             if name != NOTE && !inside {
                 return damaged(name, "has no place in a folder");
             }
@@ -242,10 +245,23 @@ impl Backup {
         Ok(out)
     }
 
-    /// See that every file is the one that was put in.
-    pub fn whole(&mut self) -> Result<(), String> {
+    /// See that every file is the one that was put in. Whether `bad` says so of a file of the folder,
+    /// by its path and its beginning.
+    pub fn whole(&mut self, bad: &dyn Fn(&str, &[u8]) -> bool) -> Result<bool, String> {
         let names: Vec<String> = self.list.files.keys().cloned().collect();
-        names.iter().try_for_each(|n| self.pour(n, &mut std::io::sink()))
+        let mut found = false;
+        for n in names {
+            let mut head = Head(Vec::new());
+            self.pour(&n, &mut head)?;
+            found |= n.strip_prefix(WORKSPACE).is_some_and(|rel| bad(rel, &head.0));
+        }
+        Ok(found)
+    }
+
+    /// Files that only somebody else can have put in: seogo takes no programs into a backup. They
+    /// stay out, and the rest comes back.
+    pub fn programs(&self) -> Vec<&str> {
+        self.files().map(|(rel, _)| rel).filter(|rel| crate::pack::files::is_a_program(rel)).collect()
     }
 
     /// What an answer says about it.
@@ -265,6 +281,32 @@ impl Backup {
             v["from_elsewhere"] = json!(ELSEWHERE);
         }
         v
+    }
+}
+
+/// The beginning of what is written to it.
+struct Head(Vec<u8>);
+
+/// So much of a file tells whether it is a memory or a database of memories.
+const HEAD: usize = 64 << 10;
+
+impl std::io::Write for Head {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let more = data.len().min(HEAD - self.0.len());
+        self.0.extend_from_slice(&data[..more]);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Refuse to unpack more than there is room for.
+fn room_for(dir: Option<&Path>, needs: u64) -> Result<(), String> {
+    match dir.and_then(crate::copy::free).filter(|free| needs > free / 10 * 9) {
+        Some(free) => Err(format!("the backup needs {} there, and {} are free", util::size_text(needs), util::size_text(free))),
+        None => Ok(()),
     }
 }
 

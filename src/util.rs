@@ -28,6 +28,13 @@ pub fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
+/// Whether a path of the settings (or a pattern) stays below the folder, on every system and as it is
+/// written: no root, no drive, no other PC and no `..`.
+pub(crate) fn stays_inside(p: &str) -> bool {
+    let p = p.replace('\\', "/");
+    !p.starts_with('/') && !p.contains(':') && !p.split('/').any(|x| x == "..")
+}
+
 /// Most patterns [`regex`] keeps. A workspace has far fewer; filters of tool
 /// calls can bring any number.
 const KEPT_REGEXES: usize = 512;

@@ -64,7 +64,7 @@ pub fn backup(ws: &Workspace, r: &Req) -> Result<Value, String> {
         return Err("--world-only goes without --people and --room".into());
     }
     let taken = {
-        let saved = ws.save_waiting_writes()?;
+        let mut saved = ws.save_waiting_writes()?;
         if let Some(left) = saved.left {
             return Err(format!("some answered writes are not in the files yet, so the backup would be of an older folder; nothing was made: {left}"));
         }
@@ -76,7 +76,9 @@ pub fn backup(ws: &Workspace, r: &Req) -> Result<Value, String> {
         if pictures.is_none() && t.of_pictures > MANY {
             return Ok(ask_for_pictures(&t));
         }
+        t.notes.append(&mut saved.notes);
         t.read_small(ws)?;
+        t.no_older_store(&s.cfg)?;
         t
     };
     txn::fault::run("backup_read");
@@ -171,7 +173,15 @@ impl Out {
 
     fn json(&self) -> Value {
         let first = |all: &BTreeSet<String>| all.iter().take(5).cloned().collect::<Vec<_>>();
-        self.0.iter().map(|(why, all)| json!({"why": why, "count": all.len(), "first": first(all)})).collect()
+        let one = |(why, all): (&&str, &BTreeSet<String>)| {
+            let mut v = json!({"why": why, "count": all.len()});
+            // (the names of memories are their numbers)
+            if *why != OLDER {
+                v["first"] = json!(first(all));
+            }
+            v
+        };
+        self.0.iter().map(one).collect()
     }
 }
 
@@ -180,6 +190,8 @@ const PROGRAM: &str = "programs and scripts";
 const LINK: &str = "links to another place";
 const UNKNOWN: &str = "files that seogo does not know";
 const ODD: &str = "names that not every system has";
+const OUTSIDE: &str = "the settings have it outside of the folder";
+const OLDER: &str = "an older store of memories: what is private in it, or its database";
 
 /// Everything that a backup is made of.
 struct Taken {
@@ -203,6 +215,8 @@ struct Some_ {
     nodes: HashSet<(String, String)>,
     /// Memories of the others too: the world and the user.
     world: bool,
+    /// How many who were in the rooms rest or left, and were not named.
+    away: usize,
 }
 
 impl Some_ {
@@ -243,7 +257,11 @@ impl Taken {
         (t.list.people, t.list.rooms) = (who(&people), who(&rooms.into_iter().collect::<Vec<_>>()));
 
         t.all_memories(ws, s, some.as_ref())?;
-        let known = known(ws, s, some.is_none(), &keeps);
+        if let Some(n) = some.as_ref().map(|c| c.away).filter(|n| *n > 0) {
+            t.notes.push(format!("{n} who were in these rooms rest or left, and are not in it: --people <names> takes them in too"));
+        }
+        let (known, outside) = known(ws, s, some.is_none(), &keeps);
+        outside.iter().for_each(|p| t.out.add(OUTSIDE, p));
         // the registered files: their size is said before anything is read
         let mut registered: BTreeMap<String, bool> = BTreeMap::new();
         let mut resources = HashSet::new();
@@ -279,6 +297,8 @@ impl Taken {
                     });
                     if active && std::fs::symlink_metadata(ws.root.join(rel)).is_err() {
                         t.list.missing.push(rel.clone());
+                    } else if active {
+                        t.out.add(LINK, rel);
                     }
                     all.remove(rel);
                 }
@@ -330,9 +350,17 @@ impl Taken {
         }
         if some.is_none() {
             let have: HashSet<&str> = t.files.iter().map(|f| f.rel.as_str()).chain(registered.keys().map(String::as_str)).collect();
+            let own = private::owners(cfg);
             for rel in others(ws, cfg, &memory).into_iter().filter(|rel| !have.contains(rel.as_str()) && Some(rel) != config.as_ref()) {
                 if !t.out.0.values().any(|all| all.contains(&rel)) {
-                    t.out.add(if secret_name(cfg, &rel) { SECRET } else { UNKNOWN }, &rel);
+                    let why = if private::in_older_store(&own, &rel, &[]) {
+                        OLDER
+                    } else if secret_name(cfg, &rel) {
+                        SECRET
+                    } else {
+                        UNKNOWN
+                    };
+                    t.out.add(why, &rel);
                 }
             }
         }
@@ -342,6 +370,10 @@ impl Taken {
     fn all_memories(&mut self, ws: &Workspace, s: &Snapshot, some: Option<&Some_>) -> Result<(), String> {
         let Some(svc) = ws.memory()? else { return Ok(()) };
         let (all, mut bad) = svc.backend.accepted()?;
+        if let Some(m) = &s.cfg.memory {
+            self.list.purged = private::gone_in(&m.backend, &ws.root.join(&m.path))?.into_iter().collect();
+            self.list.purged.sort();
+        }
         bad.extend(svc.backend.problems());
         if !bad.is_empty() {
             self.notes.push(format!("{} memories cannot be read and are not in it; `seogo check` names them", bad.len()));
@@ -380,6 +412,35 @@ impl Taken {
         let settings = &ws.config()?.settings;
         let texts = self.files.iter().filter_map(|f| std::str::from_utf8(f.data.as_deref()?).ok()).chain(self.memories.iter().map(|m| m.text.as_str()));
         self.secrets = texts.filter(|t| secrets::look(t, settings).is_some()).count();
+        Ok(())
+    }
+
+    /// The memories may have been in another store before, which still lies here or was copied: what
+    /// is private in it is as private as in the one that is used now.
+    fn no_older_store(&mut self, cfg: &Config) -> Result<(), String> {
+        let own = private::owners(cfg);
+        if own.is_empty() {
+            return Ok(());
+        }
+        let look = |f: &One| {
+            if f.data.is_some() || files::media(&f.rel).is_some() {
+                return Ok(private::in_older_store(&own, &f.rel, f.data.as_deref().unwrap_or_default()));
+            }
+            let mut head = Vec::new();
+            let read = std::fs::File::open(&f.path).and_then(|file| file.take(super::HEAD as u64).read_to_end(&mut head));
+            read.map_err(|e| format!("{}: {e}", f.rel))?;
+            Ok(private::in_older_store(&own, &f.rel, &head))
+        };
+        let old: Vec<bool> = self.files.iter().map(look).collect::<Result<_, String>>()?;
+        let mut old = old.into_iter();
+        let out = &mut self.out;
+        self.files.retain(|f| {
+            let old = old.next().unwrap_or(false);
+            if old {
+                out.add(OLDER, &f.rel);
+            }
+            !old
+        });
         Ok(())
     }
 
@@ -536,10 +597,10 @@ fn finished(ws: &Workspace, to: &Path, mut list: List, fill: &mut dyn FnMut(&mut
         z.z.finish().map_err(of)?;
         txn::fault::run("backup_part");
         let mut b = super::Backup::open(&part)?;
-        b.whole()?;
         let own = private::owners(&*ws.config()?);
+        let older = b.whole(&|rel, head| private::in_older_store(&own, rel, head))?;
         let private = b.memories()?.iter().filter(|m| private::is_owner(&own, &m.owner)).count();
-        if list.what != What::Private && private > 0 {
+        if older || (list.what != What::Private && private > 0) {
             return Err("the finished file has private memories in it; nothing was made".into());
         }
         let id = b.id.clone();
@@ -629,7 +690,7 @@ fn chosen(ws: &Workspace, s: &Snapshot, r: &Req) -> Result<Option<Some_>, String
     let (cfg, g) = (&*s.cfg, &s.graph);
     let people = persona::people_types(cfg);
     let rooms: Vec<String> = persona::bundles_of(cfg, &people).into_iter().map(|b| b.target.clone()).collect();
-    let mut nodes = HashSet::new();
+    let (mut nodes, mut away) = (HashSet::new(), HashSet::new());
     let of = |all: &[String]| all.iter().flat_map(|t| t.split(',')).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>();
     for (option, asked, types) in [("--people", of(&r.people), &people), ("--room", of(&r.rooms), &rooms)] {
         if types.is_empty() && !asked.is_empty() {
@@ -639,13 +700,34 @@ fn chosen(ws: &Workspace, s: &Snapshot, r: &Req) -> Result<Option<Some_>, String
             let i = bundle::resolve(g, &name, types).map_err(|e| format!("{option} {name}: {e}"))?;
             let n = &g.nodes[i];
             if option == "--room" {
+                away.extend(were_in(cfg, g, n, &people));
                 nodes.extend(export::members(ws, cfg, g, i)?.into_iter().map(|m| (g.nodes[m].ty.clone(), g.nodes[m].id.clone())));
             }
             nodes.insert((n.ty.clone(), n.id.clone()));
         }
     }
     let types = people.into_iter().chain(rooms).collect();
-    Ok(Some(Some_ { types, nodes, world: r.world_only }))
+    let away = away.difference(&nodes).count();
+    Ok(Some(Some_ { types, nodes, world: r.world_only, away }))
+}
+
+/// Who has this room in their fields and does not work now: a room only has those who do.
+fn were_in(cfg: &Config, g: &crate::graph::Graph, room: &Node, people: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for r in &cfg.relations {
+        let crate::config::RelationDef::Field { from, to, field, target_field, .. } = r else { continue };
+        if *to != room.ty || !people.contains(from) {
+            continue;
+        }
+        let key = room.get_str(target_field);
+        let is = |n: &Node| match n.get(field) {
+            Some(Value::Array(all)) => all.iter().any(|v| value_str(v) == key),
+            Some(v) => value_str(&v) == key,
+            None => false,
+        };
+        out.extend(g.of_type(from).map(|(_, n)| n).filter(|n| !persona::working(cfg, n) && is(n)).map(|n| (n.ty.clone(), n.id.clone())));
+    }
+    out
 }
 
 /// A plain file of the folder that no link leads to.
@@ -690,14 +772,23 @@ fn secret_name(cfg: &Config, rel: &str) -> bool {
 }
 
 /// What seogo reads and keeps in this folder: the logs, the texts, the templates, the wiki, the
-/// folders of people and rooms, what it may commit and what it opens for agents.
-fn known(ws: &Workspace, s: &Snapshot, whole: bool, keeps: &dyn Fn(&Node) -> bool) -> BTreeSet<String> {
+/// folders of people and rooms, what it may commit and what it opens for agents. And what of it is
+/// not in this folder.
+fn known(ws: &Workspace, s: &Snapshot, whole: bool, keeps: &dyn Fn(&Node) -> bool) -> (BTreeSet<String>, BTreeSet<String>) {
     let (cfg, root) = (&*s.cfg, &ws.root);
     let mut out: BTreeSet<String> = [".gitignore", ".gitattributes"].map(String::from).into();
+    let mut outside = BTreeSet::new();
     let clean = |p: &str| p.replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
     let mut add = |p: &str| {
-        let p = clean(p);
-        if !p.is_empty() && !Path::new(&p).is_absolute() {
+        let mut p = clean(p);
+        if Path::new(&p).is_absolute() && Path::new(&p).starts_with(root) {
+            p = util::rel(root, Path::new(&p));
+        }
+        if !util::stays_inside(&p) {
+            if root.join(&p).exists() {
+                outside.insert(p);
+            }
+        } else if !p.is_empty() {
             out.insert(p);
         }
     };
@@ -767,7 +858,7 @@ fn known(ws: &Workspace, s: &Snapshot, whole: bool, keeps: &dyn Fn(&Node) -> boo
             }
         }
     }
-    out
+    (out, outside)
 }
 
 /// Names of folders that are never walked, but those that are named themselves.
