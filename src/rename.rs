@@ -1916,10 +1916,7 @@ fn apply(ws: &Workspace, rest: &Rest, owner: &str, plan: &dyn Fn(&memory::Memory
     let _writer = txn::write_lock(&ws.root)?;
     let Some(change) = plan(&svc)? else { return Ok(()) };
     let id = change.id().to_string();
-    let before = crate::tools::memory_files_before(ws, &[&id]);
-    svc.backend.apply(owner, std::slice::from_ref(&change))?;
-    let (memory::Change::Insert(item) | memory::Change::Replace { item, .. }) = change;
-    ws.wrote(crate::store::Written { memories: vec![item], ..Default::default() }, None);
+    let before = crate::tools::change_memory(ws, &svc, owner, &[change], &[&id])?;
     crate::tools::audit_memory(ws, &rest.caller(), &rest.tool, owner, &[&id], &before)
 }
 
