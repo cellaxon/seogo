@@ -401,7 +401,8 @@ pub(crate) fn place(f: &Folder, p: &Pack, c: &Choice, plan: &mut Plan) -> Result
             fields.insert(field.into(), v);
         }
         out.needs.extend(filled(k, &mut fields, &own, &h.key)?);
-        if in_rooms.is_empty() || in_room.is_none() {
+        let somewhere = in_room.is_some_and(|f| fields.get(f).is_some_and(|v| v.as_array().map_or(!v.is_null(), |a| !a.is_empty())));
+        if !somewhere {
             out.notes.push(format!("{name} is in no room yet: node_update of the person says in which"));
         }
         fields.insert(FROM.into(), from(p, &h.key));

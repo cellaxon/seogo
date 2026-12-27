@@ -515,7 +515,7 @@ fn a_new_folder_has_the_rules_before_the_first_entry() {
         let some = |s: &str| Some(s.to_string());
         let o = seogo::server::InitOptions {
             preset: some("personas"),
-            starter: some("yes"),
+            starter: some("one"),
             lang: some("en"),
             access: some("full"),
             private: some("yes"),

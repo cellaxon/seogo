@@ -115,7 +115,7 @@ fn the_texts_name_commands_that_exist() {
         let o = common::seogo().args(args).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
     };
-    let code = regex::Regex::new("`seogo ([a-z]+)([^`]*)`").unwrap();
+    let code = regex::Regex::new("`seogo (pack [a-z]+|[a-z]+)([^`]*)`").unwrap();
     let option = regex::Regex::new("--[a-z][a-z-]*").unwrap();
     let mut seen = BTreeSet::new();
     for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
@@ -125,7 +125,7 @@ fn the_texts_name_commands_that_exist() {
     }
     assert!(seen.len() > 5, "{seen:?}");
     for (command, options) in seen {
-        let (ok, help) = seogo(&[&command, "--help"]);
+        let (ok, help) = seogo(&command.split(' ').chain(["--help"]).collect::<Vec<_>>());
         assert!(ok, "no command {command}");
         for o in options {
             assert!(help.contains(&o), "seogo {command} has no {o}");
@@ -161,7 +161,7 @@ fn the_topics_fit_a_new_folder() {
     common::isolate_state();
     let d = tempfile::tempdir().unwrap();
     let some = |s: &str| Some(s.to_string());
-    let o = seogo::server::InitOptions { preset: some("personas"), starter: some("yes"), access: some("full"), port: some("47999"), ..Default::default() };
+    let o = seogo::server::InitOptions { preset: some("personas"), starter: some("one"), access: some("full"), port: some("47999"), ..Default::default() };
     for lang in guide::languages() {
         let root = d.path().join(lang);
         std::fs::create_dir(&root).unwrap();
@@ -217,7 +217,7 @@ fn the_topics_fit_what_may_be_written() {
             std::fs::create_dir(&root).unwrap();
             let o = seogo::server::InitOptions {
                 preset: some("personas"),
-                starter: some("yes"),
+                starter: some("one"),
                 lang: some(lang),
                 access: some(access),
                 rooms: rooms.clone(),
@@ -359,7 +359,7 @@ fn with_pictures(root: &std::path::Path, lang: &str) -> seogo::store::Workspace 
     let some = |s: &str| Some(s.to_string());
     let o = seogo::server::InitOptions {
         preset: some("personas"),
-        starter: some("yes"),
+        starter: some("one"),
         lang: some(lang),
         access: some("full"),
         port: some("47999"),

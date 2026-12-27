@@ -45,6 +45,10 @@ fn beside(names: &[Name], top: &str) -> Vec<Found> {
 
 /// Read them. An error is a place that cannot be read at all.
 pub fn read(from: &Path) -> Result<Files, String> {
+    // one that is part of seogo
+    if let Some(files) = from.to_str().and_then(crate::starter::friends_pack) {
+        return Ok(Files { files: files.into_iter().map(|(path, data)| File { path, data }).collect(), found: Vec::new() });
+    }
     let about = std::fs::metadata(from).map_err(|e| format!("{}: {e}", crate::util::display_path(from)))?;
     if about.is_dir() { Ok(folder(from)) } else { file(from, about.len()) }
 }

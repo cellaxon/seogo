@@ -8,7 +8,8 @@
 //! half a picture: the decoders are strict, and a JPEG has to have its end.
 //!
 //! `image-webp` only gets pixels that were decoded here, and webp files that were made
-//! here: the webp of others is never decoded.
+//! here. The webp of others is decoded in one place, for a small copy of it ([`small_work`]):
+//! nothing is kept there but the few pixels that come out.
 
 use image_webp::ColorType;
 use serde::{Deserialize, Serialize};
@@ -818,14 +819,14 @@ pub(crate) fn cleaned(source: &Path, out: &Path, most: u64) -> Result<Clean, Str
     in_its_own(source, out, most, Some("--clean"))
 }
 
-/// The same picture with at most `side` on its longer side: the mean of the pixels
+/// The same picture with at most `side` on its shorter side: the mean of the pixels
 /// that become one.
 fn shrunk(p: Pixels, side: usize) -> Pixels {
-    let longer = p.width.max(p.height);
-    if longer <= side {
+    let shorter = p.width.min(p.height);
+    if shorter <= side {
         return p;
     }
-    let (width, height) = ((p.width * side / longer).max(1), (p.height * side / longer).max(1));
+    let (width, height) = (p.width * side / shorter, p.height * side / shorter);
     let step = p.step();
     let mut data = Vec::with_capacity(width * height * step);
     for y in 0..height {
@@ -858,8 +859,31 @@ fn shrunk(p: Pixels, side: usize) -> Pixels {
     Pixels { data, width, height, ..p }
 }
 
-/// The command for a small picture: a webp of at most `side` pixels. A webp or
-/// another kind that seogo does not decode is refused.
+/// The square of a picture that shows the face: the middle of a wide one, and nearly the top of a
+/// high one, where the face is when more than the face is there.
+fn square(p: Pixels) -> Pixels {
+    let side = p.width.min(p.height);
+    let (left, top) = ((p.width - side) / 2, (p.height - side) / 8);
+    let step = p.step();
+    let lines = p.data.chunks_exact(p.width * step).skip(top).take(side);
+    let data = lines.flat_map(|l| &l[left * step..(left + side) * step]).copied().collect();
+    Pixels { data, width: side, height: side, ..p }
+}
+
+/// The pixels of any webp that does not move.
+fn webp(b: &[u8]) -> Result<Pixels, String> {
+    let (width, height) = webp_size(b).ok_or(BROKEN)?;
+    small_enough(width, height)?;
+    if webp_chunks(b).any(|(n, _)| n == b"ANIM" || n == b"ANMF") {
+        return Err("it moves".into());
+    }
+    let p = back(b).ok_or(BROKEN)?;
+    let icc = webp_chunks(b).find(|(n, _)| *n == b"ICCP").map(|(_, d)| d.to_vec());
+    ((p.width, p.height) == (width, height)).then_some(Pixels { icc: rgb_profile(icc), ..p }).ok_or_else(|| BROKEN.into())
+}
+
+/// The command for a small picture: a square webp of at most `side` pixels, never larger than
+/// the picture is. A kind that seogo does not decode is refused.
 pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
     let len = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
     if len > most {
@@ -869,12 +893,13 @@ pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(),
     let pixels = match Format::of(&b) {
         Some(Format::Jpeg) => jpeg(&b)?,
         Some(Format::Png | Format::Apng) => Some(png(&b)?),
+        Some(Format::Webp) => Some(webp(&b)?),
         _ => None,
     };
     let p = pixels.ok_or("not a picture that can be made smaller")?;
     let turned = beside(Format::of(&b).ok_or(BROKEN)?, &b).exif.turned;
-    let webp = lossy(&shrunk(p, side as usize).upright(turned))?;
-    crate::util::write_new_file(out, &webp).map_err(|e| e.to_string())
+    let small = lossy(&square(shrunk(p, side as usize).upright(turned)))?;
+    crate::util::write_new_file(out, &small).map_err(|e| e.to_string())
 }
 
 /// Do that in a process of its own.
@@ -1182,14 +1207,54 @@ mod tests {
         // four pixels become one, and what is transparent gives no colour
         let p = shrunk(of(vec![0, 10, 0, 100, 30, 0, 0, 10, 0, 100, 30, 0], 2, 2, false), 1);
         assert_eq!((p.width, p.height, p.data), (1, 1, vec![50, 20, 0]));
-        let p = shrunk(of(vec![200, 0, 0, 255, 0, 200, 0, 0], 2, 1, true), 1);
+        let p = shrunk(of([200, 0, 0, 255, 0, 200, 0, 0].repeat(2), 2, 2, true), 1);
         assert_eq!(p.data, [200, 0, 0, 127]);
         // every pixel is in one, the shape stays, and nothing gets larger
-        for (w, h, to) in [(1000, 10, (96, 1)), (10, 1000, (1, 96)), (97, 95, (96, 94)), (96, 96, (96, 96)), (5, 3, (5, 3))] {
+        for (w, h, to) in [(1000, 10, (1000, 10)), (400, 200, (192, 96)), (200, 400, (96, 192)), (97, 99, (96, 97)), (96, 96, (96, 96)), (5, 3, (5, 3))] {
             let p = shrunk(of([7, 8, 9].repeat(w * h), w, h, false), 96);
             assert_eq!((p.width, p.height), to, "{w}x{h}");
             assert!(p.data == [7, 8, 9].repeat(to.0 * to.1), "{w}x{h}");
         }
+    }
+
+    /// The square of a wide picture is its middle, and of a high one nearly the top.
+    #[test]
+    fn a_small_picture_is_the_square_with_the_face() {
+        let of = |w: usize, h: usize| {
+            let data = (0..w * h).flat_map(|i| [(i % w) as u8, (i / w) as u8, 0]).collect();
+            square(Pixels { data, width: w, height: h, alpha: false, icc: None })
+        };
+        for (w, h, side, first) in [(20, 10, 10, [5, 0, 0]), (10, 26, 10, [0, 2, 0]), (7, 7, 7, [0, 0, 0])] {
+            let p = of(w, h);
+            assert_eq!((p.width, p.height, p.data.len()), (side, side, side * side * 3), "{w}x{h}");
+            assert_eq!(p.data[..3], first, "{w}x{h}");
+        }
+    }
+
+    /// Those of others too, but none that moves, is cut off or says another size than it has.
+    #[test]
+    fn a_small_picture_is_made_of_any_still_webp() {
+        let d = tempfile::tempdir().unwrap();
+        let clear: Vec<u8> = (0..300 * 200).flat_map(|i| [200, 100, 50, if i % 300 < 150 { 0 } else { 255 }]).collect();
+        let clear = Pixels { data: clear, width: 300, height: 200, alpha: true, icc: None };
+        let whole = lossy(&clear).unwrap();
+        let small = |b: &[u8]| {
+            let (from, to) = (d.path().join("from"), d.path().join("to"));
+            let _ = std::fs::remove_file(&to);
+            std::fs::write(&from, b).unwrap();
+            small_work(&from, &to, 160, 1 << 20).map(|()| pixels(&std::fs::read(&to).unwrap()))
+        };
+        let p = small(&whole).unwrap();
+        assert_eq!((p.width, p.height, p.alpha), (160, 160, true));
+        assert!(p.data[3] == 0 && p.data[159 * 4 + 3] == 255, "what is transparent stays so");
+        assert_eq!(small(&lossless(&clear).unwrap()).unwrap().width, 160);
+        let little = lossy(&Pixels { data: vec![9; 40 * 30 * 3], width: 40, height: 30, alpha: false, icc: None }).unwrap();
+        assert_eq!(small(&little).unwrap().width, 30, "never larger than it is");
+        let mut moves = whole.clone();
+        moves.extend(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+        let len = (moves.len() - 8) as u32;
+        moves[4..8].copy_from_slice(&len.to_le_bytes());
+        assert!(small(&moves).is_err() && small(&whole[..whole.len() / 2]).is_err() && small(b"GIF89a").is_err());
     }
 
     /// The webp of a JPEG that is small for what it shows would be bigger: the JPEG stays,

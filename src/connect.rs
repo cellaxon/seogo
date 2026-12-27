@@ -29,7 +29,7 @@ mod embedded;
 pub mod picture;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 3;
+const SECTION_VERSION: u32 = 4;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);

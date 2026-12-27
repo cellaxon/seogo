@@ -30,6 +30,9 @@ struct Texts {
     private: &'static str,
     /// The worlds to choose from, each a pack without files beside its list: `worlds/<id>/pack.toml`.
     worlds: [&'static str; 5],
+    /// The two who come with the first person, as a pack: its list, and the texts of each of [`FRIENDS`].
+    friends: &'static str,
+    friend_texts: [(&'static str, &'static str); 2],
 }
 
 macro_rules! text {
@@ -69,6 +72,11 @@ macro_rules! texts {
                 text!($code, "worlds/kingdom/pack.toml"),
                 text!($code, "worlds/ship/pack.toml"),
             ],
+            friends: text!($code, "friends/pack.toml"),
+            friend_texts: [
+                (text!($code, "friends/people/bori/PROFILE.md"), text!($code, "friends/people/bori/NOTES.md")),
+                (text!($code, "friends/people/dduktak/PROFILE.md"), text!($code, "friends/people/dduktak/NOTES.md")),
+            ],
         }
     };
 }
@@ -78,6 +86,16 @@ const LANGUAGES: &[Texts] = &[texts!("en"), texts!("ko")];
 const CONFIG: &str = include_str!("../locales/init/personas.toml");
 const WORLD: &str = include_str!("../locales/init/world.toml");
 const FACE: &[u8] = include_bytes!("../locales/init/seorangi-face-512.webp");
+
+/// The keys of the two who come with the first person, in the order of their numbers, and their faces.
+const FRIENDS: [(&str, &[u8]); 2] =
+    [("bori", include_bytes!("../locales/init/bori-face-512.webp")), ("dduktak", include_bytes!("../locales/init/dduktak-face-512.webp"))];
+
+/// Who [`crate::pack`] takes for a pack that is part of seogo: this and a language.
+pub const FRIENDS_PACK: &str = "seogo:friends-";
+
+/// Whom `init` puts in: the first person with their two friends, the first person alone, nobody.
+pub const WHO: [&str; 3] = ["all", "one", "no"];
 
 /// Between several facts about the world in one line.
 pub const FACTS: &str = " / ";
@@ -112,6 +130,8 @@ struct Names {
     you: String,
     call: String,
     later: String,
+    /// The question who comes in, one of [`WHO`].
+    who: String,
     world_label: String,
     world_unknown: String,
     world_in_memory: String,
@@ -201,6 +221,8 @@ pub struct WorldQuestions<'a> {
 pub struct Starter {
     texts: &'static Texts,
     names: Names,
+    /// The two friends of the first person come too.
+    pub friends: bool,
     /// One of [`PERSONAL`].
     pub personal: &'static str,
     pub world: World,
@@ -258,6 +280,18 @@ pub(crate) fn about_user(text: &str) -> [bool; 2] {
     [all.iter().any(|n| begins(&n.user_memory)), all.iter().any(|n| begins(&n.call_memory))]
 }
 
+/// The files of the pack with the two friends of the first person, by its name ([`FRIENDS_PACK`]):
+/// for a folder that is in use.
+pub(crate) fn friends_pack(name: &str) -> Option<Vec<(String, Vec<u8>)>> {
+    let t = LANGUAGES.iter().find(|t| name.strip_prefix(FRIENDS_PACK) == Some(t.code))?;
+    let mut out: Vec<(String, Vec<u8>)> = vec![("pack.toml".into(), t.friends.into())];
+    for ((key, face), (profile, notes)) in FRIENDS.into_iter().zip(t.friend_texts) {
+        let texts = [("PROFILE.md", profile.as_bytes()), ("NOTES.md", notes.as_bytes()), ("portrait.webp", face)];
+        out.extend(texts.map(|(file, data)| (format!("people/{key}/{file}"), data.to_vec())));
+    }
+    Some(out)
+}
+
 /// The language of `init` for a tag such as `pt-BR`.
 pub(crate) fn language(tag: &str) -> Option<&'static str> {
     let first = tag.split('-').next()?;
@@ -292,6 +326,7 @@ impl Starter {
         Ok(Starter {
             texts,
             names,
+            friends: false,
             personal: "unknown",
             from_pack: false,
             remembers: true,
@@ -325,6 +360,23 @@ impl Starter {
         &self.names.own_pack_where
     }
 
+    /// The people who come with the first person, each with number and folder.
+    fn friends(&self) -> Vec<(String, String, crate::pack::manifest::Person)> {
+        let list = crate::pack::manifest::read(self.texts.friends).manifest.map(|m| m.people).unwrap_or_default();
+        let one = |(i, p): (usize, crate::pack::manifest::Person)| (format!("{:04}", i + 2), format!("{:04}-{}", i + 2, p.key), p);
+        if self.friends { list.into_iter().enumerate().map(one).collect() } else { Vec::new() }
+    }
+
+    /// The names of everybody who is put in.
+    pub fn people(&self) -> Vec<String> {
+        std::iter::once(self.names.name.clone()).chain(self.friends().into_iter().map(|(_, _, p)| p.name)).collect()
+    }
+
+    /// The question who comes in.
+    pub fn who(&self) -> &str {
+        self.names.who.trim()
+    }
+
     /// The first person and the first room, as somebody who is there already.
     pub(crate) fn there(&self) -> crate::pack::place::There {
         use crate::pack::place::{Known, There};
@@ -335,7 +387,10 @@ impl Starter {
             names: std::iter::once(name.to_string()).chain(more.iter().cloned()).collect(),
             ..Default::default()
         };
-        There { people: vec![one(PERSON.0, &n.name, &n.aliases)], rooms: vec![one(ROOM.0, &n.room, &[])], last_person: 1, last_room: 1 }
+        let friends = self.friends();
+        let people: Vec<Known> =
+            std::iter::once(one(PERSON.0, &n.name, &n.aliases)).chain(friends.iter().map(|(id, _, p)| one(id, &p.name, &p.aliases))).collect();
+        There { last_person: people.len() as u64, people, rooms: vec![one(ROOM.0, &n.room, &[])], last_room: 1 }
     }
 
     /// The question that [`PERSONAL`] answers.
@@ -432,7 +487,7 @@ impl Starter {
             let [state, offer] = if parts.is_empty() { &n.interview_open } else { &n.interview_rest };
             let state = state.replace("@PARTS@", &parts.join(", "));
             let token = if self.tokens { n.interview_token.as_str() } else { "" };
-            let line = n.interview.trim().replace("@STATE@", &state).replace("@OFFER@", offer).replace("@TOKEN@", token);
+            let line = n.interview.trim().replace("@STATE@", &state).replace("@OFFER@", offer).replace("@NAME@", &n.name).replace("@TOKEN@", token);
             home.extend(format!("{line}\n").into_bytes());
         }
         let mut out = vec![
@@ -461,18 +516,34 @@ impl Starter {
             out.push(("rules/world/RULE.md".into(), rule.into()));
         }
         out.push(("rules/personal/RULE.md".into(), personal));
-        out.push((
-            "resources.jsonl".into(),
-            line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "portrait", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "copy"})),
-        ));
+        let portrait = |owner: &str, path: &str, face: &[u8], what: &str| {
+            line(
+                json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": owner, "owner_type": "person", "kind": "portrait", "path": path, "sha256": crate::txn::sha256(face), "bytes": face.len(), "mime": "image/webp", "description": what, "mode": "copy"}),
+            )
+        };
+        // lines of one moment are in the order of these
+        let mut events: Vec<String> = (0..=FRIENDS.len()).map(|_| util::ulid()).collect();
+        events.sort_unstable();
+        let mut events = events.into_iter();
+        let mut joins = |id: &str, folder: &str, name: &str, aliases: &[String], emoji: &str, role: &str| {
+            line(
+                json!({"date": today, "op": "join", "id": id, "folder": folder, "name": name, "aliases": aliases, "emoji": emoji, "role": role, "rooms": [ROOM.0], "recorded": now, "event": events.next()}),
+            )
+        };
+        let mut pictures = portrait(PERSON.0, &avatar, FACE, &n.name);
+        let mut people = joins(PERSON.0, PERSON.1, &n.name, &n.aliases, "\u{1F431}", &n.role);
+        for (((id, folder, p), (_, face)), (profile, notes)) in self.friends().iter().zip(FRIENDS).zip(t.friend_texts) {
+            let avatar = format!("people/{folder}/avatar.webp");
+            pictures.extend(portrait(id, &avatar, face, &p.name));
+            people.extend(joins(id, folder, &p.name, &p.aliases, &p.emoji, &p.role));
+            out.extend([(format!("people/{folder}/PROFILE.md"), profile.into()), (format!("people/{folder}/NOTES.md"), notes.into()), (avatar, face.to_vec())]);
+        }
+        out.push(("resources.jsonl".into(), pictures));
         out.push((
             "rooms.jsonl".into(),
             line(json!({"date": today, "op": "open", "id": ROOM.0, "folder": ROOM.1, "name": n.room, "purpose": n.purpose, "first": [PERSON.0], "rules": ["records"], "desk": true, "recorded": now, "event": util::ulid()})),
         ));
-        out.push((
-            "people.jsonl".into(),
-            line(json!({"date": today, "op": "join", "id": PERSON.0, "folder": PERSON.1, "name": n.name, "aliases": n.aliases, "emoji": "\u{1F431}", "role": n.role, "rooms": [ROOM.0], "recorded": now, "event": util::ulid()})),
-        ));
+        out.push(("people.jsonl".into(), people));
         out
     }
 }
@@ -520,6 +591,11 @@ mod tests {
         let paths = |l: &str| Starter::new(l).unwrap().files("2026-01-01").into_iter().map(|(p, _)| p).collect::<Vec<_>>();
         for l in languages() {
             assert_eq!(paths(l), paths("en"), "{l}");
+            let mut s = Starter::new(l).unwrap();
+            assert_eq!(s.people().len(), 1);
+            s.friends = true;
+            let all: Vec<String> = s.friends().into_iter().map(|(_, folder, _)| folder).collect();
+            assert_eq!(all, ["0002-bori", "0003-dduktak"], "{l}: the order of FRIENDS");
             assert!(!Starter::new(l).unwrap().config().contains('@'), "{l}: a place that was not filled in");
         }
     }

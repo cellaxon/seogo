@@ -377,8 +377,8 @@ enum Cmd {
         /// What this folder is.
         #[arg(long, value_parser = ["notes", "personas", "wiki"])]
         preset: Option<String>,
-        /// With personas: put in a first person and a first room.
-        #[arg(long, value_parser = ["yes", "no"])]
+        /// With personas, who is in the first room: Seorangi, Bori and Dduktak (all), only Seorangi (one), or nobody and no room (no). yes is the same as all.
+        #[arg(long, value_parser = ["all", "one", "no", "yes"])]
         starter: Option<String>,
         /// Language of the first person.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::languages()))]
@@ -423,7 +423,7 @@ enum Cmd {
         port: Option<u16>,
         /// A pack (a folder or a zip) with people, rooms and a world for the new folder. The first
         /// call only shows what is in it and gives a code; at a terminal it asks.
-        #[arg(long, value_name = "FOLDER|ZIP", conflicts_with_all = ["preset", "starter", "world", "world_name", "world_facts"])]
+        #[arg(long, value_name = "FOLDER|ZIP", conflicts_with_all = ["preset", "world", "world_name", "world_facts"])]
         pack: Option<PathBuf>,
         #[command(flatten)]
         choice: PackChoice,
@@ -883,7 +883,8 @@ fn import_pack(ws: &Workspace, from: PathBuf, choice: seogo::pack::Choice, code:
     use seogo::client::{self, Reach};
     use seogo::pack::import::{Req, TOOL, import};
     // (the server is in another folder)
-    let from = std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let own = from.to_str().is_some_and(|f| f.starts_with(seogo::starter::FRIENDS_PACK));
+    let from = if own { from } else { std::path::absolute(&from).map_err(|e| format!("{}: {e}", from.display()))? };
     let given = code.is_some();
     let mut call = |choice: &seogo::pack::Choice, code: Option<&str>| {
         let r = Req { from: from.clone(), choice: choice.clone(), confirm: code.map(str::to_string) };

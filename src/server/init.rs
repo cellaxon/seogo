@@ -255,21 +255,17 @@ pub(crate) fn read_config(text: &str) -> Result<crate::config::Config, String> {
 /// language.
 pub(crate) fn usual_answers(dir: &Path, o: &InitOptions, language: &str) -> Result<InitAnswers, String> {
     let is = |v: &Option<String>, usual: &str| v.as_deref().is_none_or(|v| v.trim().eq_ignore_ascii_case(usual));
-    if !is(&o.preset, "personas") || !(is(&o.starter, "yes") || is(&o.starter, "y")) {
-        return Err("a pack has people, so the folder is one for people with its first person: leave out --preset and --starter".into());
+    let who = who(o.starter.as_deref().unwrap_or("all"))?;
+    if !is(&o.preset, "personas") || who == "no" {
+        return Err("a pack has people, so the folder is one for people with its first person: leave out --preset, and --starter no".into());
     }
     if [&o.world, &o.world_name, &o.world_facts].iter().any(|v| v.is_some()) {
         return Err("the world is the one of the pack: leave out --world, --world-name and --world-facts".into());
     }
     let some = |v: &Option<String>, usual: &str| v.clone().or_else(|| Some(usual.into()));
     let language = starter::language(language).unwrap_or_else(|| crate::summary::text::language(crate::pc::language().as_deref()));
-    let o = InitOptions {
-        preset: Some("personas".into()),
-        starter: Some("yes".into()),
-        lang: some(&o.lang, language),
-        access: some(&o.access, "full"),
-        ..o.clone()
-    };
+    let o =
+        InitOptions { preset: Some("personas".into()), starter: Some(who.into()), lang: some(&o.lang, language), access: some(&o.access, "full"), ..o.clone() };
     let (mut nothing, mut nowhere) = (std::io::empty(), std::io::sink());
     init_answers(dir, &o, &mut Questions { input: &mut nothing, output: &mut nowhere, ended: false, pack: None })
 }
@@ -279,6 +275,7 @@ fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> R
     let s = a.starter.as_ref().ok_or("a folder for a pack has people")?;
     let yes = |v: bool| Some(if v { "yes" } else { "no" }.to_string());
     let options = InitOptions {
+        starter: Some(if s.friends { "all" } else { "one" }.into()),
         lang: Some(s.language().into()),
         access: Some(a.access.clone()),
         personal: s.settled[2].then(|| s.personal.to_string()),
@@ -430,7 +427,7 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
     let there = starter::in_the_way(dir);
     if !there.is_empty() {
         let why = format!("a first person needs a folder without {}", there.join(", "));
-        if o.starter.as_deref().is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "yes" | "y")) {
+        if o.starter.as_deref().is_some_and(|v| who(v).is_ok_and(|w| w != "no")) {
             return Err(why);
         }
         q.say(&format!("No first person is put in: {why}."));
@@ -438,9 +435,22 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
     }
     let known: Vec<&str> = starter::languages().collect();
     let default = crate::summary::text::language(crate::pc::language().as_deref());
-    let s = q.until(&o.lang, &format!("Language of the first person: {}", known.join(" | ")), default, |a| Starter::new(&a))?;
-    let want = q.yes(&o.starter, &format!("Put in {}, a librarian cat who shows you around, with a first room and its rules?", s.name()), "yes")?;
-    Ok(want.then_some(s))
+    let mut s = q.until(&o.lang, &format!("Language of the first person: {}", known.join(" | ")), default, |a| Starter::new(&a))?;
+    if o.starter.is_none() {
+        q.say(s.who());
+    }
+    let want = q.until(&o.starter, &starter::WHO.join(" | "), "all", |a| who(&a))?;
+    s.friends = want == "all";
+    Ok((want != "no").then_some(s))
+}
+
+/// Whom an answer puts in, one of [`starter::WHO`]. The question was one for yes or no before.
+fn who(answer: &str) -> Result<&'static str, String> {
+    match answer.trim().to_lowercase().as_str() {
+        "yes" | "y" => Ok("all"),
+        "n" => Ok("no"),
+        a => starter::WHO.into_iter().find(|w| *w == a).ok_or_else(|| format!("answer {}, not {answer:?}", starter::WHO.join(", "))),
+    }
 }
 
 /// The world, the user and the personal details. A conversation can settle all
@@ -589,7 +599,7 @@ fn init_write(dir: &Path, a: &InitAnswers, config: &str, files: &[(String, Vec<u
         for (rel, data) in files {
             new.file(dir, rel, data)?;
         }
-        said.push(format!("wrote {}, the first room and the rules ({} files in people, rooms, rules and templates)", s.name(), files.len()));
+        said.push(format!("wrote {}, the first room and the rules ({} files in people, rooms, rules and templates)", s.people().join(", "), files.len()));
     }
     let setup = dir.join(crate::setup::SETUP_FILE);
     if setup.exists() {

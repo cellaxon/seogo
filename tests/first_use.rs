@@ -175,7 +175,7 @@ fn starter(lang: &str) -> server::InitOptions {
     let some = |s: &str| Some(s.to_string());
     server::InitOptions {
         preset: some("personas"),
-        starter: some("yes"),
+        starter: some("one"),
         lang: some(lang),
         access: some("full"),
         personal: some("invent"),

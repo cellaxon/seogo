@@ -32,6 +32,7 @@ pub const TOPICS: &[&str] = &[
     "private",
     "personal",
     "photos",
+    "faces",
     "keeper",
     "care",
     "nightly",
@@ -83,7 +84,12 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
             // the rights and the tokens of rooms go by the name
             let rights = if topic == "room" && !cfg.permissions.rooms.is_empty() { format!(" {}", say(l, "change.room-rights", &[])) } else { String::new() };
             let renamed = say(l, &format!("change.{topic}"), &[("rights", &rights)]);
-            format!("{}\n\n{}", create(&cfg, l, topic), change(&cfg, l, topic, &renamed))
+            let friends = if topic == "person" && cfg.write.enabled {
+                format!("\n\n{}", say(l, "person.friends", &[("pack", &format!("{}{l}", crate::starter::FRIENDS_PACK))]))
+            } else {
+                String::new()
+            };
+            format!("{}{friends}\n\n{}", create(&cfg, l, topic), change(&cfg, l, topic, &renamed))
         }
         "where" => places(ws, l)?,
         "members" => members(&*ws.config()?, l),
@@ -95,6 +101,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "world" => world(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "photos" => photos(ws, l)?,
+        "faces" => faces(ws, l)?,
         "care" => say(l, "care", &[("version", crate::util::version())]),
         t => say(l, t, &[]),
     };
@@ -110,7 +117,7 @@ fn remembers(cfg: &Config) -> bool {
 /// Whether the writes of this topic need the room and its token.
 fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
-        "person" | "room" | "members" | "rules" | "keeper" | "photos" => cfg.write.enabled,
+        "person" | "room" | "members" | "rules" | "keeper" | "photos" | "faces" => cfg.write.enabled,
         "memory" => remembers(cfg),
         "private" | "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
         _ => false,
@@ -559,6 +566,57 @@ fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
         None => say(l, "personal.no-rules", &[]),
     };
     Ok(say(l, "rules", &[("person", &person), ("common", &common), ("attached", &attached), ("new", &new)]))
+}
+
+/// The faces above the answers: how it is now, and how to turn them off and on.
+fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let (Some(t), Some(room)) = (person_type(cfg), room_type(cfg)) else { return Ok(say(l, "no-type", &[])) };
+    let cases = room_cases(cfg);
+    let (ty, how) = rule_type(cfg, &cases, l);
+    let every: std::collections::BTreeSet<&String> = cases.iter().flat_map(|c| &c.rules).collect();
+    let texts =
+        |id: &str| ty.and_then(|t| g.node(&t.name, id)).map(|i| g.nodes[i].docs.iter().map(|d| d.text().to_string()).collect::<String>()).unwrap_or_default();
+    // (the order of the list: `common` comes before the others in a new folder)
+    let marked = every.iter().find(|id| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| texts(id).contains(m)));
+    let on = marked.is_some_and(|id| crate::faces::wanted(&texts(id), ""));
+    let rule = marked.or_else(|| every.iter().find(|id| ***id == "common")).or(every.first()).map(|id| id.to_string());
+    let differ: Vec<String> = g
+        .of_type(&room.name)
+        .filter(|(_, n)| persona::working(cfg, n))
+        .filter(|(_, n)| n.docs.iter().any(|d| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| d.text().contains(m))))
+        .map(|(i, n)| {
+            let on = n.docs.iter().any(|d| crate::faces::wanted("", &d.text()));
+            format!("{}: {}", persona::names(g, &[i]), say(l, if on { "faces.on" } else { "faces.off" }, &[]))
+        })
+        .collect();
+    let have = crate::faces::portraits(cfg, g);
+    let with = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && have.contains_key(&(n.ty.clone(), n.id.clone()))).count();
+    let tool = cfg.write.enabled && cfg.write.docs.get(&room.name).is_some_and(|d| !d.is_empty());
+    let of_room = if tool {
+        say(l, "rules.tool", &[("type", &room.name), ("docs", &quoted(cfg.write.docs[&room.name].clone()))])
+    } else {
+        say(l, "rules.file", &[("where", &files_of(room))])
+    };
+    let every_room = match &rule {
+        Some(id) => say(l, "faces.rule", &[("name", id), ("how", &how)]),
+        None => say(l, "faces.no-rule", &[]),
+    };
+    let differ = if differ.is_empty() { "-".to_string() } else { differ.join("; ") };
+    Ok(say(
+        l,
+        "faces",
+        &[
+            ("now", &say(l, if on { "faces.on" } else { "faces.off" }, &[])),
+            ("differ", &differ),
+            ("n", &with.to_string()),
+            ("every", &every_room),
+            ("room", &of_room),
+            ("mark", crate::faces::MARK),
+            ("nomark", crate::faces::OFF),
+        ],
+    ))
 }
 
 /// The keeper's label, when somebody is chosen and works now.

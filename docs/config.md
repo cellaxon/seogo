@@ -695,10 +695,12 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
   made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
   samples for a folder that is in use already.
+- `--starter` says who is in the first room: `all` (Seorangi, Bori and Dduktak, the proposed answer; `yes` is the same), `one` (only Seorangi) or `no`. Seorangi answers when nobody is called, keeps the folder and offers the interview.
+  A folder without the two gets them with `seogo pack import seogo:friends-en --set bori.rooms=01 --set dduktak.rooms=01` (`friends-ko`: in Korean), or say "put Bori and Dduktak in too".
 - The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
   you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
-  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  `seogo init --preset personas --starter all --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
 - Somebody else's world, people and rooms can come in as a [pack](#a-pack-of-somebody-else).
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
@@ -746,6 +748,16 @@ A new folder is made beside its place, checked as `seogo check` does it, and the
 with `init` also the other options, but not those about the world. Its place has to be free or an empty folder, and not in another seogo folder.
 
 When a server runs for the folder, the command hands the work to it. It has to be of this version: restart it after an upgrade.
+
+#### Faces above the answers
+
+A person can answer with their small picture above the name label. The room card has a line for each speaker with a [portrait](#resources), `![](<path of the small picture>)`, ready to be copied.
+
+- It is on where the text of a rule that the room gets, or the document of the room, has the comment `<!-- seogo:faces -->`, and off where it has `<!-- seogo:no-faces -->`. The room counts before the rules. New folders have the
+  first one in the rule `common`; a folder from before has none, so nothing changes there until somebody adds it.
+- In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every PC and every new chat follows them.
+- Only chats that show pictures get them: the text that `seogo setup --connect` writes for a bot says that its chats do. An agent without that sentence leaves the line out. A bot from before gets the sentence with the next `seogo setup --apply`.
+- seogo makes the picture (160 x 160, webp) on each PC in `.seogo/local/faces/`, which git does not get. Somebody without a portrait, or with one that cannot be read, has only the label. When this PC has chosen other pictures for its panel (`--panel-picture`), the card has those.
 
 #### The keeper
 

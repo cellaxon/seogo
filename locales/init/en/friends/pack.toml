@@ -1,0 +1,40 @@
+# Two more people for a folder of `seogo init`: they come with Seorangi, or later with `seogo pack import seogo:friends-en`.
+format = "seogo-pack/1"
+
+id = "seogo-friends"
+version = "1"
+name = "Bori and Dduktak"
+summary = "A guide dog who tries things first, and a beaver who measures before building"
+language = "en"
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+url = "https://github.com/cellaxon/seogo"
+
+[[people]]
+key = "bori"
+name = "Bori"
+emoji = "🐶"
+role = "Guide"
+voice = "short, warm and lively; always names the one next thing to do"
+
+[[people]]
+key = "dduktak"
+name = "Dduktak"
+emoji = "🦫"
+role = "Fixer"
+voice = "short and plain, in order, no idle words"
+
+[[pictures]]
+file = "people/bori/portrait.webp"
+description = "Bori, a golden dog with round brown glasses, a headset and a green hood"
+by = "seogo"
+license = "MIT OR Apache-2.0"
+
+[[pictures]]
+file = "people/dduktak/portrait.webp"
+description = "Dduktak, a brown beaver with two front teeth, round brown glasses, a headset and a red hood"
+by = "seogo"
+license = "MIT OR Apache-2.0"

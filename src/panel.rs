@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::graph::{Graph, Node};
 use crate::store::Workspace;
 use crate::summary::text;
-use crate::{client, persona, server, util};
+use crate::{client, faces, persona, server, util};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -37,15 +37,6 @@ const MOST_BYTES: usize = 700_000;
 
 /// A picture up to this size is given as it is.
 const AS_IT_IS: u64 = 200_000;
-
-/// The side of a picture that was made smaller.
-const SIDE: u32 = 96;
-
-/// Largest file that is made smaller.
-const MOST_FILE: u64 = 64 << 20;
-
-/// Most small pictures kept on this PC.
-const MOST_KEPT: usize = 2_000;
 
 /// What a person chose for the panel, as far as the list depends on it.
 #[derive(Debug, Default, Clone)]
@@ -135,7 +126,7 @@ pub(crate) fn rooms(cfg: &Config, g: &Graph) -> Vec<Room> {
 }
 
 /// `{field}` in a template becomes the field of the node. None: one of them is empty.
-fn filled(template: &str, n: &Node) -> Option<String> {
+pub(crate) fn filled(template: &str, n: &Node) -> Option<String> {
     let mut out = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
@@ -164,21 +155,6 @@ fn letter(cfg: &Config, n: &Node) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
-/// The registered portrait of everybody who has one, by the id of the person.
-fn portraits(cfg: &Config, g: &Graph) -> BTreeMap<(String, String), String> {
-    let mut out = BTreeMap::new();
-    let Some(rc) = &cfg.resources else { return out };
-    for t in persona::types(cfg) {
-        let Some(kind) = crate::guide::portrait(cfg, &t) else { continue };
-        for (_, n) in g.of_type(&rc.node_type) {
-            if n.get_str("status") == "active" && n.get_str("kind") == kind.name && n.get_str("owner_type") == t {
-                out.insert((t.clone(), n.get_str("owner")), n.get_str("path"));
-            }
-        }
-    }
-    out
-}
-
 /// Everybody who works now and every room, as JSON. `files`: with the path of each
 /// picture in the workspace, for the command; [`show`] takes them out again.
 pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
@@ -186,7 +162,7 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
     let (cfg, g) = (&s.cfg, &s.graph);
     let all = working(cfg, g);
     let rooms = rooms(cfg, g);
-    let portraits = if want.picture.is_none() { portraits(cfg, g) } else { BTreeMap::new() };
+    let portraits = if want.picture.is_none() { faces::portraits(cfg, g) } else { BTreeMap::new() };
     let mut first: BTreeMap<usize, &str> = BTreeMap::new();
     for r in &rooms {
         for i in &r.people {
@@ -211,7 +187,7 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
             None => portraits.get(&(n.ty.clone(), n.id.clone())).cloned(),
         };
         let mut v = json!({"id": n.id, "name": one_line(&n.label), "line": line, "letter": letter(cfg, n), "group": one_line(&group(i, n))});
-        if let Some(f) = file.filter(|f| picture(&ws.root, f).is_some()) {
+        if let Some(f) = file.filter(|f| faces::file(&ws.root, f).is_some()) {
             v["file"] = json!(f);
         }
         v
@@ -233,13 +209,13 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
 pub(crate) fn first_portrait(root: &Path, cfg: &Config, g: &Graph, room: &str) -> Option<(String, PathBuf)> {
     let i = *rooms(cfg, g).iter().find(|r| r.id == room)?.people.first()?;
     let n = &g.nodes[i];
-    let file = picture(root, portraits(cfg, g).get(&(n.ty.clone(), n.id.clone()))?)?;
+    let file = faces::file(root, faces::portraits(cfg, g).get(&(n.ty.clone(), n.id.clone()))?)?;
     Some((call::written_name(cfg, n).unwrap_or_else(|| one_line(&n.label)), file))
 }
 
-/// The file of a picture, when it is a file of the workspace.
-fn picture(root: &Path, rel: &str) -> Option<PathBuf> {
-    crate::catalog::inside(root, rel).filter(|p| p.is_file())
+/// Where the pictures of the panel on this PC are, when somebody chose that.
+pub(crate) fn picture_of(root: &Path) -> Option<String> {
+    install::chosen(root).ok()?.want().picture
 }
 
 /// What the server of the workspace knows, else what the files say. True: the server answered.
@@ -324,10 +300,10 @@ fn mime(b: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// The picture of a file as the panel gets it: as it is, or a small one, which is
-/// kept in the state folder of this PC. None: there is none that can be shown.
+/// The picture of a file as the panel gets it: as it is, or a small one ([`faces`]).
+/// None: there is none that can be shown.
 fn face(root: &Path, rel: &str) -> Option<(&'static str, Vec<u8>)> {
-    let p = picture(root, rel)?;
+    let p = faces::file(root, rel)?;
     let about = std::fs::metadata(&p).ok()?;
     let as_it_is = |most: u64| {
         let b = (about.len() <= most).then(|| std::fs::read(&p).ok()).flatten()?;
@@ -336,41 +312,8 @@ fn face(root: &Path, rel: &str) -> Option<(&'static str, Vec<u8>)> {
     if about.len() <= AS_IT_IS {
         return as_it_is(AS_IT_IS);
     }
-    // (a webp of others is not decoded by seogo: a big one is given while it fits)
-    small(root, rel, &p, &about).map(|b| ("image/webp", b)).or_else(|| as_it_is(MOST_BYTES as u64))
-}
-
-fn small(root: &Path, rel: &str, p: &Path, about: &std::fs::Metadata) -> Option<Vec<u8>> {
-    if about.len() > MOST_FILE {
-        return None;
-    }
-    let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
-    let kept = dir.join(format!("{}.webp", &crate::txn::sha256(format!("{SIDE} {rel} {} {changed}", about.len()).as_bytes())[..32]));
-    if let Ok(b) = std::fs::read(&kept) {
-        // (an empty one: this file cannot be made smaller, which need not be tried each time)
-        return (!b.is_empty()).then_some(b);
-    }
-    tidy(&dir);
-    let new = dir.join(format!("{}.new", util::ulid()));
-    let made = crate::convert::small(p, &new, SIDE, MOST_FILE).and_then(|()| std::fs::read(&new).map_err(|e| e.to_string()));
-    let _ = std::fs::remove_file(&new);
-    let b = made.unwrap_or_default();
-    let _ = util::replace_file(&kept, &b);
-    (!b.is_empty()).then_some(b)
-}
-
-/// Make room for another small picture: they can all be made again.
-fn tidy(dir: &Path) {
-    let files = || std::fs::read_dir(dir).into_iter().flatten().flatten();
-    if files().count() < MOST_KEPT {
-        return;
-    }
-    let mut all: Vec<_> = files().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
-    all.sort();
-    for (_, p) in all.iter().take(MOST_KEPT / 4) {
-        let _ = std::fs::remove_file(p);
-    }
+    let small = faces::small(root, rel).and_then(|p| std::fs::read(p).ok());
+    small.map(|b| ("image/webp", b)).or_else(|| as_it_is(MOST_BYTES as u64))
 }
 
 /// `seogo panel faces`: the pictures of these people as far as they fit into one

@@ -1,0 +1,40 @@
+# Two more people for a folder of `seogo init`: they come with Seorangi, or later with `seogo pack import seogo:friends-ko`.
+format = "seogo-pack/1"
+
+id = "seogo-friends"
+version = "1"
+name = "보리와 뚝딱"
+summary = "먼저 뛰어나가 보는 길잡이 강아지와, 만들기 전에 꼭 재 보는 비버"
+language = "ko"
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+url = "https://github.com/cellaxon/seogo"
+
+[[people]]
+key = "bori"
+name = "보리"
+emoji = "🐶"
+role = "길잡이"
+voice = "밝은 해요체, 짧게, 다음에 할 한 가지를 꼭 말함"
+
+[[people]]
+key = "dduktak"
+name = "뚝딱"
+emoji = "🦫"
+role = "수리공"
+voice = "짧은 합니다체, 군말 없이 순서대로"
+
+[[pictures]]
+file = "people/bori/portrait.webp"
+description = "보리. 금빛 털에 둥근 갈색 안경, 헤드셋, 초록 후드를 쓴 강아지"
+by = "seogo"
+license = "MIT OR Apache-2.0"
+
+[[pictures]]
+file = "people/dduktak/portrait.webp"
+description = "뚝딱. 갈색 털에 앞니 둘, 둥근 갈색 안경, 헤드셋, 붉은 후드를 쓴 비버"
+by = "seogo"
+license = "MIT OR Apache-2.0"

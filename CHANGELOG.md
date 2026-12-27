@@ -13,7 +13,12 @@ In development; it reports itself as `0.6.0-dev`.
   `workspace_undo` takes all of it back ([how](docs/config.md#a-pack-of-somebody-else)).
 - **New: `seogo pack check <folder or zip>`** looks through a pack before anybody uses it: hidden characters, secrets, programs, tricks in a zip, and lines that a person should read. It changes
   nothing. `--text <file>` writes everything that an AI would read into one file.
-- The worlds that `seogo init` offers are packs now. What `init` writes stays the same.
+- **New: faces.** In an Orca chat a person answers with their small picture above the name label. New folders have it from the start; say "leave the faces out", for all rooms or for one, and it stops. A folder from before stays as it is until
+  you ask for it, and a bot that is connected already gets the sentence it needs with the next `seogo setup --apply` ([how](docs/config.md#faces-above-the-answers)).
+- **New: Bori and Dduktak.** A new folder has two more people beside Seorangi: a dog who tries things first and a beaver who measures before building, so a question to everyone gets three opinions. When nobody is called Seorangi answers as before.
+  `seogo init --starter` takes `all` (proposed), `one` (only Seorangi) or `no`; **`yes` now means `all`**, so the next person of such a folder is number 0004. A folder from before gets them only when you ask (`seogo guide person`).
+- **Changed:** the side panel shows a large portrait as a square of 160 pixels, also one that is a webp.
+- The worlds that `seogo init` offers are packs now. What they bring stays the same.
 - **Changed:** a new file gets no name that Windows cannot have (with `< > " | ? *` in it, or `COM` or `LPT` with a small digit), also on Linux and macOS. What is there already is left alone.
 - **Fixed:** `seogo migrate --merge` no longer lists an entry under `deleted_elsewhere` ("still here") that was deleted for good in the target too and only had its file left.
 

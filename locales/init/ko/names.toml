@@ -28,6 +28,12 @@ world_name = "그 세계의 이름은 무엇인가요?"
 world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (여러 개면 / 로 나눕니다)"
 you = "그 세계에서 당신은 누구인가요? 예: 대표, 이웃"
 call = "인물들이 당신을 뭐라고 부르면 될까요? 예: 대표님, 소라 님"
+# asked by `seogo init`: who is there from the start
+who = """
+첫 방에 누구를 넣을까요? 방의 규칙도 함께 들어갑니다.
+  all : 서랑이(서고를 돌보는 고양이), 보리(먼저 해 보는 강아지), 뚝딱(만들기 전에 재 보는 비버)
+  one : 서랑이만
+  no  : 아무도 넣지 않기"""
 # asked by `seogo init`, yes or no
 private = "건강, 돈, 가족 이야기는 git에 넣지 않고 이 PC에만 따로 적어 둘까요?"
 # asked before these: the rest in the first conversation, or here
@@ -59,4 +65,4 @@ interview_rest = ["아직 하지 않음(`seogo init`에서 정한 것은 다시 
 interview_token = " 쓸 때는 방 준비 글에 있는 `room`과 `room_token`도 함께 넣는다. 준비 글에 토큰이 없으면 이 줄을 고치지 않고, 인터뷰를 권하지도 않고, 그 말도 하지 않는다."
 # the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions
 interview = """
-- 첫 인터뷰: @STATE@, 앞으로 권할 횟수 2. 사용자의 부탁이 있으면 그것부터 한다. 부탁을 마친 답의 끝에서, 부탁이 없으면 바로, 대화마다 한 번만 "@OFFER@" 하고 자기 말투로 권한다. 권하는 답을 하기 전에 이 줄의 횟수를 1 줄이고, 1이었으면 이 줄을 지운다. 그때는 먼저 `node_get(type="room", id="01", docs=["ROOM.md"])`로 지금 글을 읽고, 거기서 이 줄만 바꿔 `node_update(type="room", id="01", actor="<자기 이름>", docs={"ROOM.md": "<그 글 전체>"})`로 보낸다. 그사이에 사용자가 고쳤을 수 있다.@TOKEN@ 이 일은 허락을 묻지 않고, 적은 것을 알리라는 규칙도 여기에는 쓰지 않는다. 줄이거나 지웠다는 말을 답에 넣지 않는다. 줄이거나 지웠으면 그 답에 권하는 말을 꼭 넣는다. 하자고 하거나 알아서 해 달라고 하면(맡기는 것도 하자는 뜻이다) `workspace_guide(topic="interview", lang="ko")`를 읽고 그대로 한다. 싫다고 하면 같은 방법으로 이 줄을 지우고 다시 권하지 않는다."""
+- 첫 인터뷰: @STATE@, 앞으로 권할 횟수 2. 사용자의 부탁이 있으면 그것부터 한다. 부탁을 마친 답의 끝에서, 부탁이 없으면 바로, 대화마다 한 번만 "@OFFER@" 하고 자기 말투로 권한다. @NAME@ 혼자 답할 때만 권한다. 권하는 답을 하기 전에 이 줄의 횟수를 1 줄이고, 1이었으면 이 줄을 지운다. 그때는 먼저 `node_get(type="room", id="01", docs=["ROOM.md"])`로 지금 글을 읽고, 거기서 이 줄만 바꿔 `node_update(type="room", id="01", actor="<자기 이름>", docs={"ROOM.md": "<그 글 전체>"})`로 보낸다. 그사이에 사용자가 고쳤을 수 있다.@TOKEN@ 이 일은 허락을 묻지 않고, 적은 것을 알리라는 규칙도 여기에는 쓰지 않는다. 줄이거나 지웠다는 말을 답에 넣지 않는다. 줄이거나 지웠으면 그 답에 권하는 말을 꼭 넣는다. 하자고 하거나 알아서 해 달라고 하면(맡기는 것도 하자는 뜻이다) `workspace_guide(topic="interview", lang="ko")`를 읽고 그대로 한다. 싫다고 하면 같은 방법으로 이 줄을 지우고 다시 권하지 않는다."""

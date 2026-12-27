@@ -71,6 +71,7 @@ Nothing is missing. Ask what the user wants to do.
 - `private`: what stays on this PC and out of git
 - `personal`: when a person is asked something about themselves that is not written down
 - `photos`: portraits, references and other pictures of people
+- `faces`: the small picture above an answer, turning it off and on
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
@@ -192,6 +193,8 @@ This folder has no place for a world yet, and no tool makes one. When the user w
 4. Show the name, the role and the card, and ask whether that is right. Change what the user wants and show it again.
 5. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
 6. Ask in which rooms they should be. This workspace's rooms show how that is written: do it the same way, after a yes.
+<!-- person.friends -->
+**Bori and Dduktak**, the dog and the beaver who come with a new folder, can come later too. Run `seogo pack import {pack} --set bori.rooms=<id of a room> --set dduktak.rooms=<id of a room>` in this folder (`--without bori` or `--without dduktak` for only one of them). It changes nothing yet: say who would come and into which room, and after a yes run it again with `--confirm <code>`.
 <!-- room -->
 ## Add a room
 
@@ -454,6 +457,31 @@ When the rules that every room gets say nothing of pictures, offer one time to a
 **"Keep this photo"**, also one from the chat: look at it once, then one call of `resource_register` with the person's `id`, `kind="{photo}"`, `source` = the file, `text` = what it shows, `checked=true`, and `fields` for the scene. seogo makes a smaller copy, gives it a name and a folder and registers it. Ask only when you do not know who it is. Several at once go into `pictures`, up to 20. The original stays where it is; do not say that it can be deleted. When the answer has `removed_before`, tell the reason and ask before you bring it back.
 <!-- photos.keep-off -->
 **"Keep this photo"** in one call needs a place for new files. When the user asks for that, show this first and add it after a yes: `store = "{store}"` in the kind `{photo}` of `seogo.toml`. Then ask for this topic again.
+<!-- faces -->
+## The face above an answer
+
+- Every room: {now}
+- Rooms that say something else: {differ}
+- People with a portrait: {n}
+
+A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label.
+
+What the user asks for decides; ask back only when it is not clear whether they mean one room or all. Such a request is the yes: do it at once, say in one line what changed, and leave the face out of (or put it into) your answers from this one on.
+
+- **"Leave the faces out"**: every room. {every} In the line about faces put `{nomark}` in the place of `{mark}`, and let the line say that answers have no faces. Take the lines that say something else out of the rooms above.
+- **"Not in this room"**: put this line into the document of the room, or change the one about faces: `- Faces: none in this room {nomark}`. {room}
+- **"Put them back"**: in the same place `{mark}` instead of `{nomark}`. When only this room was off, take its line out.
+- **A folder that never had them** has no such line. When the user wants them, add it to the rule for every room: `- Faces: where your own instructions say that the chat shows pictures, the picture line that the room card has for the one who speaks stands directly above the name label. When the user does not want the faces, or wants them back: workspace_guide(topic="faces") {mark}`. A rule or a room that says that an answer begins with the name label wins: show that line to the user and offer to add "only a face from the room card stands above it".
+
+Send the whole text with only that line changed. Then prepare the room again: the card has the lines, or has none any more. When it has them and this chat shows pictures, but your instructions do not say so, the bot was connected before seogo had faces: `seogo setup` shows the new text for it (topic `connect`).
+<!-- faces.on -->
+with faces
+<!-- faces.off -->
+without faces
+<!-- faces.rule -->
+The rule is `{name}`. {how}
+<!-- faces.no-rule -->
+No rule is set for every room here, so do it in each room.
 <!-- photos.settings -->
 ## Pictures of people
 

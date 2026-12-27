@@ -54,21 +54,22 @@ fn what_is_in_the_folder() {
     assert_eq!(v["people"], first["would_make"]["people"]);
     assert_eq!(pc.there(), ["village"]);
     pc.check("village");
+    // (the pictures of the first three are not from the pack)
     let (people, rooms, pictures) = (lines(&pc.text("people.jsonl")), lines(&pc.text("rooms.jsonl")), lines(&pc.text("resources.jsonl")));
     let folders = |all: &[Value]| all.iter().map(|l| l["folder"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(folders(&people), ["0001-guide", "0002-person", "0003-person"], "no name of a pack is in a path");
+    assert_eq!(folders(&people), ["0001-guide", "0002-bori", "0003-dduktak", "0004-person", "0005-person"], "no name of a pack is in a path");
     assert_eq!(folders(&rooms), ["01-home", "02-room", "03-room"]);
     for l in people.iter().chain(&rooms) {
         let from = &l["_from_pack"];
-        if ["0001", "01"].contains(&l["id"].as_str().unwrap()) {
+        if ["0001", "0002", "0003", "01"].contains(&l["id"].as_str().unwrap()) {
             assert!(from.is_null());
             continue;
         }
         assert_eq!((from["id"].as_str(), from["author"].as_str(), from["language"].as_str()), (Some("tidewater-lane"), Some("Little Lighthouse"), Some("en")));
         assert!(from["key"].is_string() && from["version"] == "1" && from["fingerprint"] == first["pack"]["fingerprint"], "{from}");
     }
-    assert_eq!(pictures[1]["_from_pack"]["by"], "Little Lighthouse");
-    assert!(pc.at("w/village").join(pictures[1]["path"].as_str().unwrap()).exists());
+    assert_eq!(pictures[3]["_from_pack"]["by"], "Little Lighthouse");
+    assert!(pc.at("w/village").join(pictures[3]["path"].as_str().unwrap()).exists());
     // a rule is seogo's: what the pack says about its world is only in the memories
     let rules: String = ["common", "personal", "records", "talk", "work", "world"].iter().map(|r| pc.text(&format!("rules/{r}/RULE.md"))).collect();
     let settings = pc.text("seogo.toml") + &pc.text(".seogo/setup.toml");
@@ -105,7 +106,7 @@ fn the_code_is_for_what_was_shown() {
     assert_eq!(with(&FITS)["ok"], true);
     assert_eq!(pc.there(), ["village"]);
     pc.check("village");
-    assert!(pc.text("people/0002-person/NOTES.md").contains("rye"));
+    assert!(pc.text("people/0004-person/NOTES.md").contains("rye"));
     std::fs::remove_dir_all(pc.at("w/village")).unwrap();
     let again = pc.import(&[&FITS[..], &["--confirm", code]].concat()).unwrap_err();
     assert!(again.contains("no pending approval"), "{again}");

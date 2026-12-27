@@ -144,7 +144,7 @@ impl Fx {
         let some = |s: &str| Some(s.to_string());
         let o = server::InitOptions {
             preset: some("personas"),
-            starter: some("yes"),
+            starter: some("one"),
             lang: some("en"),
             access: some("full"),
             personal: some("ask"),

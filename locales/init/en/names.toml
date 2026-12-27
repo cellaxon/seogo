@@ -28,6 +28,12 @@ world_name = "What is it called?"
 world_facts = "What must everybody know about it? (put / between several facts)"
 you = "Who are you in it? e.g. the owner, a neighbour"
 call = "What should they call you? e.g. Boss, Sora"
+# asked by `seogo init`: who is there from the start
+who = """
+Who shall be in the first room, with its rules?
+  all : Seorangi (a cat who keeps this library), Bori (a dog who tries things first) and Dduktak (a beaver who measures before building)
+  one : only Seorangi
+  no  : nobody"""
 # asked by `seogo init`, yes or no
 private = "Health, money, family matters: shall what you say about them be written down on this PC only, outside git?"
 # asked before these: the rest in the first conversation, or here
@@ -59,4 +65,4 @@ interview_rest = ["not done yet, but what `seogo init` settled (@PARTS@) is not 
 interview_token = " With `node_update` also give the `room` and the `room_token` that the preparation of this room holds, too. When it holds no token, change nothing, do not offer the interview, and say nothing about that."
 # the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions
 interview = """
-- First interview: @STATE@, offers left: 2. What the user asks for comes first. At the end of the answer that finishes it, or at once when nothing was asked, offer it in your own voice, once per conversation: "@OFFER@" Before the answer with the offer, take 1 off the number in this line; when it was 1, remove the line. For that read the text as it is right now with `node_get(type="room", id="01", docs=["ROOM.md"])`, change nothing in it but this line, and send it whole with `node_update(type="room", id="01", actor="<your name>", docs={"ROOM.md": "<that text>"})`: the user may have changed it since you read it.@TOKEN@ Do not ask for permission for that, and the rule to say what you wrote down does not count here: the answer does not mention it. Once the number went down, that answer must have the offer in it. After a yes, and also when the user leaves it all to you (that is a yes too), read `workspace_guide(topic="interview", lang="en")` and do as it says. After a no remove this line in the same way and do not offer it again."""
+- First interview: @STATE@, offers left: 2. What the user asks for comes first. At the end of the answer that finishes it, or at once when nothing was asked, offer it in your own voice, once per conversation, and only when @NAME@ answers alone: "@OFFER@" Before the answer with the offer, take 1 off the number in this line; when it was 1, remove the line. For that read the text as it is right now with `node_get(type="room", id="01", docs=["ROOM.md"])`, change nothing in it but this line, and send it whole with `node_update(type="room", id="01", actor="<your name>", docs={"ROOM.md": "<that text>"})`: the user may have changed it since you read it.@TOKEN@ Do not ask for permission for that, and the rule to say what you wrote down does not count here: the answer does not mention it. Once the number went down, that answer must have the offer in it. After a yes, and also when the user leaves it all to you (that is a yes too), read `workspace_guide(topic="interview", lang="en")` and do as it says. After a no remove this line in the same way and do not offer it again."""
