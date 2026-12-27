@@ -8,7 +8,7 @@
 
 use seogo::client::{self, Caller, Reach};
 use seogo::fail::Kind;
-use seogo::requests::{self, Request, Start};
+use seogo::requests::{self, Once, Request};
 use seogo::server::{self, Seogo};
 use seogo::store::Workspace;
 use seogo::{pending, perms, tools, util, writer};
@@ -133,40 +133,30 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
     if a.dry_run {
         return Ok((0, plan(ws, a)?));
     }
-    let ticket = match requests::start(ws, &request) {
-        Ok(Start::Done(answer)) => return Ok((0, serde_json::from_str(&answer).map_err(|e| e.to_string())?)),
-        Ok(Start::Run(t)) => t,
+    // every check first (a refused entry is never queued)
+    let mut checked = false;
+    let done = requests::once(ws, &request, |day| {
+        let planned = plan(ws, a)?;
+        checked = true;
+        if planned.get("duplicate").is_some() {
+            return Ok(planned.to_string());
+        }
+        let owner = planned["would_add"]["owner"].as_str().unwrap_or_default();
+        let wait = Duration::from_secs(a.lock_wait);
+        let until = Instant::now() + wait;
+        seogo::accept::settled(ws, wait)?;
+        let _writer = writer::hold(&ws.root, wait)?;
+        tools::memory_lock_free(ws, owner, until.saturating_duration_since(Instant::now()))?;
+        add(ws, a, Some(a.date.as_deref().unwrap_or(day)), Some(&caller)).map(|v| v.to_string())
+    });
+    let text = match done {
+        Ok(Once::Before(text) | Once::Now { said: Ok(_), text }) => text,
+        Ok(Once::Now { said: Err(e), .. }) => return if checked { queue(ws, a, &request, &e) } else { Err(e) },
         // the number cannot be recorded: the state folder cannot be written
         Err(e) if e.is(Kind::NotAccepted) => return queue(ws, a, &request, &e.text),
         Err(e) => return Err(e.text),
     };
-    // every check first (a refused entry is never queued)
-    let planned = match plan(ws, a) {
-        Ok(p) => p,
-        Err(e) => {
-            ticket.finish(true, "");
-            return Err(e);
-        }
-    };
-    let done = |t: requests::Ticket, v: &Value| serde_json::from_str(&t.finish(false, &v.to_string())).map_err(|e| e.to_string());
-    if planned.get("duplicate").is_some() {
-        return Ok((0, done(ticket, &planned)?));
-    }
-    let owner = planned["would_add"]["owner"].as_str().unwrap_or_default();
-    let date = a.date.clone().unwrap_or_else(|| ticket.date.clone());
-    let until = Instant::now() + Duration::from_secs(a.lock_wait);
-    let wait = Duration::from_secs(a.lock_wait);
-    let written = seogo::accept::settled(ws, wait).and_then(|_| Ok(writer::hold(&ws.root, wait)?)).and_then(|_writer| {
-        tools::memory_lock_free(ws, owner, until.saturating_duration_since(Instant::now()))?;
-        add(ws, a, Some(&date), Some(&caller))
-    });
-    match written {
-        Ok(v) => Ok((0, done(ticket, &v)?)),
-        Err(e) => {
-            ticket.finish(true, "");
-            queue(ws, a, &request, &e)
-        }
-    }
+    Ok((0, serde_json::from_str(&text).map_err(|e| e.to_string())?))
 }
 
 fn authorize(ws: &Workspace, a: &Add) -> Result<perms::Caller, String> {

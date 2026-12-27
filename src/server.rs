@@ -14,7 +14,6 @@ mod init;
 mod instance;
 mod requests;
 
-use crate::fail::{Fail, Kind};
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::store::{Workspace, going_on};
@@ -1131,64 +1130,41 @@ impl Seogo {
         }
     }
 
-    /// Run a write tool, at most once per `request_id` ([`crate::requests`]).
+    /// Run a write tool ([`crate::calls::write`]) with what MCP sent.
     fn write_once(
         &self,
         mut request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
         handle: &tokio::runtime::Handle,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        use crate::requests::{Request, Start, start};
-        use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
-        let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
-        let args = request.arguments.get_or_insert_with(Default::default);
-        // saving again is right: an old answer would say nothing about now
-        if only_shows(&request.name, args) || args.get("dry_run") == Some(&Value::Bool(true)) || request.name == crate::saver::FLUSH {
-            return run(request);
-        }
-        let Some(id) = args.get("request_id").and_then(Value::as_str) else {
-            // every answer has a number: it is the one to undo the write with
-            let own = crate::requests::Own::new();
-            let mut r = run(request);
-            if let Ok(CallToolResponse::Complete(res)) = &mut r
-                && res.is_error != Some(true)
-                && let Some(Ok(mut v)) = res.content.first().and_then(|c| c.as_text()).map(|t| serde_json::from_str::<Value>(&t.text))
-                && v.is_object()
-                // nothing was written yet
-                && v.get("confirmation_required").is_none()
-            {
-                v["request_id"] = json!(own.0);
-                res.content = vec![ContentBlock::text(v.to_string())];
+        use rmcp::model::{CallToolResponse, ContentBlock};
+        let (tool, args) = (request.name.to_string(), request.arguments.take().unwrap_or_default());
+        // what is no answer of a tool goes back as it came
+        let (mut res, mut other) = (None, None);
+        let run = |args| {
+            request.arguments = Some(args);
+            match handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context))) {
+                Ok(CallToolResponse::Complete(r)) => {
+                    let text: String = r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
+                    let failed = r.is_error == Some(true);
+                    res = Some(r);
+                    if failed { Err(text) } else { Ok(text) }
+                }
+                r => {
+                    other = Some(r);
+                    Err(String::new())
+                }
             }
-            return r;
         };
-        match Request::new(id, &request.name, args).map_err(Fail::from).and_then(|r| start(&self.ws, &r)) {
-            Err(e) if request.name == crate::undo::TOOL && e.is(Kind::Reused) => {
-                Ok(tool_error(&format!("{e}. The number of the write to undo goes in `id`; request_id is a new number for the undo")))
-            }
-            Err(e) => Ok(tool_error(&e.text)),
-            Ok(Start::Done(answer)) => Ok(match self.may_repeat(&request.name, args) {
-                Ok(()) => CallToolResult::success(vec![ContentBlock::text(answer)]).into(),
-                Err(e) => tool_error(&e),
-            }),
-            Ok(Start::Run(ticket)) => {
-                if request.name == "memory_add" && args.get("date").is_none_or(Value::is_null) {
-                    args.insert("date".into(), json!(ticket.date));
-                }
-                let r = run(request);
-                match r {
-                    Ok(CallToolResponse::Complete(mut res)) => {
-                        let text: String = res.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
-                        res.content = vec![ContentBlock::text(ticket.finish(res.is_error == Some(true), &text))];
-                        Ok(CallToolResponse::Complete(res))
-                    }
-                    r => {
-                        ticket.finish(true, "");
-                        r
-                    }
-                }
-            }
+        let said = crate::calls::write(&self.ws, &tool, args, |args| self.may_repeat(&tool, args), run);
+        if let Some(r) = other {
+            return r;
         }
+        let failed = said.is_err();
+        let (Ok(text) | Err(text)) = said;
+        let mut r = res.unwrap_or_else(|| if failed { rmcp::model::CallToolResult::error(vec![]) } else { rmcp::model::CallToolResult::success(vec![]) });
+        r.content = vec![ContentBlock::text(text)];
+        Ok(r.into())
     }
 
     /// An answer given before goes only to a caller who may use the tool.
