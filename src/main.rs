@@ -1565,7 +1565,7 @@ impl Said {
 
     fn show(&self, v: &serde_json::Value, plan: Option<&serde_json::Value>) {
         // somebody who saw the plan and said no is not shown it again
-        if self.json || plan.is_none() || v["applied"] == true || v["ok"] != true {
+        if self.json || plan.is_none() || v["plan"].is_null() || v["ok"] != true {
             println!("{}", self.of(v, plan).trim_end());
         }
         if !self.json
