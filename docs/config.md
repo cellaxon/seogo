@@ -766,7 +766,7 @@ whole text into a file for you to read, and gives a code; the same command with 
 
 - **In a pack are only:** names, roles, emoji, ways to talk and other names, the texts of people (`PROFILE.md`, `NOTES.md`), what a room is for, pictures, and the facts about the world. Each fact is shown.
 - **Never in it:** memories of people or about you, private memories, rules, settings, tokens. The finished file is opened again and checked as an import does it, and searched for what is in your memories. When a text of a person repeats
-  something about you, nothing is made.
+  something about you, nothing is made. A short memory (`Likes tea`) may be the same by chance, so there seogo only asks. It finds the same words, not the same thing in other words: read the text before you say yes.
 - **Pictures** lose the place, the camera and the time. seogo asks whether they are drawn, made by a program, or photos; a photo comes in only when you name it (`--photos <id>`).
 - Before you give it away: a real person has to agree, and a character out of somebody else's work is not yours to give. seogo asks, and cannot know.
 - **`.seogo/pack-map.toml`:** in a folder that you built yourself seogo may ask which type is that of the people, or which file is the profile (`--map profile=CARD.md`). It keeps the answers there. Nothing else is in the file, older versions pass over it, and it can go to your
@@ -786,7 +786,7 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 - In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this PC, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
-- **Private memories stay out, and their number is said.** `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
+- **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
 - **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
 
 **`seogo restore`** always shows first what would happen and gives a code, as with a pack.
@@ -796,8 +796,10 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 - **`--people` brings people into the folder you are in**, also out of a backup of everything. Who is missing here comes back with the same number, or with the next free one when somebody else has it. Whoever left is asked about (`--back yes`, or `no` for only what is missing of them). For whoever is here, missing
   texts, pictures and memories come in.
 - **What is here stays.** Texts that are not the same are shown, and only `--take <path>` puts in the one of the backup (`--take all` for every one of them). Of a memory that both have, the later version stays, and what was archived here stays archived.
-- **Private memories** come from their own file: `seogo restore <that file>` in a folder that has private memory for these owners. What was deleted for good here, or in the folder that the backup was made of when that is still on this PC, does not come back.
-  On another PC seogo cannot know what was deleted there.
+- **Private memories** come from their own file: `seogo restore <that file>` in a folder that has private memory for these owners.
+- **What was deleted for good stays deleted.** This PC remembers the numbers of private memories that were deleted for good, for all of its folders, and every later backup has them too. Two things cannot be prevented:
+  - On another PC that has only a private backup from before the deletion, the memory comes back: nothing there says that it was deleted. Delete such backups too.
+  - A picture that was deleted for good comes back when a backup from before is restored as a whole new folder. `--people` does not bring it back into the folder that it was deleted in.
 - One `workspace_undo` takes all of it back, for 7 days: people who came are people who left, their files stay, and memories are archived or as they were.
 - seogo remembers which backups this PC made. **For every other one it says so:** a backup has rules and settings that agents will follow, so open none of somebody you do not trust.
 

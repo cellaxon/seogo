@@ -14,7 +14,7 @@ In development; it reports itself as `0.6.0-dev`.
 - **New: `seogo pack export`** makes a pack out of your people, rooms and world. It shows everything first. Memories, rules and settings are never in it, pictures lose the place where they were taken, and nothing is made when a text repeats what is
   remembered about you ([how](docs/config.md#a-pack-for-others)).
 - **New: `seogo backup` and `seogo restore`.** A backup is one file with the texts, pictures and memories of your folder, for you alone. It comes back as a new folder, or single people come back into the one you use. Private memories are left out and
-  counted; `--private` puts them into a file of their own, which is not encrypted ([how](docs/config.md#backups)).
+  counted; `--private` puts them into a file of their own, which is not encrypted. A private memory that was deleted for good stays deleted on this PC ([how](docs/config.md#backups)).
 - **New: a pack from GitHub.** `seogo pack import https://github.com/<owner>/<repository>/tree/<branch>/<folder>` takes the pack in a public repository.
 - **New: `seogo guide pack`** (`workspace_guide(topic="pack")`): how an agent takes in a pack, makes one, and makes a backup.
 - **New: `seogo pack check <folder or zip>`** looks through a pack before anybody uses it: hidden characters, secrets, programs, tricks in a zip, and lines that a person should read. It changes

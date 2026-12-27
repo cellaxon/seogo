@@ -180,6 +180,8 @@ of a bot has a newer version; 0.5.0 leaves it as it is (`newer`). The folder `pa
 A folder that `seogo restore` made is one like every other for 0.5.0 (tested with the released program). 0.5.0 cannot read a backup: put it back with 0.6.0 before you go, or unpack the zip and take the files out of `workspace/`. When a `seogo restore --people` was ended in the
 middle, run `seogo check` with 0.6.0 first: 0.5.0 would bring the missing memories, but not the newer versions of those that are here.
 
+**A `seogo restore --people` that brought only memories, because the people were here already, has to be undone with 0.6.0, before you go back.** `workspace_undo` of 0.5.0 says `ok` for it and changes nothing. One that brought people too is undone by 0.5.0 as well.
+
 ### Going back from 0.5.0 to 0.4.0
 
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0

@@ -300,5 +300,7 @@ A backup has a format of its own, so that nobody gives one away as a pack. `seog
 - What is in the zip and not in `[files]`, or the other way around, or has another hash: the backup was changed or damaged, and nothing of it is used.
 - Never in it, whoever made it: `.git`, `.seogo/local/`, and any path outside of the folder.
 - Private memories are in no backup of the kinds `whole` and `some`. `private` is a file of its own, `<name>.private.seogo-backup.zip`, with nothing else in it.
+- `purged` in `backup.toml` has the numbers of private memories that were deleted for good, so that no older backup brings them back. A number has no text and no owner in it; it tells when the memory was made.
+- Programs in a backup are not put back; the answer says how many there were. seogo puts none in.
 - A name in `needs` that a reader does not know, or another `format`, means that a newer seogo is needed. Other keys that it does not know are passed over.
 - Large backups have the form for large zip files (zip64). Explorer, `unzip` and `tar` open them.

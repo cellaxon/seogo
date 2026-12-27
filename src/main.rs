@@ -483,7 +483,7 @@ enum Cmd {
         /// Only these rooms, with who is in them.
         #[arg(long, value_delimiter = ',', value_name = "ROOM")]
         room: Vec<String>,
-        /// Only the world and what is remembered of it.
+        /// Only the world, with what is remembered of it and about you (with --private also what is private).
         #[arg(long, conflicts_with_all = ["people", "room"])]
         world_only: bool,
         /// Also the private memories, in a second file that is not encrypted.
