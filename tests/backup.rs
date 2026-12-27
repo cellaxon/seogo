@@ -804,6 +804,27 @@ fn what_is_not_in_it_is_said() {
     }
 }
 
+/// Rooms of a kind that somebody made on their own are counted too, in the backup and before it is
+/// put back, and they come back.
+#[test]
+fn rooms_of_ones_own_kind_are_counted() {
+    let fx = common::fixture();
+    let rooms = |ws: &Workspace| ws.snapshot().unwrap().graph.of_type("room").map(|(_, n)| n.id.clone()).collect::<Vec<_>>();
+    let all = rooms(&fx.ws);
+    assert!(!all.is_empty());
+    let run = |args: &[&str]| -> Value {
+        let o = common::seogo().args(args).current_dir(fx.root()).stdin(std::process::Stdio::null()).output().unwrap();
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&o.stderr)))
+    };
+    let v = run(&["backup", "--to", "../b.zip"]);
+    assert_eq!(v["rooms"], all.len(), "{v}");
+    let v = run(&["restore", "../b.zip", "--into", "../again"]);
+    assert_eq!(v["rooms"], all.len(), "{v}");
+    let v = run(&["restore", "../b.zip", "--into", "../again", "--confirm", v["confirm"].as_str().unwrap()]);
+    assert_eq!((&v["ok"], &v["rooms"]), (&json!(true), &json!(all.len())), "{v}");
+    assert_eq!(rooms(&Workspace::open(&fx.dir.path().join("again"), None).unwrap()), all);
+}
+
 /// Another way to a folder (a junction on Windows needs no rights).
 fn dir_link(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]

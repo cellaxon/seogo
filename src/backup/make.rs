@@ -13,7 +13,7 @@ use crate::config::{Config, SourceDef};
 use crate::graph::Node;
 use crate::memory::MemoryItem;
 use crate::pack::zip::Writer;
-use crate::pack::{export, files as names, import, place};
+use crate::pack::{export, files as names, import};
 use crate::perms::Caller;
 use crate::store::{Snapshot, Workspace};
 use crate::util::{self, value_str};
@@ -250,12 +250,14 @@ impl Taken {
             of_portraits: 0,
             secrets: 0,
         };
-        let (people, rooms) = (persona::people_types(cfg), place::types(cfg).1);
+        let people = persona::people_types(cfg);
+        // (of every kind, also those that no pack can add to)
+        let rooms: Vec<String> = persona::bundles_of(cfg, &people).into_iter().map(|b| b.target.clone()).collect();
         let who = |types: &[String]| -> Vec<Who> {
             let all = g.nodes.iter().filter(|n| types.contains(&n.ty) && keeps(n));
             all.map(|n| Who { id: n.id.clone(), name: name_of(cfg, n) }).collect()
         };
-        (t.list.people, t.list.rooms) = (who(&people), who(&rooms.into_iter().collect::<Vec<_>>()));
+        (t.list.people, t.list.rooms) = (who(&people), who(&rooms));
 
         t.all_memories(ws, s, some.as_ref())?;
         if let Some(n) = some.as_ref().map(|c| c.away).filter(|n| *n > 0) {
