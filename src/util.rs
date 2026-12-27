@@ -413,7 +413,15 @@ pub fn is_blank(s: &str) -> bool {
     s.trim().is_empty()
 }
 
-/// Path for messages: without the Windows verbatim prefix.
+/// Where a whole path is below `root`, as the disk has it: links are followed, and short names and
+/// other capitals are the same place. What is not there (or is a pattern) counts by the folder above it.
+pub(crate) fn below(root: &Path, path: &Path) -> Option<String> {
+    let (there, rest) = path.ancestors().find_map(|a| Some((a.canonicalize().ok()?, path.strip_prefix(a).ok()?)))?;
+    let inside = there.strip_prefix(root.canonicalize().ok()?).ok()?.join(rest);
+    let plain = inside.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    plain.then(|| inside.to_string_lossy().trim_end_matches(['/', '\\']).replace('\\', "/"))
+}
+
 /// Whether `path` (absolute, or relative to the current folder) lies inside
 /// `root`, after resolving `.`, `..` and, where they exist, links. Case is
 /// ignored on Windows.
@@ -448,6 +456,7 @@ pub fn is_inside(root: &Path, path: &Path) -> bool {
     f == r || f.starts_with(&format!("{}/", r.trim_end_matches('/')))
 }
 
+/// Path for messages: without the Windows verbatim prefix.
 pub fn display_path(p: &Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()

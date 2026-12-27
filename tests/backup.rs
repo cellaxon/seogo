@@ -787,12 +787,48 @@ fn what_is_not_in_it_is_said() {
     std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{outside:?}"))).unwrap();
     let v = backup(&pc, "../out.zip", &[]);
     assert!(v["left_out"].to_string().contains("elsewhere.jsonl"), "{v}");
-    // a whole path that is in the folder
-    let inside = at("resources.jsonl").display().to_string().replace('\\', "/");
-    std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{inside:?}"))).unwrap();
-    let v = backup(&pc, "../in.zip", &[]);
-    assert!(!v["left_out"].to_string().contains("resources.jsonl"), "{v}");
-    assert!(unzip(&pc.at("in.zip")).contains_key("workspace/resources.jsonl"), "{v}");
+    // a whole path that is in the folder, however it is written, and one that a link leads out of it
+    let far = pc.at("far");
+    std::fs::create_dir_all(&far).unwrap();
+    std::fs::copy(at("resources.jsonl"), far.join("resources.jsonl")).unwrap();
+    assert!(dir_link(&pc.at("w/village"), &pc.at("way")) && dir_link(&far, &at("door")));
+    let mut ways = vec![(at("resources.jsonl"), true), (pc.at("way/resources.jsonl"), true), (at("door/resources.jsonl"), false)];
+    #[cfg(windows)]
+    {
+        ways.push((at("resources.jsonl").display().to_string().to_uppercase().into(), true));
+        ways.push((short(&at("resources.jsonl")), true));
+    }
+    for (n, (way, is_in)) in ways.into_iter().enumerate() {
+        let path = way.display().to_string().replace('\\', "/");
+        std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{path:?}"))).unwrap();
+        let v = backup(&pc, &format!("../in{n}.zip"), &[]);
+        assert_eq!(v["left_out"].to_string().contains("outside of the folder"), !is_in, "{path}: {v}");
+        assert_eq!(unzip(&pc.at(&format!("in{n}.zip"))).contains_key("workspace/resources.jsonl"), is_in, "{path}: {v}");
+    }
+}
+
+/// Another way to a folder (a junction on Windows needs no rights).
+fn dir_link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    {
+        // (cmd takes a / for the beginning of an option)
+        let plain = |p: &Path| p.display().to_string().replace('/', "\\");
+        std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain(link), &plain(target)]).output().is_ok_and(|o| o.status.success())
+    }
+}
+
+/// The path with its short names (`RUNNER~1`), where the drive has them.
+#[cfg(windows)]
+fn short(p: &Path) -> std::path::PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let from: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut to = vec![0u16; 1024];
+    // SAFETY: a name that ends with 0, and a buffer with its length
+    let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(from.as_ptr(), to.as_mut_ptr(), to.len() as u32) } as usize;
+    assert!(n > 0 && n < to.len());
+    std::ffi::OsString::from_wide(&to[..n]).into()
 }
 
 /// A registered file that is a link by now.

@@ -780,12 +780,10 @@ fn known(ws: &Workspace, s: &Snapshot, whole: bool, keeps: &dyn Fn(&Node) -> boo
     let mut out: BTreeSet<String> = [".gitignore", ".gitattributes"].map(String::from).into();
     let mut outside = BTreeSet::new();
     let clean = |p: &str| p.replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
-    // (as a person writes it: on Windows the root has a prefix)
-    let shown = util::display_path(root);
     let mut add = |p: &str| {
         let mut p = clean(p);
-        if let Ok(below) = Path::new(&p).strip_prefix(&shown) {
-            p = below.to_string_lossy().replace('\\', "/");
+        if let Some(below) = Some(Path::new(&p)).filter(|p| p.is_absolute()).and_then(|p| util::below(root, p)) {
+            p = below;
         }
         if !util::stays_inside(&p) {
             if root.join(&p).exists() {
