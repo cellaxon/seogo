@@ -1166,6 +1166,12 @@ fn write_memory(
     Ok(audited(ws, v, caller, tool, owner, &ids, &before))
 }
 
+/// The entries that have a file already. To look for a new one would read those of every owner.
+fn not_new<'a>(ids: &[&'a str], changes: &[Change]) -> Vec<&'a str> {
+    let new = |id: &str| changes.iter().any(|c| matches!(c, Change::Insert(m) if m.id == id));
+    ids.iter().copied().filter(|id| !new(id)).collect()
+}
+
 /// Put planned changes into the store and show them. The caller has the writer lock.
 /// Returns what the files of `ids` said before, for [`audit_memory`].
 pub(crate) fn change_memory(
@@ -1175,7 +1181,7 @@ pub(crate) fn change_memory(
     changes: &[Change],
     ids: &[&str],
 ) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
-    let before = memory_files_before(ws, ids);
+    let before = memory_files_before(ws, &not_new(ids, changes));
     svc.backend.apply(owner, changes)?;
     wrote(ws, changes.iter().map(Change::item));
     Ok(before)
@@ -1467,4 +1473,20 @@ pub fn audit_memory(
         .collect();
     let entry = json!({"time": crate::util::now_rfc3339(), "actor": caller.actor, "room": caller.room, "tool": tool, "targets": [owner], "files": files});
     crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_entry_is_looked_for_nowhere() {
+        let item = |id: &str| -> MemoryItem {
+            serde_json::from_value(json!({"id": id, "owner": "0001", "text": "Rows.", "created": "", "updated": "", "status": "active"})).unwrap()
+        };
+        let add = Change::Insert(item("new"));
+        let archive = Change::Replace { item: item("old"), old: Box::new(item("old")) };
+        assert!(not_new(&["new"], std::slice::from_ref(&add)).is_empty());
+        assert_eq!(not_new(&["new", "old"], &[archive, add]), ["old"]);
+    }
 }
