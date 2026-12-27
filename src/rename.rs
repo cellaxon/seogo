@@ -142,7 +142,7 @@ fn slug_in(w: &EventWrite, n: &Node, folder: &str) -> Option<String> {
 }
 
 /// The parts of a value that may be names: what stands between brackets, dots and dashes.
-fn parts(t: &TypeDef, v: &str) -> Vec<String> {
+pub(crate) fn parts(t: &TypeDef, v: &str) -> Vec<String> {
     let mut out: Vec<String> = v.split(['(', ')', '[', ']', ',', '/', '\u{B7}', '\u{2014}', ':']).map(|p| p.trim().to_string()).collect();
     if let Some(re) = t.alias_split.as_deref().and_then(|p| util::regex(p).ok()) {
         out.extend(re.split(v).map(|p| p.trim().to_string()));
@@ -151,7 +151,7 @@ fn parts(t: &TypeDef, v: &str) -> Vec<String> {
     out
 }
 
-fn texts_of(v: &Value) -> Vec<String> {
+pub(crate) fn texts_of(v: &Value) -> Vec<String> {
     match v {
         Value::Array(a) => a.iter().filter_map(Value::as_str).map(String::from).collect(),
         Value::String(s) => vec![s.clone()],
@@ -621,10 +621,32 @@ pub(crate) struct Edit {
     pub text: String,
 }
 
+/// Which write left a [`Rest`]. A file without this is from 0.5.0, which knows only a change of a
+/// name; it finishes what a pack leaves in the same way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum After {
+    #[default]
+    Rename,
+    /// A pack came in ([`crate::pack::import`]).
+    Pack,
+}
+
+impl After {
+    /// Why its memories are archived when it is undone.
+    fn undone(self) -> &'static str {
+        match self {
+            After::Rename => "the change of the name was undone",
+            After::Pack => "taking in the pack was undone",
+        }
+    }
+}
+
 /// What is to be done once the files are in place ([`txn::aside`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Rest {
+    pub after: After,
     pub record: Option<moves::Record>,
     pub edits: Vec<Edit>,
     pub facts: Vec<MemoryItem>,
@@ -654,6 +676,7 @@ impl Rest {
         Rest {
             record: self.record.as_ref().map(back),
             edits: self.edits.iter().map(|e| Edit { before: e.text.clone(), text: e.before.clone(), ..e.clone() }).collect(),
+            after: self.after,
             facts: self.forget.clone(),
             forget: self.facts.clone(),
             lists: self.lists.clone(),
@@ -1328,6 +1351,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         room: o.caller.room.clone(),
         actor: o.caller.actor.clone(),
         tool: TOOL.into(),
+        after: After::Rename,
     };
     plan.also = json!({"words": words_all, "edits": rest.edits, "changes": r.changes, "fields": fields_shown}).to_string();
     if let Some(why) = crate::undo::too_much(&plan) {
@@ -1898,9 +1922,14 @@ pub fn go_on(ws: &Workspace) -> Result<Done, String> {
             }
             for f in &rest.facts {
                 add(ws, &rest, f)?;
+                done.changed += usize::from(rest.after == After::Pack);
+                txn::fault::run("pack_fact");
             }
             for f in &rest.forget {
-                forget(ws, &rest, &f.id)?;
+                match forget(ws, &rest, f)? {
+                    true => done.changed += usize::from(rest.after == After::Pack),
+                    false => done.other.push(f.id.clone()),
+                }
             }
             std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
         }
@@ -1954,10 +1983,18 @@ fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<(), String> {
     })
 }
 
-fn forget(ws: &Workspace, rest: &Rest, id: &str) -> Result<(), String> {
-    let svc = ws.memory()?.ok_or("no [memory] store configured")?;
-    let Some(item) = svc.backend.get(id)?.filter(|i| i.status == memory::ACTIVE) else { return Ok(()) };
-    apply(ws, rest, &item.owner, &|svc| Ok(Some(svc.plan_forget(id, "the change of the name was undone")?.1)))
+/// False: what somebody wrote into the entry since is theirs, and stays.
+fn forget(ws: &Workspace, rest: &Rest, was: &MemoryItem) -> Result<bool, String> {
+    let ours = std::cell::Cell::new(true);
+    apply(ws, rest, &was.owner, &|svc| {
+        let Some(item) = svc.backend.get(&was.id)?.filter(|i| i.status == memory::ACTIVE) else { return Ok(None) };
+        if rest.after == After::Pack && item.text != was.text {
+            ours.set(false);
+            return Ok(None);
+        }
+        Ok(Some(svc.plan_forget(&was.id, rest.after.undone())?.1))
+    })?;
+    Ok(ours.get())
 }
 
 /// Whether one of these fields is what a node of this type is called.

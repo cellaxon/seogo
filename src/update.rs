@@ -15,6 +15,7 @@
 //! other versions rely on: they stay as they are.
 pub mod apart;
 pub mod get;
+pub(crate) use get::patiently;
 pub mod servers;
 
 use crate::txn::fault;

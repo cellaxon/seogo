@@ -21,6 +21,9 @@ Are your people real? Then choose unknown: nothing about a real person may be ma
 world = """
 What world do your people live in? The world is the background everybody shares.
 Choose a number or write your own, e.g. a small bakery, a country of floating islands. Enter: skip."""
+# the line after the worlds to choose from, and what is asked then
+own_pack = "From a pack that I have"
+own_pack_where = "Where is it? (the folder or the zip)"
 world_name = "What is it called?"
 world_facts = "What must everybody know about it? (put / between several facts)"
 you = "Who are you in it? e.g. the owner, a neighbour"
@@ -36,6 +39,10 @@ The rest (the world your people live in, who you are, what they do about details
 world_label = "{name}, {kind}"
 # in the rule until there is an answer
 world_unknown = "not chosen yet"
+# in the rule when the world came in a pack: the words of the pack stay in the memories
+world_in_memory = "its name and what it is like are in its memories"
+# the line of ROOM.md about who answers, for a room of a pack where a question to everyone is not for everyone
+called_only = "- Who answers: whoever is called. When nobody is called, the one who answers first in this room. Load the texts of whoever answers before you write, when you lack them"
 # the names in the configuration
 world_default = "World"
 user_default = "User"

@@ -24,6 +24,7 @@ use answers::{dry_view, fail, fail_lookup, ok, sections, tool_error, unlisted};
 pub(crate) use http::serves;
 pub use http::{MAX_BODY, bearer_ok, call_tool, origin_ok, run, run_with, service};
 pub use init::{InitAnswers, InitOptions, ensure_gitignore, init_interactive, init_options, init_with, missing_setup, render_init, write_setup};
+pub(crate) use init::{fill, read_config, usual_answers};
 pub(crate) use instance::{Running, already_running, running, state_dir};
 pub use instance::{instance_key, load_or_create_token, random_token, status};
 use requests::READ_WHO;

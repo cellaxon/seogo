@@ -700,9 +700,52 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
   `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
+- Somebody else's world, people and rooms can come in as a [pack](#a-pack-of-somebody-else).
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
+
+#### A pack of somebody else
+
+A [pack](pack-format.md) is a made-up world with its people and rooms, as a folder or a zip. Two ways to take one in:
+
+```sh
+seogo pack import tidewater.zip --into my-village   # a new folder (or: seogo init my-village --pack tidewater.zip)
+seogo pack import tidewater.zip                     # into the folder you are in
+```
+
+**There are always two calls.** The first one changes nothing. It checks the whole pack, shows who and what would come in, the lines that a person should look at and the path of a file
+with the whole text, and gives a code. The same command with `--confirm <code>` (for `init`: `--pack-code <code>`) does it. The code is for this pack, these choices and the folder as it is; it
+works once, for 30 minutes. When anything changed, the command shows everything again with a new code. At a terminal seogo asks instead. Nothing skips the question, and a pack
+that is [refused](pack-format.md#what-is-refused) gets no code.
+
+The yes can be given in a chat. A folder with the line `approval = "terminal"` in its own `[permissions]` wants it in a terminal (`seogo approve <code>`); a folder without that line does not,
+although `terminal` is what other writes take then.
+
+**The answers may ask for something first** (`needs`), and give the code only after that:
+
+| option | |
+|---|---|
+| `--set <key>.name=<name>`, `--set room:<key>.name=<name>` | another name for somebody or a room, when the name is taken. Names, other names and ids of everybody who is or was here count, and rooms in `[permissions]`. Nobody is written over. |
+| `--set <key>.<field>=<value>` | a field that everybody in the folder has and the pack does not say, such as `emoji` |
+| `--without <key>,room:<key>` | leave somebody or a room out |
+| `--world add\|skip` | the folder has a world of the same name: is it the same one? |
+
+**What comes in:**
+
+- People and rooms get the next free numbers, and folders such as `people/0002-person`: no text of a pack is part of a path. Their lines in the logs have `_from_pack`, which says the pack, its author, version and
+  fingerprint, and who it was there. So a later version of the same pack leaves out who is here already.
+- The facts of the world become memories of `world`, and who the user is becomes one of `user`, unless it is written down already. **Two worlds are never mixed:** a folder with
+  another world gets the people and rooms only. For the world too, take a new folder.
+- No rule, no setting and no right comes from a pack. Rooms are made from the template of the folder.
+
+**`workspace_undo` takes all of it back at once,** for 7 days, while nobody changed it. Whoever came in is not deleted then: they are people who left, their files stay, and the facts are archived. In a folder that asks
+for `node_end` (as `seogo init` makes it) the undo asks too.
+
+A new folder is made beside its place, checked as `seogo check` does it, and then gets its name: it is there as a whole or not at all. It takes `--lang` (else the language of the pack), `--access` (else `full`) and `--memory`;
+with `init` also the other options, but not those about the world. Its place has to be free or an empty folder, and not in another seogo folder.
+
+When a server runs for the folder, the command hands the work to it. It has to be of this version: restart it after an upgrade.
 
 #### The keeper
 

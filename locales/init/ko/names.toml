@@ -21,6 +21,9 @@ personal = """
 world = """
 인물들이 사는 세계가 무엇인가요? 세계관은 모든 인물이 함께 아는 배경입니다.
 번호를 고르거나 직접 적으세요. 예: 작은 빵집, 하늘에 뜬 섬나라. Enter를 누르면 건너뜁니다."""
+# the line after the worlds to choose from, and what is asked then
+own_pack = "가진 꾸러미에서"
+own_pack_where = "꾸러미는 어디에 있나요? (폴더나 zip 파일)"
 world_name = "그 세계의 이름은 무엇인가요?"
 world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (여러 개면 / 로 나눕니다)"
 you = "그 세계에서 당신은 누구인가요? 예: 대표, 이웃"
@@ -36,6 +39,10 @@ later = """
 world_label = "{kind} {name}"
 # in the rule until there is an answer
 world_unknown = "아직 정하지 않음"
+# in the rule when the world came in a pack: the words of the pack stay in the memories
+world_in_memory = "이름과 모습은 그 기억에 있음"
+# the line of ROOM.md about who answers, for a room of a pack where a question to everyone is not for everyone
+called_only = "- 답하는 사람: 부른 사람. 부른 사람이 없으면 이 방에서 먼저 답하는 사람. 답할 사람의 자료가 없으면 답하기 전에 받는다"
 # the names in the configuration
 world_default = "세계관"
 user_default = "사용자"

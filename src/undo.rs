@@ -653,6 +653,9 @@ fn what(r: &Record) -> String {
     if let Some(m) = &r.moving {
         out.extend((!m.files.is_empty()).then(|| format!("{} more file(s) to another place", m.files.len())));
         out.extend((!m.rest.edits.is_empty()).then(|| format!("{} memory entries", m.rest.edits.len())));
+        if m.rest.after == crate::rename::After::Pack {
+            out.extend((!m.rest.facts.is_empty()).then(|| format!("{} new memory entries", m.rest.facts.len())));
+        }
     }
     for m in &r.memory {
         let text: String = m.after.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -722,7 +725,7 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
             crate::resolve::TOOL
         )));
     }
-    let instead = if r.moving.is_some() {
+    let instead = if r.moving.as_ref().is_some_and(|m| m.rest.after == crate::rename::After::Rename) {
         "; node_rename with the old name changes it back and keeps what was written since"
     } else if r.makes_node() {
         if r.group == "resource" { "; resource_delete archives it" } else { "; node_end archives it" }
@@ -804,7 +807,9 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
             // whoever did it
             undone.entry(u.clone()).or_insert_with(|| r.id.clone());
         }
-        if r.room == room && r.needs().into_iter().all(|(g, t)| *known.entry((g.clone(), t.clone())).or_insert_with(|| may(&g, t.as_deref()))) {
+        // (a command has no room, and an import may have ended before it said its number)
+        let here = r.room == room || r.tool == crate::pack::import::TOOL;
+        if here && r.needs().into_iter().all(|(g, t)| *known.entry((g.clone(), t.clone())).or_insert_with(|| may(&g, t.as_deref()))) {
             found.push(r);
             // the undo of a write is newer than it
             if found.len() > SHOWN {

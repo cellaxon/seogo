@@ -139,14 +139,14 @@ pub(crate) struct File<'a> {
 /// The line that registers a file.
 pub(crate) fn register_event(
     kind: &ResourceKind,
-    owner: &Node,
+    (owner_type, owner): (&str, &str),
     file: &File,
     description: &str,
     (fields, more): (&Map<String, Value>, &[(&str, &Value)]),
     id: &str,
     (date, recorded): (&str, &str),
 ) -> String {
-    let mut ev = json!({"date": date, "recorded": recorded, "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": kind.name, "path": file.rel, "sha256": file.hash, "bytes": file.bytes, "mime": write::mime(file.rel), "description": description, "mode": kind.mode});
+    let mut ev = json!({"date": date, "recorded": recorded, "op": "register", "id": id, "owner": owner, "owner_type": owner_type, "kind": kind.name, "path": file.rel, "sha256": file.hash, "bytes": file.bytes, "mime": write::mime(file.rel), "description": description, "mode": kind.mode});
     for (k, v) in fields {
         ev[k] = v.clone();
     }
@@ -764,7 +764,7 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let more = [(pictures::CHECKED, &checked), (media::MEDIA, &r.media), (parts::PARTS, &parts)];
         let more: Vec<(&str, &Value)> = more.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))).collect();
         let description = about.map_or(m.description, |a| &a.description);
-        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, &more), id, (&date, recorded));
+        let line = |id: &str, recorded: &str| register_event(kind, (&owner.ty, &owner.id), &file, description, (&r.file.fields, &more), id, (&date, recorded));
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));

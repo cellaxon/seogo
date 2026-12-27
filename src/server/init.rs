@@ -20,7 +20,7 @@ pub struct InitAnswers {
 }
 
 /// Answers given as options of `seogo init`; only the others are asked for.
-#[derive(Default, Clone)]
+#[derive(Debug, Default, Clone)]
 pub struct InitOptions {
     pub preset: Option<String>,
     pub starter: Option<String>,
@@ -145,6 +145,8 @@ struct Questions<'a> {
     output: &'a mut dyn std::io::Write,
     /// The input is over: nobody answers any more.
     ended: bool,
+    /// Instead of a world of the list: a pack that the user has.
+    pack: Option<PathBuf>,
 }
 
 impl InitOptions {
@@ -225,33 +227,123 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
     if path.exists() {
         return Err(format!("{} already exists; edit it instead", path.display()));
     }
-    let mut q = Questions { input, output, ended: false };
+    let mut q = Questions { input, output, ended: false, pack: None };
     let answers = init_answers(dir, o, &mut q)?;
+    if let Some(from) = q.pack.take() {
+        return with_pack(dir, from, &answers, &mut q).map(|_| path);
+    }
     let text = render_init(&answers);
-    let cfg: crate::config::Config = toml::from_str(&text).map_err(|e| format!("generated config is invalid: {e}"))?;
-    cfg.validate()?;
+    let files = answers.starter.as_ref().map(|s| s.files(&crate::util::today(answers.utc_offset_hours))).unwrap_or_default();
+    let (said, kept) = fill(dir, &answers, &text, &files, "init", &|| {})?;
+    said.iter().for_each(|l| q.say(l));
+    match kept {
+        Ok(0) => {}
+        Ok(n) => q.say(&format!("wrote down what you said about the world ({n} memories)")),
+        Err(e) => q.say(&e),
+    }
+    Ok(path)
+}
 
+/// Read what [`render_init`] made.
+pub(crate) fn read_config(text: &str) -> Result<crate::config::Config, String> {
+    let cfg: crate::config::Config = toml::from_str(text).map_err(|e| format!("generated config is invalid: {e}"))?;
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+/// What the options say, and the usual answers for the rest, for a folder that gets a pack in this
+/// language.
+pub(crate) fn usual_answers(dir: &Path, o: &InitOptions, language: &str) -> Result<InitAnswers, String> {
+    let is = |v: &Option<String>, usual: &str| v.as_deref().is_none_or(|v| v.trim().eq_ignore_ascii_case(usual));
+    if !is(&o.preset, "personas") || !(is(&o.starter, "yes") || is(&o.starter, "y")) {
+        return Err("a pack has people, so the folder is one for people with its first person: leave out --preset and --starter".into());
+    }
+    if [&o.world, &o.world_name, &o.world_facts].iter().any(|v| v.is_some()) {
+        return Err("the world is the one of the pack: leave out --world, --world-name and --world-facts".into());
+    }
+    let some = |v: &Option<String>, usual: &str| v.clone().or_else(|| Some(usual.into()));
+    let language = starter::language(language).unwrap_or_else(|| crate::summary::text::language(crate::pc::language().as_deref()));
+    let o = InitOptions {
+        preset: Some("personas".into()),
+        starter: Some("yes".into()),
+        lang: some(&o.lang, language),
+        access: some(&o.access, "full"),
+        ..o.clone()
+    };
+    let (mut nothing, mut nowhere) = (std::io::empty(), std::io::sink());
+    init_answers(dir, &o, &mut Questions { input: &mut nothing, output: &mut nowhere, ended: false, pack: None })
+}
+
+/// The rest of `seogo init` when the user has a pack: the answers so far, and what the pack asks.
+fn with_pack(dir: &Path, from: PathBuf, a: &InitAnswers, q: &mut Questions) -> Result<(), String> {
+    let s = a.starter.as_ref().ok_or("a folder for a pack has people")?;
+    let yes = |v: bool| Some(if v { "yes" } else { "no" }.to_string());
+    let options = InitOptions {
+        lang: Some(s.language().into()),
+        access: Some(a.access.clone()),
+        personal: s.settled[2].then(|| s.personal.to_string()),
+        private: if s.settled[3] { yes(s.private) } else { None },
+        rooms: Some(a.rooms.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(",")),
+        confirm: yes(a.confirm),
+        memory: Some(a.memory_backend.clone()),
+        port: Some(a.port.to_string()),
+        ..Default::default()
+    };
+    let mut r = crate::pack::new::Req { from, into: dir.to_path_buf(), options, flag: "--pack-code", ..Default::default() };
+    let mut choice = Default::default();
+    let mut call = |c: &crate::pack::place::Choice, code: Option<&str>| {
+        (r.choice, r.confirm) = (c.clone(), code.map(str::to_string));
+        crate::pack::new::new(&r)
+    };
+    let Questions { input, output, .. } = q;
+    let output = std::cell::RefCell::new(output);
+    let mut ask = |question: &str| {
+        let mut out = output.borrow_mut();
+        let _ = write!(out, "{question}").and_then(|_| out.flush());
+        let mut line = String::new();
+        (input.read_line(&mut line).unwrap_or(0) > 0).then(|| line.trim().to_string())
+    };
+    let mut say = |t: &str| drop(writeln!(output.borrow_mut(), "{t}"));
+    match crate::pack::person::with(&mut choice, &mut ask, &mut say, &mut call)? {
+        Some(v) if v["ok"] == true => {
+            say(&format!("made {} with {} people of the pack", crate::util::display_path(dir), v["people"].as_array().map_or(0, Vec::len)));
+            Ok(())
+        }
+        _ => Err("nothing was made: the pack was not taken in. Run `seogo init` again for a folder with another world".into()),
+    }
+}
+
+/// Write a new folder: these files of its people, its settings, and what is known about its world.
+/// Returns what to say, and how many memories there are or what went wrong with them. `written` is
+/// called when all files are there.
+#[allow(clippy::type_complexity)]
+pub(crate) fn fill(
+    dir: &Path,
+    a: &InitAnswers,
+    config: &str,
+    files: &[(String, Vec<u8>)],
+    source: &str,
+    written: &dyn Fn(),
+) -> Result<(Vec<String>, Result<usize, String>), String> {
+    let cfg = read_config(config)?;
     let mut new = starter::New::default();
-    let said = match init_write(dir, &answers, &text, cfg.settings.utc_offset_hours, &mut new) {
+    let mut said = match init_write(dir, a, config, files, &mut new) {
         Ok(said) => said,
         Err(e) => {
             new.undo();
             return Err(e);
         }
     };
-    said.iter().for_each(|l| q.say(l));
+    written();
     // the rules for the database and for private memory have to be there before
     // somebody adds the whole folder to git
     let rules = || crate::setup::ensure_blocks_in(&Workspace::open(dir, None)?, &[".gitignore".into()]);
     if cfg.memory.is_some()
         && let Err(e) = rules()
     {
-        q.say(&format!(".gitignore has no rules for the memory store yet: {e}"));
+        said.push(format!(".gitignore has no rules for the memory store yet: {e}"));
     }
-    if let Some(s) = &answers.starter {
-        remember_world(dir, s).iter().for_each(|l| q.say(l));
-    }
-    Ok(path)
+    Ok((said, a.starter.as_ref().map_or(Ok(0), |s| remember_world(dir, s, source))))
 }
 
 fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAnswers, String> {
@@ -277,7 +369,7 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     match &mut starter {
         Some(s) => {
             (s.remembers, s.writes) = (access != "read-only", access == "full");
-            init_rest(s, o, q)?;
+            init_rest(dir, s, o, q)?;
         }
         None if o.personal.is_some() => {
             return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide personal` says how to add the rule by hand".into());
@@ -355,14 +447,14 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
 /// of it where the tools may write, so here it is only asked for when the user
 /// wants that. With an option for any of it nothing is asked: what the options
 /// do not say stays open.
-fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), String> {
+fn init_rest(dir: &Path, s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), String> {
     let given = o.personal.is_some() || o.private.is_some() || world_options(o);
     let ask = !given
         && (!s.writes || {
             q.say(&s.later());
             q.choose(&None, "answer", "later | now", "later", &["later", "now"])? == "now"
         });
-    s.world = init_world(s, o, q, ask)?;
+    s.world = init_world(dir, s, o, q, ask)?;
     let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
     s.personal = init_personal(s, &personal, q)?;
     let personal = o.personal.is_some() || (ask && !q.ended);
@@ -405,6 +497,9 @@ fn init_personal(s: &Starter, given: &Option<String>, q: &mut Questions) -> Resu
     Ok(starter::PERSONAL.into_iter().find(|p| *p == answer).unwrap_or("unknown"))
 }
 
+/// (no answer of a person: they are one line without a zero)
+const OWN_PACK: &str = "\0pack";
+
 fn world_options(o: &InitOptions) -> bool {
     [&o.world, &o.world_name, &o.world_facts, &o.user, &o.call].iter().any(|v| v.is_some())
 }
@@ -413,7 +508,7 @@ fn world_options(o: &InitOptions) -> bool {
 /// where Enter takes what the list has, or the user's own. Every question may
 /// be left empty, and what nobody could write down is not asked for.
 /// Without `ask`, what no option says is taken from the list.
-fn init_world(s: &Starter, o: &InitOptions, q: &mut Questions, ask: bool) -> Result<starter::World, String> {
+fn init_world(dir: &Path, s: &Starter, o: &InitOptions, q: &mut Questions, ask: bool) -> Result<starter::World, String> {
     let given = [&o.world, &o.world_name, &o.world_facts, &o.user, &o.call].into_iter().flatten().any(|v| !v.trim().is_empty());
     if !s.remembers {
         if given {
@@ -422,18 +517,32 @@ fn init_world(s: &Starter, o: &InitOptions, q: &mut Questions, ask: bool) -> Res
         return Ok(starter::World::default());
     }
     let (samples, text) = (s.worlds()?, s.world_questions());
+    // a pack comes whole, into a folder where nothing is yet
+    let own = ask && o.world.is_none() && crate::pack::new::fits(dir);
     if ask {
         q.say(text.kind);
         for (i, w) in samples.iter().enumerate() {
             q.say(&format!("  {}. {}: {} ({})", i + 1, w.kind, w.line, w.name));
         }
+        if own {
+            q.say(&format!("  {}. {}", samples.len() + 1, s.own_pack()));
+        }
     }
     let kind = o.world.clone().or_else(|| (!ask).then(String::new));
     let mut w = q.until(&kind, "world", "", |a| match a.parse::<usize>() {
         Ok(n) if (1..=samples.len()).contains(&n) => Ok(samples[n - 1].world()),
-        Ok(n) => Err(format!("there is no world {n}: choose 1 to {}, or write your own", samples.len())),
+        Ok(n) if own && n == samples.len() + 1 => Ok(starter::World { kind: OWN_PACK.into(), ..Default::default() }),
+        Ok(n) => Err(format!("there is no world {n}: choose 1 to {}, or write your own", samples.len() + usize::from(own))),
         Err(_) => Ok(samples.iter().find(|w| w.id == a).map(starter::Sample::world).unwrap_or(starter::World { kind: a, ..Default::default() })),
     })?;
+    if own && w.kind == OWN_PACK {
+        let from = q.until(&None, s.own_pack_where(), "", |a| match a.trim_matches('"') {
+            "" => Err("give the folder or the zip of the pack".to_string()),
+            a => Path::new(a).exists().then(|| PathBuf::from(a)).ok_or_else(|| format!("{a} is not there")),
+        })?;
+        q.pack = Some(from);
+        return Ok(starter::World::default());
+    }
     let known = !w.kind.is_empty();
     let mut next = |option: &Option<String>, question: &str, proposed: &str, open: bool| {
         if option.is_none() && !(ask && open) { proposed.to_string() } else { q.ask(option, question, proposed) }
@@ -444,40 +553,40 @@ fn init_world(s: &Starter, o: &InitOptions, q: &mut Questions, ask: bool) -> Res
         w.line.clear();
         w.name = name;
     }
-    let facts = next(&o.world_facts, text.facts, &w.facts.join(starter::FACTS), known);
-    w.facts = facts.split(starter::FACTS).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+    // (taken as they are, facts are not divided again: one may have the sign in it)
+    let proposed = w.facts.join(starter::FACTS);
+    let facts = next(&o.world_facts, text.facts, &proposed, known);
+    if facts != proposed {
+        w.facts = facts.split(starter::FACTS).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+    }
     w.user = next(&o.user, text.user, &w.user, true);
     w.call = next(&o.call, text.call, &w.call, true);
     Ok(w)
 }
 
-/// Keep the answers about the world as memories, through the same call as every
-/// other memory. The workspace is there by now, so a failure is only told.
-fn remember_world(dir: &Path, s: &Starter) -> Vec<String> {
+/// Keep the answers about the world as memories, through the same call as every other memory.
+/// Returns how many there are, or what went wrong with some.
+fn remember_world(dir: &Path, s: &Starter, source: &str) -> Result<usize, String> {
     let facts = s.memories();
     if facts.is_empty() {
-        return Vec::new();
+        return Ok(0);
     }
-    let ws = match Workspace::open(dir, None) {
-        Ok(ws) => ws,
-        Err(e) => return vec![format!("not written down, what you said about the world: {e}")],
-    };
-    let add = |(owner, text): &(&str, String)| tools::memory_add(&ws, tools::NewMemory { owner, text, source: "init", ..Default::default() });
+    let ws = Workspace::open(dir, None).map_err(|e| format!("not written down, what you said about the world: {e}"))?;
+    let add = |(owner, text): &(&str, String)| tools::memory_add(&ws, tools::NewMemory { owner, text, source, ..Default::default() });
     let failed: Vec<String> = facts.iter().filter_map(|f| add(f).err().map(|e| format!("not written down for {}: {e}", f.0))).collect();
     let kept = facts.len() - failed.len();
-    let mut said = failed;
-    if kept > 0 {
-        said.insert(0, format!("wrote down what you said about the world ({kept} memories)"));
+    match kept {
+        _ if failed.is_empty() => Ok(kept),
+        0 => Err(failed.join("\n")),
+        _ => Err(format!("wrote down what you said about the world ({kept} memories)\n{}", failed.join("\n"))),
     }
-    said
 }
 
 /// Write the files of `init`; returns what to say about them.
-fn init_write(dir: &Path, a: &InitAnswers, config: &str, utc_offset_hours: i32, new: &mut starter::New) -> Result<Vec<String>, String> {
+fn init_write(dir: &Path, a: &InitAnswers, config: &str, files: &[(String, Vec<u8>)], new: &mut starter::New) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     if let Some(s) = &a.starter {
-        let files = s.files(&crate::util::today(utc_offset_hours));
-        for (rel, data) in &files {
+        for (rel, data) in files {
             new.file(dir, rel, data)?;
         }
         said.push(format!("wrote {}, the first room and the rules ({} files in people, rooms, rules and templates)", s.name(), files.len()));

@@ -446,6 +446,11 @@ impl Plan {
         self.paths().filter(move |p| !own.contains(p))
     }
 
+    /// The names that copies which are here already get.
+    pub(crate) fn moved_in(&self) -> impl Iterator<Item = &str> {
+        self.moving.files.iter().filter(|m| is_incoming(&m.from)).map(|m| m.to.as_str())
+    }
+
     /// Put a file that is written already ([`incoming_name`]) in its place. The place
     /// is free, or the plan is refused.
     pub(crate) fn place(&mut self, incoming: &str, to: &str, sha256: &str) {
@@ -1288,6 +1293,14 @@ fn one_file(a: &Path, b: &Path) -> bool {
         let _ = (a, b);
         false
     }
+}
+
+/// Give a folder a name that nobody has.
+pub(crate) fn rename_new_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_new(from, to).unwrap_or_else(|| match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
+    })
 }
 
 /// Rename a file, but not over another one, in one step. None: that cannot be done here.

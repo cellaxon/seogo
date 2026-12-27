@@ -777,6 +777,21 @@ fn lost_memories(cfg: &crate::config::Config, g: &Graph) -> Option<String> {
     ))
 }
 
+/// What is wrong in a workspace as it would be: its lines, its relations, its rooms.
+pub(crate) fn errors(s: &Snapshot) -> Vec<String> {
+    let g = &s.graph;
+    let mut out: Vec<String> = g.load_errors.clone();
+    out.extend(g.rel_errors.iter().flat_map(|((rel, i), errs)| errs.iter().map(move |e| format!("{rel} {}: {e}", g.nodes[*i].id))));
+    for b in &s.cfg.bundles {
+        for (_, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(&s.cfg, n)) {
+            let req = bundle::Request { name: &b.name, target: &n.id, ..Default::default() };
+            out.extend(bundle::render_marked(&s.cfg, g, &req).err().filter(|e| !e.is(Kind::NoCase)).map(|e| format!("bundle {} {}: {e}", b.name, n.id)));
+        }
+    }
+    out.sort();
+    out
+}
+
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     // a check looks at the files as they are now, not at a snapshot a watcher
     // has not updated yet

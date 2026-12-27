@@ -595,6 +595,16 @@ fn is_version(t: &str) -> bool {
     t.split('.').count() <= 4 && t.split('.').all(number)
 }
 
+/// Which of two versions is the higher one: number by number, and one that is missing counts as 0.
+pub(crate) fn compare(a: &str, b: &str) -> std::cmp::Ordering {
+    let of = |t: &str| -> Vec<u32> {
+        let mut n: Vec<u32> = t.split('.').map(|n| n.parse().unwrap_or(0)).collect();
+        n.resize(4, 0);
+        n
+    };
+    of(a).cmp(&of(b))
+}
+
 fn is_language(t: &str) -> bool {
     let mut parts = t.split('-');
     let first = parts.next().unwrap_or("");
@@ -630,6 +640,14 @@ mod tests {
         assert_eq!(r.manifest.unwrap().people[0].role, "Baker");
         // as Windows writes it
         assert!(read(&SMALL.replace('\n', "\r\n")).found.is_empty());
+    }
+
+    #[test]
+    fn versions_are_numbers() {
+        use std::cmp::Ordering::*;
+        for (a, b, is) in [("1.10", "1.9", Greater), ("1", "1.0", Equal), ("1.0.0.1", "1", Greater), ("2", "10", Less), ("01", "1", Equal)] {
+            assert_eq!((compare(a, b), compare(b, a)), (is, is.reverse()), "{a} {b}");
+        }
     }
 
     /// The document names every key, and has the small pack of this test.

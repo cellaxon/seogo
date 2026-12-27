@@ -622,7 +622,8 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         let parts = r.preview.as_ref().map(|p| parts::new((&p.to, &p.made.sha256, p.made.bytes), &(made.sha256.clone(), made.bytes)));
         let more = [(pictures::CHECKED, &checked), (FROM, &from), (media::MEDIA, &r.media), (parts::PARTS, &parts)];
         let more: Vec<(&str, &Value)> = more.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))).collect();
-        let line = |id: &str, recorded: &str| resources::register_event(kind, owner, &file, p.description, (p.fields, &more), id, (&date, recorded));
+        let line =
+            |id: &str, recorded: &str| resources::register_event(kind, (&owner.ty, &owner.id), &file, p.description, (p.fields, &more), id, (&date, recorded));
         lines.push(line(&new, &recorded));
         same.push(line("", ""));
         for id in &old {

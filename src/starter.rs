@@ -114,6 +114,10 @@ struct Names {
     later: String,
     world_label: String,
     world_unknown: String,
+    world_in_memory: String,
+    own_pack: String,
+    own_pack_where: String,
+    called_only: String,
     world_default: String,
     user_default: String,
     private_default: String,
@@ -200,6 +204,8 @@ pub struct Starter {
     /// One of [`PERSONAL`].
     pub personal: &'static str,
     pub world: World,
+    /// The world is that of a pack.
+    pub from_pack: bool,
     /// Whether memories can be written.
     pub remembers: bool,
     /// Whether people, rooms and rules can be, and so a conversation can
@@ -237,6 +243,27 @@ pub fn private_record(language: &str) -> Result<String, String> {
     Ok(format!("{{ id = \"{PRIVATE}\", name = {name}, memory = \"private\" }}"))
 }
 
+/// Instead of this line of a room, which says that everybody answers a question to everybody: one
+/// that does not. None: somebody wrote the line themselves.
+pub(crate) fn called_only(line: &str) -> Option<String> {
+    let t = LANGUAGES.iter().find(|t| t.room.lines().any(|l| l.trim_end() == line.trim_end()))?;
+    Some(Starter::new(t.code).ok()?.names.called_only)
+}
+
+/// Whether a memory about the user says who they are in the world, and whether it says what to call
+/// them, in any language of `init`.
+pub(crate) fn about_user(text: &str) -> [bool; 2] {
+    let begins = |of: &str| of.split('{').next().is_some_and(|b| !b.is_empty() && text.starts_with(b));
+    let all: Vec<Names> = languages().filter_map(|l| Some(Starter::new(l).ok()?.names)).collect();
+    [all.iter().any(|n| begins(&n.user_memory)), all.iter().any(|n| begins(&n.call_memory))]
+}
+
+/// The language of `init` for a tag such as `pt-BR`.
+pub(crate) fn language(tag: &str) -> Option<&'static str> {
+    let first = tag.split('-').next()?;
+    languages().find(|l| *l == first)
+}
+
 /// What is in the way of a first person in this folder.
 pub fn in_the_way(dir: &Path) -> Vec<&'static str> {
     PLACES.iter().copied().filter(|p| std::fs::symlink_metadata(dir.join(p)).is_ok()).collect()
@@ -266,6 +293,7 @@ impl Starter {
             texts,
             names,
             personal: "unknown",
+            from_pack: false,
             remembers: true,
             writes: true,
             tokens: false,
@@ -282,6 +310,32 @@ impl Starter {
     /// The name of the first room.
     pub fn room(&self) -> &str {
         &self.names.room
+    }
+
+    pub fn language(&self) -> &'static str {
+        self.texts.code
+    }
+
+    /// The line after the worlds of the list, and the question that follows it.
+    pub fn own_pack(&self) -> &str {
+        &self.names.own_pack
+    }
+
+    pub fn own_pack_where(&self) -> &str {
+        &self.names.own_pack_where
+    }
+
+    /// The first person and the first room, as somebody who is there already.
+    pub(crate) fn there(&self) -> crate::pack::place::There {
+        use crate::pack::place::{Known, There};
+        let n = &self.names;
+        let one = |id: &str, name: &str, more: &[String]| Known {
+            id: id.into(),
+            name: name.into(),
+            names: std::iter::once(name.to_string()).chain(more.iter().cloned()).collect(),
+            ..Default::default()
+        };
+        There { people: vec![one(PERSON.0, &n.name, &n.aliases)], rooms: vec![one(ROOM.0, &n.room, &[])], last_person: 1, last_room: 1 }
     }
 
     /// The question that [`PERSONAL`] answers.
@@ -397,8 +451,10 @@ impl Starter {
         };
         out.extend(t.rules.iter().map(|r| (format!("rules/{}/RULE.md", r.0), fits(r))));
         let personal = t.personal.iter().find(|r| r.0 == self.personal).map(fits).unwrap_or_default();
+        let name = self.world_name();
         if self.remembers {
-            let mut rule = t.world.replace("@NAME@", &self.world_name());
+            // (what somebody wrote into a pack is no part of a rule)
+            let mut rule = t.world.replace("@NAME@", if self.from_pack { &n.world_in_memory } else { &name });
             if self.private {
                 rule = format!("{}\n\n{}", rule.trim_end(), private_rule(t.code, PRIVATE));
             }
