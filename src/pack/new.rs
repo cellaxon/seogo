@@ -54,7 +54,7 @@ pub fn new(r: &Req) -> Result<Value, String> {
         return Ok(out);
     }
     // nothing but the pack, the choices and the place is in the code: the rest is made from them
-    let of = json!([p.fingerprint, into.to_string_lossy(), r.choice, format!("{:?}", r.options)]).to_string();
+    let of = json!([p.fingerprint, into.to_string_lossy(), r.choice, format!("{:?}", r.options), d.first()]).to_string();
     let code = txn::sha256(of.as_bytes()).rsplit(':').next().unwrap_or_default()[..16].to_string();
     if r.confirm.as_deref() != Some(code.as_str()) {
         let who = Caller { role: String::new(), room: String::new(), actor: "seogo pack import".into() };
@@ -116,7 +116,7 @@ fn target(into: &Path) -> Result<PathBuf, String> {
     if std::fs::read_dir(&whole).map_err(e)?.next().is_some() {
         return Err(format!("{} is not empty: a pack gets a new folder. Choose another name", util::display_path(&whole)));
     }
-    if std::env::current_dir().ok().and_then(|d| d.canonicalize().ok()).is_some_and(|d| d.starts_with(&whole)) {
+    if std::env::current_dir().ok().and_then(|d| d.canonicalize().ok()).is_some_and(|d| whole.canonicalize().is_ok_and(|w| d.starts_with(w))) {
         return Err("this is the folder you are in, and it cannot be put in place of itself: give the name of a new folder".into());
     }
     Ok(whole)

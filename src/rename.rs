@@ -1762,7 +1762,17 @@ impl Moved {
         }
         let folders: Vec<Move> = self.rest.record.iter().flat_map(|r| &r.folders).map(|f| Move { from: f.to.clone(), to: f.from.clone() }).collect();
         plan.says.insert("moved_back".into(), json!({"files": self.files.len(), "folders": folders}));
-        let rest = self.rest.reversed(&ws.root, o);
+        let mut rest = self.rest.reversed(&ws.root, o);
+        // what somebody changed or removed since is not taken back, so it is not brought back later either
+        if let Some(svc) = ws.memory()?.filter(|_| rest.after == After::Pack) {
+            let mut here = Vec::new();
+            for f in rest.forget {
+                if svc.backend.get(&f.id)?.is_some_and(|i| i.status == memory::ACTIVE) {
+                    here.push(f);
+                }
+            }
+            rest.forget = here;
+        }
         plan.also = json!({"edits": rest.edits}).to_string();
         plan.moving.aside = Some(serde_json::to_string(&rest).map_err(|e| e.to_string())?);
         Ok(())
@@ -1921,8 +1931,8 @@ pub fn go_on(ws: &Workspace) -> Result<Done, String> {
                 txn::fault::run("rename_memory");
             }
             for f in &rest.facts {
-                add(ws, &rest, f)?;
-                done.changed += usize::from(rest.after == After::Pack);
+                let added = add(ws, &rest, f)?;
+                done.changed += usize::from(added && rest.after == After::Pack);
                 txn::fault::run("pack_fact");
             }
             for f in &rest.forget {
@@ -1970,8 +1980,15 @@ fn edit(ws: &Workspace, rest: &Rest, e: &Edit) -> Result<bool, String> {
     Ok(ours.get())
 }
 
-fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<(), String> {
+/// False: the owner has the same text from elsewhere already, e.g. from the pack that came in again.
+fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<bool, String> {
+    let ours = std::cell::Cell::new(true);
     apply(ws, rest, &item.owner, &|svc| {
+        let twin = |x: &MemoryItem| x.status == memory::ACTIVE && x.text == item.text && !rest.facts.iter().any(|f| f.id == x.id);
+        if rest.after == After::Pack && svc.backend.of_owner(&item.owner)?.iter().any(twin) {
+            ours.set(false);
+            return Ok(None);
+        }
         Ok(match svc.backend.get(&item.id)? {
             None => Some(memory::Change::Insert(item.clone())),
             // (what an undo archived is there again when that is undone)
@@ -1980,7 +1997,8 @@ fn add(ws: &Workspace, rest: &Rest, item: &MemoryItem) -> Result<(), String> {
             }
             Some(_) => None,
         })
-    })
+    })?;
+    Ok(ours.get())
 }
 
 /// False: what somebody wrote into the entry since is theirs, and stays.

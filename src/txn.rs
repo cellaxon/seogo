@@ -423,9 +423,9 @@ impl Plan {
         self.files.iter().filter(|f| f.before != f.after).collect()
     }
 
-    /// Nothing is to be done.
+    /// Nothing is to be done, also not after the files (facts of a pack, for example).
     pub fn is_empty(&self) -> bool {
-        self.changed().is_empty() && self.moving.files.is_empty()
+        self.changed().is_empty() && self.moving.files.is_empty() && self.moving.aside.is_none()
     }
 
     /// It is not answered before it is in the files.
@@ -479,7 +479,7 @@ impl Plan {
             s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
             s.push('\0');
             let after = f.after.as_ref().map(|a| match self.timed.get(&f.rel).and_then(|(end, known)| Some((a.strip_suffix(&end[..])?, known))) {
-                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", known.as_bytes()].concat()),
+                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", &self.masked(known.as_bytes())].concat()),
                 None => sha256(&self.masked(a)),
             });
             s.push_str(&after.unwrap_or_default());
