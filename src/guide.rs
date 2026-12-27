@@ -116,13 +116,10 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
 /// a seogo, or has a path that a shell would read otherwise. Only for texts of this PC.
 pub fn program(l: &str, exe: Option<&std::path::Path>) -> String {
     let Some(exe) = exe.filter(|e| e.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("seogo"))) else { return String::new() };
-    let mut path = util::display_path(exe).trim_start_matches(r"\\?\").to_string();
-    if cfg!(windows) {
-        path = path.replace('\\', "/");
-        // (shells differ in how they write the drive)
-        if path.as_bytes().get(1) == Some(&b':') {
-            path[..1].make_ascii_uppercase();
-        }
+    let mut path = if cfg!(windows) { util::slash_path(exe) } else { util::display_path(exe) };
+    // (shells differ in how they write the drive)
+    if cfg!(windows) && path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_uppercase();
     }
     if crate::connect::plain_value("path", &path, 400).is_err() || path.contains('\\') {
         return String::new();

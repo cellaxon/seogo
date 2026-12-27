@@ -410,3 +410,50 @@ fn the_card_says_what_may_be_written() {
         assert!(t.contains("Writing is off in this folder"), "{access}: {t}");
     }
 }
+
+/// The card does not know who asks: what depends on a token, or on what is written, is not said.
+#[test]
+fn the_card_says_nothing_about_writing_that_is_not_certain() {
+    common::isolate_state();
+    let some = |s: &str| Some(s.to_string());
+    let card_of = |rooms: Option<&str>, access: &str, edit: &dyn Fn(String) -> String| {
+        let d = tempfile::tempdir().unwrap();
+        let o = seogo::server::InitOptions {
+            preset: some("personas"),
+            starter: some("all"),
+            lang: some("en"),
+            access: some(access),
+            personal: some("unknown"),
+            port: some("47999"),
+            rooms: rooms.map(String::from),
+            ..Default::default()
+        };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let path = d.path().join("seogo.toml");
+        std::fs::write(&path, edit(std::fs::read_to_string(&path).unwrap())).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let t = tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap();
+        assert!(t.contains("Room card"), "{t}");
+        t
+    };
+    let same = |c: String| c;
+    // rooms with a token: who has none can write nothing in them
+    let t = card_of(Some("HR"), "full", &same);
+    assert!(!t.contains("Writing is o"), "{t}");
+    // a default role for a part of the files
+    let part = |role: &'static str| {
+        move |c: String| {
+            let was = c.lines().find(|l| l.starts_with("default_role")).unwrap().to_string();
+            c.replace(&was, "default_role = \"part\"") + "\n[[permissions.roles]]\nname = \"part\"\n" + role + "\n"
+        }
+    };
+    for role in [r#"groups = ["read", "memory", "wiki"]"#, r#"groups = ["read", "resource"]"#, "groups = [\"read\", \"persona\"]\ntypes = [\"person\"]"] {
+        let t = card_of(None, "full", &part(role));
+        assert!(!t.contains("Writing is o"), "{role}: {t}");
+    }
+    // the same way of editing, with roles that are certain
+    let t = card_of(None, "full", &part(r#"groups = ["read", "memory"]"#));
+    assert!(t.contains("Writing is on for memories only"), "{t}");
+    let t = card_of(None, "full", &part(r#"groups = ["read", "persona"]"#));
+    assert!(t.contains("Writing is on in this folder"), "{t}");
+}

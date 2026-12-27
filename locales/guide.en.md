@@ -250,7 +250,7 @@ seogo has a panel for Orca's right sidebar: the people of a room with their face
 3. After a yes run the command that `next` in the answer names.
 4. The user turns it on, in the settings of Orca; never do that yourself. Ask whether to open that page, and after a yes run `seogo panel settings`.
 
-`seogo setup --panel none` takes it away, in the same steps. It needs Orca 1.4.246 or newer and a connected bot (topic `connect`); other programs have no such panel.
+`seogo setup --panel none` takes it away, with steps 2 and 3. It needs Orca 1.4.246 or newer and a connected bot (topic `connect`); other programs have no such panel.
 <!-- nightly -->
 ## Commit every day
 

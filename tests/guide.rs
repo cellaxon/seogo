@@ -688,6 +688,10 @@ fn the_texts_name_the_program_for_a_shell_without_the_path() {
     let text = at(&format!("{drive}/opt/ada b/{exe}"));
     assert!(text.contains(&format!("`\"{shown}/opt/ada b/{exe}\"`")), "{text}");
     assert_eq!(text.contains("`& \""), cfg!(windows), "{text}");
+    if cfg!(windows) {
+        let text = at(r"\\?\UNC\files\bin\seogo.exe");
+        assert!(text.contains(" write `//files/bin/seogo.exe` in its place"), "{text}");
+    }
     // another program, and a path that a shell would read otherwise
     for p in ["/bin/other".to_string(), format!("{drive}/a$(b)/{exe}"), format!("{drive}/a`b/{exe}"), "/bin/seogo (deleted)".into()] {
         assert_eq!(at(&p), "", "{p}");

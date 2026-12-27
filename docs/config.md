@@ -369,7 +369,8 @@ texts of a person come when that person is going to speak. The answer starts wit
 - Writing is on in this folder: the seogo tools can change it, so never say that you only read here. Whether to ask first is up to the rules and your own instructions.
 ```
 
-The line about writing says what `[write]`, `[memory]` and the role of the room allow: everything, memories only, or nothing.
+The line about writing says what `[write]`, `[memory]` and the default role allow: everything, memories only, or nothing. It is left out
+where that is not certain: when there are `[[permissions.rooms]]`, or the role may write only a part (some groups or `types`).
 
 Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
 files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not

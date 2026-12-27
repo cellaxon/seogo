@@ -609,6 +609,8 @@ fn a_folder_that_is_settled_does_not_offer_the_interview() {
                 let card = home(&ws);
                 assert!(!card.contains(offer) && !card.contains("offers left"), "{lang} {tool}: {card}");
                 assert!(card.contains("The user has set it up already: do not offer the interview yourself"), "{lang} {tool}: {card}");
+                // a second room alone says nothing about the world
+                assert!(card.contains("before you have read what is written about it"), "{lang} {tool}: {card}");
                 // the user's own lines are there, and the file is as it was
                 assert!(before.lines().all(|l| card.contains(l)) && card.contains("- Mine: read") == text.contains("- Mine: read"), "{card}");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), text);

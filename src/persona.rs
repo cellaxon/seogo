@@ -370,7 +370,7 @@ const GUIDE: &str =
 
 /// The same once the user has set the workspace up ([`crate::guide::is_settled`]): an agent that reads
 /// of an interview offers it, and takes what it has not read for something that is missing.
-const GUIDE_SETTLED: &str = "The user has set it up already: do not offer the interview yourself, and do not say that it is empty or that its world is not decided. When the user asks for a change or for the interview, read workspace_guide() or workspace_guide(topic=\"interview\") first, and do as it says";
+const GUIDE_SETTLED: &str = "The user has set it up already: do not offer the interview yourself, and do not say that it is empty, or that its world is not decided before you have read what is written about it. When the user asks for a change or for the interview, read workspace_guide() or workspace_guide(topic=\"interview\") first, and do as it says";
 
 /// The line of a card about the keeper, in the rooms whose case asks for it.
 /// While nobody keeps the workspace, the one who leads the room does. `here`:
@@ -449,18 +449,32 @@ pub fn has_card(cfg: &Config, g: &Graph, b: &BundleDef, members: &[usize]) -> bo
     b.layout.as_deref() != Some("plain") && is_room(cfg, &types, b) && members.iter().any(|i| types.contains(&g.nodes[*i].ty) && working(cfg, &g.nodes[*i]))
 }
 
-/// What the tools may write in this room. A bot can have a sentence in its own instructions that it
-/// only reads until it is told otherwise, and would take that for the state of the folder.
-fn writing(cfg: &Config, target: &Node) -> &'static str {
+/// What the tools may write here, where that is certain. A bot can have a sentence in its own
+/// instructions that it only reads until it is told otherwise, and would take that for the state of
+/// the folder. With rooms that have a token it depends on who asks, which the card does not know,
+/// and a role for a part of the files is neither "on" nor "off": nothing is said then.
+fn writing(cfg: &Config) -> Option<&'static str> {
     let p = &cfg.permissions;
-    let role = p.rooms.iter().find(|r| r.room == target.label).map_or(&p.default_role, |r| &r.role);
-    let may = |group: &str| p.roles.iter().any(|r| r.name == *role && r.groups.iter().any(|g| g == group));
-    if cfg.write.enabled && may("persona") {
-        "Writing is on in this folder: the seogo tools can change it, so never say that you only read here. Whether to ask first is up to the rules and your own instructions."
-    } else if cfg.memory.as_ref().is_some_and(|m| !m.read_only) && may("memory") {
-        "Writing is on for memories only: the seogo tools can change nothing else in this folder."
+    let (files, memory) = (cfg.write.enabled, cfg.memory.as_ref().is_some_and(|m| !m.read_only));
+    let off = Some("Writing is off in this folder: the seogo tools only read.");
+    if !files && !memory {
+        return off;
+    }
+    if !p.rooms.is_empty() {
+        return None;
+    }
+    let role = p.roles.iter().find(|r| r.name == p.default_role);
+    let may = |group: &str| role.is_some_and(|r| r.groups.iter().any(|g| g == group));
+    if files && may("persona") && role.is_some_and(|r| r.types.is_empty()) {
+        Some(
+            "Writing is on in this folder: the seogo tools can change it, so never say that you only read here. Whether to ask first is up to the rules and your own instructions.",
+        )
+    } else if files && ["persona", "resource", "wiki", crate::perms::WORKSPACE].iter().any(|g| may(g)) {
+        None
+    } else if memory && may("memory") {
+        Some("Writing is on for memories only: the seogo tools can change nothing else in this folder.")
     } else {
-        "Writing is off in this folder: the seogo tools only read."
+        off
     }
 }
 
@@ -550,7 +564,7 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         _ => None,
     });
     let keeper = keeper_line(cfg, g, bundle, target, s.here);
-    let writing = (!s.has_room).then(|| writing(cfg, target).to_string());
+    let writing = (!s.has_room).then(|| writing(cfg)).flatten().map(String::from);
     let mut notes: String = keeper.iter().chain(&writing).chain(s.notes).map(|n| format!("\n- {n}")).collect();
     if ended(cfg, target) {
         notes.push_str("\n- This room is closed. Tell the user.");

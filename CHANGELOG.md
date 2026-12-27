@@ -10,7 +10,8 @@ Five things that came up when a new user did the first steps by chat only. No fo
 
 - **A bot that is connected already:** after the update run `seogo setup`, then the command it names, and open a new chat. The section in the bot's instructions gets the new text; one that you edited stays, and the plan shows the
   difference. What is in the room card and in `workspace_guide` comes with the new server, in the next chat.
-- **The rule `rules/world` of a folder that you have** stays as it is. The guide says the same, so nothing has to be done.
+- **The rule `rules/world` of a folder that you have** stays as it is. The guide says the same. A bot that reads only the rule can still write a world at once; to rule that out,
+  put "(In the first interview, and when the world is chosen or changed: only after the yes to a summary.)" in the place of the sentence in brackets about the first interview.
 
 ### Everything
 
@@ -21,6 +22,7 @@ Five things that came up when a new user did the first steps by chat only. No fo
 - **`seogo` works before Orca was restarted.** A program that ran during the installation does not know the new `PATH`. The section of a bot and `workspace_guide` now name the full path of `seogo` on this PC for that case, in the form that
   PowerShell, Git Bash and the shells of macOS and Linux take. It is written into no file of the folder. The installers say it at the end.
 - **The room card says what may be written:** everything, memories only, or nothing. A bot whose own instructions say that it starts by reading no longer has to guess what the folder allows. Whether it asks first is still up to its instructions and the rules.
+  Where rooms have a token, or the role may write only a part, the line is left out: it would not be right for everyone.
 - **A summary first, also when a request is exact.** The guide says for a world, a new room and a new person: show all of it on one screen, mark what you did not say, and write after one yes. "Do it without asking" still does it at once, and
   facts you tell in a conversation are still written down without a question.
 
