@@ -2,9 +2,31 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased (0.6.0)
+## 0.6.0 (2026-12-27)
 
-In development; it reports itself as `0.6.0-dev`.
+People answer with their faces, a world with its people goes to others as one file, and a folder has a backup.
+The formats of the workspace files stay as they are, and no setting has to change.
+
+### Changes to make
+
+**On every upgrade**
+
+- `seogo update` (from 0.5.0), or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+- `min_seogo` can stay as it is: there is no new setting, and 0.5.0 on another PC reads the same folder.
+
+**When you use one of these**
+
+- **Faces in a folder that you have:** nothing changes until you ask for them. Say in a chat "put the faces in", then run `seogo setup --apply` for a connected bot and open a new chat ([how](docs/config.md#faces-above-the-answers)).
+- **Scripts:** `seogo init --starter yes` now makes three people, not one; for only Seorangi use `one`. `seogo setup` at a terminal answers in words; `--json` gives the JSON (without a terminal nothing changes).
+  `seogo init` without `--lang` takes the language of the PC.
+
+**What cannot be undone**
+
+- A pack that you gave away. Look through the text that `seogo pack export` writes for you before you say yes.
+- `workspace_undo` takes an import or a restore back for 7 days. Before you go back to 0.5.0, undo with 0.6.0 what you do not want to keep.
+- Going back is `seogo update --back`. 0.5.0 cannot read a backup file: restore what you need first ([more](docs/compatibility.md#going-back-from-060-to-050)).
+
+### Everything
 
 - **New: packs.** A pack is a made-up world with its people and rooms, as a folder or a zip, to give to others. [docs/pack-format.md](docs/pack-format.md) says how to make one by hand,
   and [examples/pack](examples/pack) is one.

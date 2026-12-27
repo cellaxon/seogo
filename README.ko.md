@@ -14,7 +14,7 @@ Orca에 맞춰 만들었습니다. MCP를 지원하는 다른 AI 도구에도 �
 
 ## Orca에서 시작하기
 
-아무것도 없는 상태에서 첫 대화까지 네 단계이고, 거의 다 채팅으로 합니다. seogo 0.5.0 이상이 필요합니다.
+아무것도 없는 상태에서 첫 대화까지 네 단계이고, 거의 다 채팅으로 합니다. seogo 0.6.0 이상이 필요합니다.
 [Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 방, 그리고 그들이 아는 것을 줍니다.
 다른 도구를 쓴다면 아래의 [Orca와 다른 도구](#orca와-다른-도구)를 먼저 보고 [빠른 시작](#빠른-시작)으로 가세요.
 
@@ -29,8 +29,8 @@ Orca에 맞춰 만들었습니다. MCP를 지원하는 다른 AI 도구에도 �
 https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴더에 my-team 폴더를 만들어서 너와 연결해 줘. README.ko.md의 "Orca에서 시작하기"를 먼저 읽어. 내가 정할 것은 여기서 하나씩 물어보고, 컴퓨터에 무엇을 하기 전에는 할 일을 쉬운 말로 보여 준 다음 내 대답을 기다려.
 ```
 
-봇이 묻는 것에 답합니다. 봇은 컴퓨터를 바꾸기 전에 무엇을 할지 말하고 좋다는 답을 기다립니다. seogo를 설치하고, 첫 인물이 있는 폴더를
-만듭니다. 폴더를 돌보는 사서 고양이 서랑이입니다(seogo 0.6.0부터는 먼저 해 보는 강아지 보리와, 만들기 전에 재 보는 비버 뚝딱도 함께 있습니다).
+봇이 묻는 것에 답합니다. 봇은 컴퓨터를 바꾸기 전에 무엇을 할지 말하고 좋다는 답을 기다립니다. seogo를 설치하고, 첫 인물들이 있는 폴더를
+만듭니다. 폴더를 돌보는 사서 고양이 서랑이, 먼저 해 보는 강아지 보리, 만들기 전에 재 보는 비버 뚝딱입니다.
 그리고 자기를 폴더에 연결합니다. 봇은 seogo 도구를 받고, 봇의 지침에는 표시가 붙은 구역 하나가 들어갑니다. seogo 서버도 지금
 켜지고, 로그인할 때마다 켜집니다. 봇이 하지 못하면 [터미널](#터미널에서-같은-일-하기)로 합니다.
 
@@ -56,7 +56,7 @@ https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴
 당신은 2번의 문장을 받은 봇입니다. 사용자의 언어로 말합니다. 아래 번호마다 무엇을 하는지 먼저 쉬운 말로 알리고, 좋다는 답을 기다립니다.
 `--yes`는 쓰지 않고, 토큰은 출력하지 않습니다.
 
-1. **설치.** `seogo --version`이 0.5.0 이상이면 건너뜁니다. Windows(PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
+1. **설치.** `seogo --version`이 0.6.0 이상이면 건너뜁니다. 더 옛 버전이 있으면 설치 프로그램이 계획부터 보여 주고 어떻게 이어 갈지 알려 줍니다. Windows(PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS와 Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. 지금 쓰는 셸은 바뀐 `PATH`를 아직 모를 수 있습니다. 그러면
    `seogo` 대신 `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"`(PowerShell)나 `~/.local/bin/seogo`로 부릅니다.
 2. **폴더 만들기.** `seogo init "$HOME/my-team" --preset personas --lang ko --access full`(영어면 `--lang en`). `--access full`의 뜻을 먼저 말합니다. 이 폴더에 연결한

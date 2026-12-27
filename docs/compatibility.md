@@ -120,7 +120,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.5.0, with a `deprecated` note, and go away in a later version | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.0, with a `deprecated` note, and go away in a later version | n/a |
 
 Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
 
