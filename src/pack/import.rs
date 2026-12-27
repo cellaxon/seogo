@@ -348,8 +348,9 @@ fn there(ws: &Workspace, s: &Snapshot) -> There {
     let all = |ty: &Option<String>| -> Vec<Known> {
         let Some(t) = ty.as_ref().and_then(|ty| s.cfg.types.iter().find(|t| t.name == *ty)) else { return Vec::new() };
         let name = crate::graph::name_field(t).unwrap_or("id");
-        let known = |n: &crate::graph::Node| {
+        let known = |i: usize, n: &crate::graph::Node| {
             let mut names = vec![n.get_str(name)];
+            names.extend(s.graph.former_names(i).iter().cloned());
             for v in t.aliases.iter().filter_map(|a| n.get(a)) {
                 let texts = rename::texts_of(&v);
                 names.extend(texts.iter().flat_map(|x| rename::parts(t, x)));
@@ -364,7 +365,7 @@ fn there(ws: &Workspace, s: &Snapshot) -> There {
                 left: persona::ended(&s.cfg, n),
             }
         };
-        s.graph.of_type(&t.name).map(|(_, n)| known(n)).collect()
+        s.graph.of_type(&t.name).map(|(i, n)| known(i, n)).collect()
     };
     let last = |ty: &Option<String>| ty.as_ref().map_or(0, |t| write::highest(ws, s, t));
     There { last_person: last(&people), last_room: last(&rooms), people: all(&people), rooms: all(&rooms) }

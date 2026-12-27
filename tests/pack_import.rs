@@ -193,6 +193,21 @@ fn names_that_are_taken() {
     pc.check("village");
 }
 
+/// Somebody who was called so before is still found by that name.
+#[test]
+fn a_former_name() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    let mina = json!({"type": "person", "fields": {"name": "Sora", "emoji": "x", "role": "Guest", "slug": "sora", "rooms": ["01"]}});
+    call(&pc, "node_create", mina);
+    let to = ["rename", "0002", "--name", "Mina", "--slug", "mina"];
+    let v = run(&pc, &to).unwrap();
+    let v = run(&pc, &[&to[..], &["--confirm", &code(&v)]].concat()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let v = import(&pc, &FITS).unwrap();
+    assert!(v["needs"][0]["taken_by"].as_str().is_some_and(|w| w.contains("Mina")), "{v}");
+}
+
 /// The room of a name that the settings give something to is not one that a pack can bring.
 #[test]
 fn a_name_with_rights() {

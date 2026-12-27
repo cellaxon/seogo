@@ -367,10 +367,9 @@ fn a_place_without_a_name_is_refused() {
 fn a_place_that_windows_cannot_have() {
     let fx = fx(", local_only = true, store = \"photos?/{_name}/{file}\"");
     put(&fx, "in.jpg", &jpeg(1));
-    let before = fx.read(REGISTRY);
     let e = keep(&fx, "0002", "in.jpg").unwrap_err();
     assert!(e.contains("Windows cannot have \"photos?\""), "{e}");
-    assert_eq!(fx.read(REGISTRY), before);
+    assert!(!fx.root().join(REGISTRY).exists() && !fx.root().join("photos").exists());
 }
 
 fn git(fx: &Fx, args: &[&str]) {
