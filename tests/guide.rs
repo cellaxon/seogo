@@ -671,6 +671,8 @@ fn an_exact_request_is_not_a_yes_yet() {
     }
     let world = guide(&fx.ws, Some("world"), Some("en")).unwrap();
     assert!(world.contains("is not yet that yes") && world.contains("\"write it down at once\" of the rule"), "{world}");
+    // the card of this conversation is from before
+    assert!(world.contains("From then on do not offer the first interview, in this conversation either"), "{world}");
 }
 
 /// While a shell does not find `seogo`, the texts say what stands in its place: one word that every

@@ -177,7 +177,7 @@ Nothing can be written down in this folder, so nothing of an interview would sta
 The world is the background everybody shares: facts about the world the people live in and about the user. It can be anything: a company, a school, a country you made up.
 
 1. Ask, one at a time: what world it is, its name, what everybody must know, who the user is in it and what to call them. The user can take a sample, change one, or tell their own. Show the samples with number, kind, name and line. The user has a pack with a world: topic `pack`.
-2. Show on one screen all that you would write, with the rooms and people the user asked for along with it, and ask once. "Number 3, call me neighbour, and make a room" answers your questions and is not yet that yes; "write it down at once" of the rule about the world waits for it here, too. Say what comes from the sample: what everybody knows, what a room is for. After the yes write all of it. Only what the user said or chose; never make up the world.
+2. Show on one screen all that you would write, with the rooms and people the user asked for along with it, and ask once. "Number 3, call me neighbour, and make a room" answers your questions and is not yet that yes; "write it down at once" of the rule about the world waits for it here, too. Say what comes from the sample: what everybody knows, what a room is for. After the yes write all of it. Only what the user said or chose; never make up the world. From then on do not offer the first interview, in this conversation either, whatever the room card you have says.
 
 {how}
 
