@@ -1,6 +1,6 @@
 # Orca
 
-Orca is the first adapter. Orca bots call MCP tools; chats (rooms) keep their
+seogo is built for Orca and used in it every day. Orca bots call MCP tools; chats (rooms) keep their
 own history, and Orca automations run commands on a schedule.
 
 For the first time, from a new bot to its first answer, follow
@@ -42,7 +42,7 @@ part of the path. The server listens on 127.0.0.1 only.
 
 ## The people beside the chats
 
-seogo can show the people of the folder in Orca's right sidebar (Orca 1.4.246 or later). Choose a room there and click a face: seogo sends that room's chat
+seogo can show the people of the folder in Orca's right sidebar (Orca 1.4.246 or later; tried on Windows only). Choose a room there and click a face: seogo sends that room's chat
 a message such as "Ben, can we talk?" and brings the chat to the front.
 
 ```sh
@@ -114,5 +114,6 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
   the room rule makes the call the first step.
 * Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the
   server is warm (first load a few hundred).
-* Without Orca the same workspace works with any other adapter; nothing in
-  seogo depends on Orca.
+* The folder is not tied to Orca: the files, the server and the command line are
+  the same without it. The one command to connect, the chats of rooms, the panel and `--nightly`
+  are only for Orca, and other tools are not fully tested: [what works where](README.md#what-works-where).

@@ -1516,7 +1516,7 @@ in the call log as `"event": "apply"` with `"job": "memory_sync"`, the number of
 ## Connections
 
 `seogo setup --connect <client>=<name>` lets an agent program on this PC answer from this workspace. The clients it knows are
-part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<name>` is a bot: `--connect "orca=helper"`.
+part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `<name>` is a bot: `--connect "orca=helper"`.
 
 | option | meaning |
 |---|---|

@@ -1,5 +1,8 @@
 # Claude Code
 
+**Tested in part:** only automatic runs from the command line (`claude -p`), up to an answer from one of the people of a folder (December 2026, Claude Code 2.1, with the
+code on the way to seogo 0.4.0 and 0.5.0). A session typed by hand in the terminal is not tested. See [what works where](README.md#what-works-where).
+
 ## Connect (project scope, nothing in your user settings)
 
 Shared HTTP server:
@@ -36,7 +39,4 @@ and room, asks the running server, and falls back to reading the files.
 
 Room and token come from `.seogo/client.toml`; add `--with-room-token` to the
 hook command if the session should write (see [client-toml.md](client-toml.md)).
-
-Checked locally with Claude Code 2.1 (`claude -p --mcp-config .mcp.json
---strict-mcp-config --settings .claude/settings.json`): the hook injected the
-room bundle, and search, memory_add and memory_list worked over HTTP.
+There is no record of anybody using that way of passing a room token.

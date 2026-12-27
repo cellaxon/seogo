@@ -1,5 +1,7 @@
 # Gemini CLI and Antigravity
 
+**Not tested:** this page and its sample settings were not tried with either tool. See [what works where](README.md#what-works-where).
+
 Gemini CLI reads `mcpServers` from `.gemini/settings.json` (project) or the
 user settings. Shared server with `httpUrl`
 ([adapters/gemini/settings.json](../../adapters/gemini/settings.json), `$SEOGO_TOKEN`

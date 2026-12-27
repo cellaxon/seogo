@@ -851,9 +851,10 @@ command runs no hooks.
 
 Clients connect over MCP (HTTP or stdio) or use the CLI. Each adapter (`adapters/<client>/`,
 guide in `docs/clients/`) covers the same four things: connect, session-start injection,
-identity (room/session), scheduling.
+identity (room/session), scheduling. The table shows how it is built;
+[docs/clients](clients/README.md#what-was-tested) says what was tested with which client.
 
-| Feature | Core | Generic mechanism | Orca adapter | Other adapters | Works without Orca? |
+| Feature | Core | Generic mechanism | Orca adapter | Other adapters | Built to work without Orca? |
 |---|---|---|---|---|---|
 | Read tools, search, bundle | MCP tools | `seogo bundle` CLI | `orca bot tools add <url>` | MCP config per client | yes |
 | Session-start context | bundle | `seogo bundle` in any hook or instruction | rule in AGENTS.md / room file (no hook) | Claude Code `SessionStart` hook; AGENTS.md, GEMINI.md, rules files | yes |
@@ -862,7 +863,7 @@ identity (room/session), scheduling.
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
 | Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
-| People beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | yes, without it |
+| People beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | no, only in Orca |
 | Autostart | — | `seogo setup --apply` registers it; `seogo service install` prints it | same (systemd user unit) | same (not tested) | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 
