@@ -136,11 +136,12 @@ fn where_a_new_folder_can_be() {
         ("file", "no folder"),
         ("not/there", "make it first"),
         (".", "not empty"),
-        ("..", "not empty"),
     ] {
         let e = to(into).unwrap_err();
         assert!(e.contains(why), "{into}: {e}");
     }
+    // (as a path it has another form on each system)
+    assert!(to("..").is_err());
     assert_eq!(std::fs::read_to_string(pc.at("w/full/mine.txt")).unwrap(), "mine");
     // an empty one is fine, but not the one that the command runs in
     std::fs::create_dir(pc.at("w/village")).unwrap();
