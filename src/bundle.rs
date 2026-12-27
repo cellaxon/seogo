@@ -713,6 +713,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let everyone = takes_everyone(case, card, here.len());
     let people = if card { crate::persona::people(cfg, g, case, t, &here)? } else { String::new() };
     let (room_text, omitted) = without_omitted(&target_text);
+    let room_text = crate::guide::without_offer(cfg, g, room_text);
     let room = {
         let lists: Vec<String> = case.pick_docs.iter().filter(|_| case.pick).map(|p| pick_doc(g, p)).collect();
         let parts = [&room_text, rules, &people, &case.intro, &case.footer];

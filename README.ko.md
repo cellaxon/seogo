@@ -37,7 +37,7 @@ https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴
 **3. 새 채팅에서 인사합니다.** 지금 이 채팅에는 새 도구가 없습니다. Orca에는 새 채팅 단추가 따로 없습니다. 탭이 늘어선 줄에서 **＋**를 누르고
 봇의 이름 아래("helper · 사이드 채팅")에 있는 **Claude Code**를 고릅니다. "안녕?"이라고 적습니다. 답이 이름표로 시작하면 잘 된 것입니다.
 
-> **🐱 [사서] 서랑이**: 안녕. 여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?
+> **🐱 [사서] 서랑이**: 안녕. 여기를 같이 꾸며 보고 싶은데, 몇 가지만 물어봐도 될까?
 
 좋다고 답합니다. 이곳을 무엇에 쓸지, 인물들이 어떤 세계에 사는지, 당신은 누구인지, 또 누가 있으면 좋을지, 이 PC에만
 둘 것이 있는지를 한 번에 하나씩, 많아야 일곱 가지 묻습니다. 건너뛰어도 되고 "알아서 해 줘"라고 해도 됩니다. 먼저 요약을 보여 주고, 좋다고 한
@@ -58,7 +58,7 @@ https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴
 
 1. **설치.** `seogo --version`이 0.6.0 이상이면 건너뜁니다. 더 옛 버전이 있으면 설치 프로그램이 계획부터 보여 주고 어떻게 이어 갈지 알려 줍니다. Windows(PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS와 Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. 지금 쓰는 셸은 바뀐 `PATH`를 아직 모를 수 있습니다. 그러면
-   `seogo` 대신 `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"`(PowerShell)나 `~/.local/bin/seogo`로 부릅니다.
+   `seogo` 대신 `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"`(PowerShell), `"$LOCALAPPDATA/Programs/seogo/bin/seogo.exe"`(Git Bash), `~/.local/bin/seogo`(macOS, Linux)로 부릅니다.
 2. **폴더 만들기.** `seogo init "$HOME/my-team" --preset personas --lang ko --access full`(영어면 `--lang en`). `--access full`의 뜻을 먼저 말합니다. 이 폴더에 연결한
    에이전트가 폴더의 파일을 더하고 고칠 수 있다는 뜻입니다. 원하지 않으면 `--access read-only`로 합니다. 그러면 채팅에서 인물을 더할 수 없습니다. 이 옵션들을 주면
    터미널이 없을 때 아무것도 묻지 않고 보통의 답으로 정합니다. 셸에 터미널이 있으면 빈 입력을 줍니다(`</dev/null`, PowerShell은 `$null | seogo init ...`).
@@ -69,6 +69,7 @@ https://github.com/cellaxon/seogo 를 이 컴퓨터에 설치하고, 내 홈 폴
 4. **좋다고 하면 실행하기.** 그 답의 `next`에 적힌 명령(`seogo setup --apply ... --plan <코드>`)을 실행합니다. 보여 준 것만 그대로 합니다. 계획이 달라졌다고 하면 새 계획을
    보여 주고 다시 묻습니다. 서버가 답하기 시작했는지는 `seogo status`로 봅니다.
 5. **넘겨주기.** 사용자가 하는 3단계와 4단계를 알립니다. **＋**로 새 채팅을 열어 "안녕?"이라고 적는 것과, 패널을 켜는 방법입니다. 이 둘은 당신이 할 수 없고, 이 채팅에는 새 도구가 보이지 않습니다.
+   Orca를 다시 켜지 않아도 됩니다. 셸이 `seogo`를 찾지 못할 때 쓸 전체 경로가 당신의 지침에 들어 있습니다.
 
 ### 터미널에서 같은 일 하기
 
@@ -102,7 +103,7 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
 
 | 안 되면 | 볼 것 |
 |---|---|
-| 터미널이 `seogo`를 찾지 못함 | Orca를 껐다가 다시 켜고 새 터미널을 엽니다. 이미 켜져 있던 프로그램은 바뀐 `PATH`를 모를 수 있습니다. |
+| 터미널이 `seogo`를 찾지 못함 | Orca를 껐다가 다시 켜고 새 터미널을 엽니다. 이미 켜져 있던 프로그램은 바뀐 `PATH`를 모를 수 있습니다. 연결된 봇은 지침에 전체 경로가 있어서 다시 켜지 않아도 됩니다. |
 | `init`이 중간에 끝남 | `seogo init my-team`을 다시 실행하면 하던 데서 이어집니다. |
 | 봇을 묻지 않음 | 같은 터미널에서 `orca bot list`에 `helper`가 나와야 합니다(Linux에서 Orca 밖의 터미널이면 명령이 `orca-ide`입니다). 그다음 `my-team`에서 `seogo setup --apply --connect "orca=helper"`를 실행합니다. |
 | 봇에게 seogo 도구가 보이지 않음 | **＋**로 새 채팅을 엽니다. 그래도 없으면 `orca bot tools --bot helper`에 `seogo`가 있는지 봅니다(비밀 토큰이 나올 수 있으니 출력을 남에게 보이지 마세요). |

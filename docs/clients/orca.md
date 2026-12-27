@@ -16,7 +16,7 @@ seogo setup --apply --connect "orca=<bot>"      # asks, then registers the tools
 ```
 
 The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOUL.md` that says which room a chat belongs to, to prepare
-the room before an answer, and what to do when a tool fails. Open a new chat after that: an open one may not see the tools. See
+the room before an answer, what to do when a tool fails, where `seogo` is for a shell that does not find it, and where the panel of the people is. Open a new chat after that: an open one may not see the tools. See
 [connections](../config.md#connections) for the options and what is never written.
 
 A chat for another room: open a new one (**＋** in the row of tabs, then **Claude Code** under the name of the bot) and rename its tab to exactly the name of the room. The bot finds the room by the title that
@@ -41,6 +41,8 @@ orca bot tools add http://127.0.0.1:<port>/mcp/<token> --name seogo --bot <bot>
 part of the path. The server listens on 127.0.0.1 only.
 
 ## The people beside the chats
+
+In a chat, "make a side panel with my people" is enough: the bot shows what it would do, asks for your yes and makes this panel (`seogo guide panel`).
 
 seogo can show the people of the folder in Orca's right sidebar (Orca 1.4.246 or later; tried on Windows only). Choose a room there and click a face: seogo sends that room's chat
 a message such as "Ben, can we talk?" and brings the chat to the front.

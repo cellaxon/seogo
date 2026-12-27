@@ -36,7 +36,7 @@ in its instructions. The seogo server starts, now and at every login. If the bot
 **3. Say hello in a new chat.** The chat you are in does not have the new tools. Orca has no button for a new chat: press **＋** in the row of tabs and
 choose **Claude Code** under the name of the bot ("helper · Side chats"). Write "Hi". You'll know it worked if the answer begins with a name label:
 
-> **🐱 [Librarian] Seorangi**: Hi. I'm Seorangi, the librarian cat of this room. It's pretty empty in here. Mind if I ask a few things?
+> **🐱 [Librarian] Seorangi**: Hi. I'm Seorangi, the librarian cat of this room. We could set this place up together. Mind if I ask a few things?
 
 Say yes. At most seven questions follow, one at a time: what this place is for, what world its people live in, who you
 are, who else is there, what should stay on this PC. You can skip any of them, or say "you decide". You see a summary first, and nothing is written before your yes.
@@ -56,7 +56,7 @@ Never use `--yes`, and never print a token.
 
 1. **Install.** If `seogo --version` answers with 0.6.0 or newer, skip this. Over an older one the installer first shows a plan and says how to go on. Windows (PowerShell): `irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex`.
    macOS and Linux: `curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh`. Your shell may not know the new `PATH` yet: then call
-   `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"` (PowerShell) or `~/.local/bin/seogo` in the place of `seogo`.
+   `& "$env:LOCALAPPDATA\Programs\seogo\bin\seogo.exe"` (PowerShell), `"$LOCALAPPDATA/Programs/seogo/bin/seogo.exe"` (Git Bash) or `~/.local/bin/seogo` (macOS, Linux) in the place of `seogo`.
 2. **Make the folder.** `seogo init "$HOME/my-team" --preset personas --lang en --access full` (`--lang ko` for Korean). First say what `--access full` means: the agents
    connected to this folder may add and change its files. If they should not, use `--access read-only`; then nobody can be added in the chat. With these options it asks nothing
    when it has no terminal and takes the usual answers; if your shell has a terminal, give it an empty input (`</dev/null`, in PowerShell `$null | seogo init ...`).
@@ -67,6 +67,7 @@ Never use `--yes`, and never print a token.
 4. **Do it after a yes.** Run the command that `next` in that answer names, `seogo setup --apply ... --plan <code>`. It does exactly what was shown. When it says that the plan is another
    one now, show the new one and ask again. `seogo status` says when the server answers.
 5. **Hand over.** Tell the user the steps 3 and 4 that are theirs, further above: the new chat with **＋**, "Hi", and how to turn the panel on. You cannot do these two, and this chat does not see the new tools.
+   Orca need not be restarted: the section in your instructions has the full path of `seogo` for a shell that does not find it.
 
 ### The same in a terminal
 
@@ -101,7 +102,7 @@ A colleague who clones the folder runs the same command on it, `seogo init <fold
 
 | If something is wrong | Look at |
 |---|---|
-| The terminal does not find `seogo` | Close Orca, start it again and open a new terminal: a program that was running may not know the new `PATH`. |
+| The terminal does not find `seogo` | Close Orca, start it again and open a new terminal: a program that was running may not know the new `PATH`. A connected bot has the full path in its instructions and needs no restart. |
 | `init` stopped halfway | Run `seogo init my-team` again: it picks up where it left off. |
 | It did not ask for a bot | `orca bot list` in the same terminal must show `helper` (on Linux outside of Orca the command is `orca-ide`). Then run `seogo setup --apply --connect "orca=helper"` in `my-team`. |
 | The bot does not see the seogo tools | Open a new chat with **＋**. If that does not help, `orca bot tools --bot helper` must list `seogo` (it can print a secret token, so do not share its output). |

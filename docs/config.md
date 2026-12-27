@@ -366,7 +366,11 @@ texts of a person come when that person is going to speak. The answer starts wit
 - Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
 - Not for texts to other agents, nor for agents given only a coding task.
+- Writing is on in this folder: the seogo tools can change it, so never say that you only read here. Whether to ask first is up to the rules and your own instructions.
 ```
+
+The line about writing says what `[write]`, `[memory]` and the default role allow: everything, memories only, or nothing. It is left out
+where that is not certain: when there are `[[permissions.rooms]]`, or the role may write only a part (some groups or `types`).
 
 Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
 files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
@@ -692,7 +696,8 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
   line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most seven questions (what the folder
   is for, the world, you, people, rooms, personal details, what stays on this PC), each of which may be skipped, then a summary, and only after your yes
-  is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
+  is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. Once something is
+  written about the world, or there is a second room, the card leaves the line out by itself and says that the folder is set up; the file keeps it. In a folder
   made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
   samples for a folder that is in use already.
 - `--starter` says who is in the first room: `all` (Seorangi, Bori and Dduktak, the proposed answer; `yes` is the same), `one` (only Seorangi) or `no`. Seorangi answers when nobody is called, keeps the folder and offers the interview.
@@ -1708,7 +1713,7 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
 - **The people beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
   The choice is in `<folder>-<hash>.panel.toml` there, and 0.4.0 does not read it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
-  can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
+  can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section (with the full path of `seogo` on this PC, for a shell that does not find it by its name; when `seogo` moved, `seogo setup` writes the new one), and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
   workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title; the name of a bot of this PC and `: ` before it, which Orca adds when one bot opens a chat of another, do not count), which

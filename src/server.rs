@@ -331,7 +331,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, pictures of people, the keeper, connecting agents, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, pictures of people, the keeper, connecting agents, a side panel with the people, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {

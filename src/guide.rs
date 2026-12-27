@@ -22,6 +22,7 @@ pub const TOPICS: &[&str] = &[
     "where",
     "check",
     "connect",
+    "panel",
     "interview",
     "world",
     "person",
@@ -72,7 +73,7 @@ fn say(language: &str, part: &str, values: &[(&str, &str)]) -> String {
 pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result<String, String> {
     let set = std::env::var("SEOGO_LANG").ok();
     let l = crate::summary::text::language(asked.or(set.as_deref()));
-    let start = say(l, "start", &[]);
+    let start = say(l, "start", &[("program", &program(l, std::env::current_exe().ok().as_deref()))]);
     let Some(topic) = topic else {
         return Ok(format!("{start}\n\n{}\n\n{}\n", overview(ws, l)?, say(l, "topics", &[])));
     };
@@ -108,6 +109,28 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     };
     let room = if with_room(&*ws.config()?, topic) { format!("\n\n{}", say(l, "with-room", &[])) } else { String::new() };
     Ok(format!("{start}\n\n{body}{room}\n"))
+}
+
+/// What a shell takes for `seogo` while it does not find that name: the PATH of an installation is
+/// seen only by programs that start after it. With a space before it, or nothing when `exe` is not
+/// a seogo, or has a path that a shell would read otherwise. Only for texts of this PC.
+pub fn program(l: &str, exe: Option<&std::path::Path>) -> String {
+    let Some(exe) = exe.filter(|e| e.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("seogo"))) else { return String::new() };
+    let mut path = if cfg!(windows) { util::slash_path(exe) } else { util::display_path(exe) };
+    // (shells differ in how they write the drive)
+    if cfg!(windows) && path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_uppercase();
+    }
+    if crate::connect::plain_value("path", &path, 400).is_err() || path.contains('\\') {
+        return String::new();
+    }
+    // one word without quotation marks is the same command in every shell
+    let part = match path.chars().all(|c| c.is_alphanumeric() || "/:._-".contains(c)) {
+        true => "program.plain",
+        false if cfg!(windows) => "program.quoted-windows",
+        false => "program.quoted",
+    };
+    format!(" {}", say(l, part, &[("path", &path)]))
 }
 
 /// Whether both who come with a new folder are or were here: their names are taken then, in any
@@ -228,12 +251,31 @@ fn commits_daily(ws: &Workspace) -> bool {
     days.len() >= 2
 }
 
+/// What the line that offers the first interview names.
+const INTERVIEW: &str = "workspace_guide(topic=\"interview\"";
+
+/// Whether the user has set this folder up already, by the interview or on another way: something is
+/// written about its world, or it has more rooms than the first one.
+pub(crate) fn is_settled(cfg: &Config, g: &Graph) -> bool {
+    room_type(cfg).is_some_and(|t| working(cfg, g, t) > 1) || !facts(cfg, g, &[&World::of(cfg, g).owner]).is_empty()
+}
+
+/// The document of a room without the line that `seogo init` wrote to offer the first interview, once
+/// the folder [`is_settled`]. The file keeps it: it is the user's.
+pub(crate) fn without_offer(cfg: &Config, g: &Graph, text: String) -> String {
+    let offer = |l: &str| l.starts_with("- ") && l.contains(INTERVIEW) && l.contains("node_update(type=\"room\"");
+    if !text.lines().any(offer) || !is_settled(cfg, g) {
+        return text;
+    }
+    text.split_inclusive('\n').filter(|l| !offer(l)).collect()
+}
+
 /// Whether a room still offers the first interview: its document names the
 /// topic. Whoever did it or did not want it removed that line.
 fn offers_interview(cfg: &Config, g: &Graph) -> bool {
-    const CALL: &str = "workspace_guide(topic=\"interview\"";
     cfg.write.enabled
-        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text().contains(CALL))))
+        && !is_settled(cfg, g)
+        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text().contains(INTERVIEW))))
 }
 
 /// The topic that comes next. One person is the one seogo came with; one room

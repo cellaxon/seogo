@@ -370,3 +370,90 @@ fn a_card_says_what_to_do_when_everyone_is_asked() {
     let q = Some("What does everyone think?");
     assert!(ask(&marked, &[], &[], q).contains("for the message asks everyone") && !ask(&plain, &[], &[], q).contains("everyone"));
 }
+
+/// The card says what the tools may write, so that nobody takes a sentence of a bot's own
+/// instructions ("I start by reading") for the state of the folder.
+#[test]
+fn the_card_says_what_may_be_written() {
+    common::isolate_state();
+    let some = |s: &str| Some(s.to_string());
+    for (access, says) in
+        [("full", "Writing is on in this folder"), ("memory", "Writing is on for memories only"), ("read-only", "Writing is off in this folder")]
+    {
+        let d = tempfile::tempdir().unwrap();
+        let o = seogo::server::InitOptions {
+            preset: some("personas"),
+            starter: some("all"),
+            lang: some("en"),
+            access: some(access),
+            personal: some("unknown"),
+            port: some("47999"),
+            ..Default::default()
+        };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let text = |have: &[String]| tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", have, ..Default::default() }).unwrap();
+        let t = text(&[]);
+        assert!(card(&t).contains(says) && t.matches("Writing is o").count() == 1, "{access}: {t}");
+        // whether to ask first is no matter of the folder
+        assert_eq!(t.contains("Whether to ask first is up to the rules and your own instructions"), access == "full", "{t}");
+        // a conversation that has the room is not told again
+        let room = format!("room:{}", &t.split_once("room:").expect("the name of the room for have").1[..8]);
+        let again = text(&[room]);
+        assert!(again.contains("Speaker card") && !again.contains("Writing is o"), "{again}");
+        // a role that may only read
+        let cfg = std::fs::read_to_string(d.path().join("seogo.toml")).unwrap();
+        let role = cfg.lines().find(|l| l.starts_with("default_role")).unwrap().to_string();
+        std::fs::write(d.path().join("seogo.toml"), cfg.replace(&role, "default_role = \"reader\"")).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let t = tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap();
+        assert!(t.contains("Writing is off in this folder"), "{access}: {t}");
+    }
+}
+
+/// The card does not know who asks: what depends on a token, or on what is written, is not said.
+#[test]
+fn the_card_says_nothing_about_writing_that_is_not_certain() {
+    common::isolate_state();
+    let some = |s: &str| Some(s.to_string());
+    let card_of = |rooms: Option<&str>, access: &str, edit: &dyn Fn(String) -> String| {
+        let d = tempfile::tempdir().unwrap();
+        let o = seogo::server::InitOptions {
+            preset: some("personas"),
+            starter: some("all"),
+            lang: some("en"),
+            access: some(access),
+            personal: some("unknown"),
+            port: some("47999"),
+            rooms: rooms.map(String::from),
+            ..Default::default()
+        };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let path = d.path().join("seogo.toml");
+        std::fs::write(&path, edit(std::fs::read_to_string(&path).unwrap())).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let t = tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap();
+        assert!(t.contains("Room card"), "{t}");
+        t
+    };
+    let same = |c: String| c;
+    // rooms with a token: who has none can write nothing in them
+    let t = card_of(Some("HR"), "full", &same);
+    assert!(!t.contains("Writing is o"), "{t}");
+    // a default role for a part of the files
+    let part = |role: &'static str| {
+        move |c: String| {
+            let was = c.lines().find(|l| l.starts_with("default_role")).unwrap().to_string();
+            c.replace(&was, "default_role = \"part\"") + "\n[[permissions.roles]]\nname = \"part\"\n" + role + "\n"
+        }
+    };
+    for role in [r#"groups = ["read", "memory", "wiki"]"#, r#"groups = ["read", "resource"]"#, "groups = [\"read\", \"persona\"]\ntypes = [\"person\"]"] {
+        let t = card_of(None, "full", &part(role));
+        assert!(!t.contains("Writing is o"), "{role}: {t}");
+    }
+    // the same way of editing, with roles that are certain
+    let t = card_of(None, "full", &part(r#"groups = ["read", "memory"]"#));
+    assert!(t.contains("Writing is on for memories only"), "{t}");
+    let t = card_of(None, "full", &part(r#"groups = ["read", "persona"]"#));
+    assert!(t.contains("Writing is on in this folder"), "{t}");
+}

@@ -188,6 +188,8 @@ fn the_topics_fit_a_new_folder() {
             ("world", vec!["`node_update`", "`RULE.md`", "(id=\"world\"", "id=\"user\"", "\n5. **"]),
             ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
             ("care", vec!["`push_plan`"]),
+            ("panel", vec!["`seogo setup --panel \"<", "`next`", "`seogo panel settings`", "`seogo setup --panel none`"]),
+            ("connect", vec!["`panel`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
             ("care", vec![env!("CARGO_PKG_VERSION")]),
             ("person", vec!["`node_suspend`", "`seogo pack import "]),
@@ -655,6 +657,52 @@ fn pictures_of_real_people_and_minors() {
         assert!(text.contains(real) && text.contains(minor), "{text}");
         assert!(text.len() < 8000, "{lang}: {} bytes", text.len());
     }
+}
+
+/// An exact request is answered with a summary first, in every topic, and the topic of the world says so
+/// about the answer that gives everything at once.
+#[test]
+fn an_exact_request_is_not_a_yes_yet() {
+    common::isolate_state();
+    let fx = common::fixture();
+    let (en, ko) = ("also when the request is exact", "\u{bd80}\u{d0c1}\u{c774} \u{ad6c}\u{ccb4}\u{c801}\u{c774}\u{c5b4}\u{b3c4}");
+    for topic in guide::TOPICS {
+        assert!(guide(&fx.ws, Some(topic), Some("en")).unwrap().contains(en) && guide(&fx.ws, Some(topic), Some("ko")).unwrap().contains(ko), "{topic}");
+    }
+    let world = guide(&fx.ws, Some("world"), Some("en")).unwrap();
+    assert!(world.contains("is not yet that yes") && world.contains("\"write it down at once\" of the rule"), "{world}");
+    // the card of this conversation is from before
+    assert!(world.contains("From then on do not offer the first interview, in this conversation either"), "{world}");
+}
+
+/// While a shell does not find `seogo`, the texts say what stands in its place: one word that every
+/// shell takes, or with quotation marks where the path needs them.
+#[test]
+fn the_texts_name_the_program_for_a_shell_without_the_path() {
+    let at = |p: &str| guide::program("en", Some(std::path::Path::new(p)));
+    let (drive, exe) = if cfg!(windows) { ("c:", "seogo.exe") } else { ("", "seogo") };
+    let shown = drive.to_uppercase();
+    for dir in ["/opt/ada/.local/bin", "/opt/\u{c18c}\u{b77c}/bin"] {
+        assert!(at(&format!("{drive}{dir}/{exe}")).contains(&format!(" write `{shown}{dir}/{exe}` in its place")), "{}", at(&format!("{drive}{dir}/{exe}")));
+    }
+    let text = at(&format!("{drive}/opt/ada b/{exe}"));
+    assert!(text.contains(&format!("`\"{shown}/opt/ada b/{exe}\"`")), "{text}");
+    assert_eq!(text.contains("`& \""), cfg!(windows), "{text}");
+    if cfg!(windows) {
+        let text = at(r"\\?\UNC\files\bin\seogo.exe");
+        assert!(text.contains(" write `//files/bin/seogo.exe` in its place"), "{text}");
+    }
+    // another program, and a path that a shell would read otherwise
+    for p in ["/bin/other".to_string(), format!("{drive}/a$(b)/{exe}"), format!("{drive}/a`b/{exe}"), "/bin/seogo (deleted)".into()] {
+        assert_eq!(at(&p), "", "{p}");
+    }
+    assert_eq!(guide::program("en", None), "");
+    // `seogo guide` itself has it
+    let fx = common::fixture();
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    let o = c.args(["--workspace", &fx.root().to_string_lossy(), "guide", "panel", "--lang", "en"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(said.contains("When a shell does not find `seogo`, write "), "{said}");
 }
 
 /// An agent sees the topics in the description of the tool: one that is not named there is not found.
