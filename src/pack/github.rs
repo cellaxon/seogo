@@ -57,7 +57,7 @@ impl Address {
             _ => return Err(no("")),
         };
         let repository = repository.strip_suffix(".git").unwrap_or(repository);
-        if !name(owner, "-") || !name(repository, "-_.") || tree.iter().any(|p| txn::plain_path(p).is_err()) {
+        if !name(owner, "-") || !name(repository, "-_.") || !tree.iter().all(|p| is_plain(p)) {
             return Err(no(""));
         }
         Ok(Address { owner: owner.clone(), repository: repository.into(), tree: tree.to_vec() })
@@ -81,6 +81,12 @@ impl Address {
         let (name, folder) = at(1);
         if is_commit(&name) { Ok((name, folder)) } else { Err(format!("the repository has no branch {:?}", super::hidden::shown(&name, 100))) }
     }
+}
+
+/// A name in a path that says what it is: `//` and characters that nobody sees are in no branch and
+/// no folder that somebody meant.
+fn is_plain(p: &str) -> bool {
+    !p.is_empty() && txn::plain_path(p).is_ok() && !p.chars().any(char::is_control) && super::hidden::find(p).is_empty()
 }
 
 fn is_commit(t: &str) -> bool {
@@ -248,6 +254,10 @@ mod tests {
             "https://github.com/sora/oven/tree/main/%2e%2e/x",
             "https://github.com/sora/oven/tree/main/%zz",
             "https://github.com/so%2Fra/oven",
+            "https://github.com/sora/oven/tree/main//x",
+            "https://github.com/sora/oven/tree/main/%1b[2J",
+            "https://github.com/sora/oven/tree/main/a%0ab",
+            "https://github.com/sora/oven/tree/main/%f3%a0%81%a1",
             "file:///x.zip",
             "https://gist.github.com/sora/1",
         ] {
