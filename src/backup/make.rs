@@ -174,10 +174,11 @@ impl Out {
     fn json(&self) -> Value {
         let first = |all: &BTreeSet<String>| all.iter().take(5).cloned().collect::<Vec<_>>();
         let one = |(why, all): (&&str, &BTreeSet<String>)| {
-            let mut v = json!({"why": why, "count": all.len()});
-            // (the names of memories are their numbers)
-            if *why != OLDER {
-                v["first"] = json!(first(all));
+            let mut v = json!({"why": why, "count": all.len(), "first": first(all)});
+            if *why == OLDER {
+                // somebody's own text may be among them, so they are named, but for the numbers of memories
+                let named: Vec<_> = all.iter().filter(|p| !private::has_number(p) && !private::in_locks(p)).take(20).collect();
+                v["first"] = json!(named);
             }
             v
         };
@@ -779,10 +780,12 @@ fn known(ws: &Workspace, s: &Snapshot, whole: bool, keeps: &dyn Fn(&Node) -> boo
     let mut out: BTreeSet<String> = [".gitignore", ".gitattributes"].map(String::from).into();
     let mut outside = BTreeSet::new();
     let clean = |p: &str| p.replace('\\', "/").trim_start_matches("./").trim_end_matches('/').to_string();
+    // (as a person writes it: on Windows the root has a prefix)
+    let shown = util::display_path(root);
     let mut add = |p: &str| {
         let mut p = clean(p);
-        if Path::new(&p).is_absolute() && Path::new(&p).starts_with(root) {
-            p = util::rel(root, Path::new(&p));
+        if let Ok(below) = Path::new(&p).strip_prefix(&shown) {
+            p = below.to_string_lossy().replace('\\', "/");
         }
         if !util::stays_inside(&p) {
             if root.join(&p).exists() {

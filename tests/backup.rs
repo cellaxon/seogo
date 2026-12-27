@@ -449,13 +449,36 @@ fn an_older_store_stays_private() {
                     std::fs::write(at(".locks/memory.db.damaged.jsonl"), format!("{{\"owner\": \"user-private\", \"text\": \"{MARK}\"}}\n")).unwrap();
                     std::fs::write(at("kept/memory.db-wal"), format!("xx{MARK}")).unwrap();
                 }
-                std::fs::write(at("kept/notes/plain.md"), "This belongs to the folder.\n").unwrap();
+                // an entry that cannot be read any more, by its number, also one of an earlier migration
+                std::fs::create_dir_all(at("kept/user-private")).unwrap();
+                for name in ["01JFZ3V7Q8M6W2X9K4T5R1N0BC.md", "m20260102-0123456789abcdef.md", "m00000000-0123456789abcdef.md.old"] {
+                    std::fs::write(at("kept/user-private").join(name), format!("--\n{MARK}\n")).unwrap();
+                }
+                // texts of somebody's own in a folder with the name of an owner, and what only looks like a store
+                let own = [
+                    "kept/notes/plain.md",
+                    "kept/user-private/PROFILE.md",
+                    "kept/user-private/story/one.md",
+                    "kept/notes/user-private.md",
+                    "kept/dream-journal",
+                ];
+                std::fs::create_dir_all(at("kept/user-private/story")).unwrap();
+                for rel in own {
+                    std::fs::write(at(rel), "This belongs to the folder.\n").unwrap();
+                }
+                std::fs::write(at("kept/album.db"), b"SQLite format 3\0 CREATE TABLE photo_memories(id)").unwrap();
                 let v = backup(&pc, "../all.zip", &[]);
                 let all = unzip(&pc.at("all.zip"));
                 for (name, data) in &all {
                     assert!(!has(data, MARK) && !name.contains(&private.0), "{old}: {name}");
                 }
-                assert!(all.contains_key("workspace/kept/notes/plain.md") && v["memories"] == 3, "{old}: {v}");
+                for rel in own.into_iter().chain(["kept/album.db"]) {
+                    assert!(all.contains_key(&format!("workspace/{rel}")), "{old}: {rel}: {v}");
+                }
+                assert_eq!(v["memories"], 3, "{old}: {v}");
+                // what is left out is named, but for the numbers of memories
+                let named = if old == "markdown" { "kept/c.damaged" } else { "kept/memory.db.old" };
+                assert!(v["left_out"].to_string().contains(named) && !v.to_string().contains("0123456789abcdef"), "{old}: {v}");
                 assert!(v["left_out"].to_string().contains("older store") && !v.to_string().contains(&private.0), "{old}: {v}");
             });
         }
@@ -764,6 +787,12 @@ fn what_is_not_in_it_is_said() {
     std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{outside:?}"))).unwrap();
     let v = backup(&pc, "../out.zip", &[]);
     assert!(v["left_out"].to_string().contains("elsewhere.jsonl"), "{v}");
+    // a whole path that is in the folder
+    let inside = at("resources.jsonl").display().to_string().replace('\\', "/");
+    std::fs::write(at("seogo.toml"), toml.replace("\"resources.jsonl\"", &format!("{inside:?}"))).unwrap();
+    let v = backup(&pc, "../in.zip", &[]);
+    assert!(!v["left_out"].to_string().contains("resources.jsonl"), "{v}");
+    assert!(unzip(&pc.at("in.zip")).contains_key("workspace/resources.jsonl"), "{v}");
 }
 
 /// A registered file that is a link by now.

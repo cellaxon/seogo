@@ -786,7 +786,7 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 - In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this PC, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
-- **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
+- **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that, and names up to 20 of the files whose name is not the number of a memory: look there when a text of your own is missing). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
 - **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
 
 **`seogo restore`** always shows first what would happen and gives a code, as with a pack.

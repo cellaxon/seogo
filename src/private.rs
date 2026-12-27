@@ -103,19 +103,28 @@ pub(crate) fn below(place: &str, rel: &str) -> bool {
 }
 
 /// Whether a file of the workspace is what a store of memories left that is not in use any more, and
-/// has something private: the file of a private owner by its path or by what it says (`head`, the
+/// has something private: an entry of a private owner by its path or by what it says (`head`, the
 /// beginning of it), a database of memories, or what lies beside one. It may be a copy with any name.
+/// A folder with the name of an owner may as well have somebody's own texts: by its path alone only a
+/// file that is named by a number is an entry.
 pub(crate) fn in_older_store(owners: &[String], rel: &str, head: &[u8]) -> bool {
     if owners.is_empty() || crate::files::media(rel).is_some() {
         return false;
     }
     let of_owner = |part: &str| owners.iter().any(|o| fold(part).strip_prefix(&fold(o)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
-    let beside = |end: &&str| fold(rel).ends_with(end);
-    if rel.split('/').any(|p| p == ".locks" || of_owner(p)) || ["-wal", "-journal", "-shm", crate::memory::sqlite_mem::DAMAGED].iter().any(beside) {
+    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let name = fold(name);
+    // what SQLite keeps beside a database, by the name of the database or by its own first bytes
+    let beside = ["-wal", "-journal", "-shm"].iter().filter_map(|end| name.strip_suffix(end)).any(|db| db.contains(".db") || db.contains(".sqlite"));
+    let log = [&b"\x37\x7f\x06\x82"[..], b"\x37\x7f\x06\x83", b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"].iter().any(|magic| head.starts_with(magic));
+    if in_locks(rel) || (number_at(name.trim_start_matches('.')) && dir.split('/').any(of_owner)) {
+        return true;
+    }
+    if beside || log || name.ends_with(crate::memory::sqlite_mem::DAMAGED) {
         return true;
     }
     if head.starts_with(b"SQLite format 3\0") {
-        return head.windows(9).any(|w| w == b"memories(");
+        return head.windows(10).any(|w| w == b" memories(");
     }
     let text = String::from_utf8_lossy(&head[..head.len().min(4096)]);
     let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim_end);
@@ -130,6 +139,25 @@ pub(crate) fn in_older_store(owners: &[String], rel: &str, head: &[u8]) -> bool 
         Some(l) => l.strip_prefix("# ").is_some_and(|o| is_owner(owners, o)) && String::from_utf8_lossy(head).contains("<!-- seogo "),
         None => false,
     }
+}
+
+/// Whether it lies in a folder where a store keeps what only seogo needs.
+pub(crate) fn in_locks(rel: &str) -> bool {
+    rel.split('/').any(|p| p == ".locks")
+}
+
+/// Whether a text begins with the number of a memory: 26 characters, or `m<day>-<16 digits>` of one
+/// that `seogo migrate` took out of an earlier layout.
+fn number_at(t: &str) -> bool {
+    let b = t.as_bytes();
+    let all = |from: usize, to: usize, of: fn(&u8) -> bool| b.get(from..to).is_some_and(|part| part.iter().all(of));
+    t.get(..26).is_some_and(|n| util::is_ulid(&n.to_ascii_uppercase()))
+        || (matches!(b.first(), Some(b'm' | b'M')) && all(1, 9, u8::is_ascii_digit) && b.get(9) == Some(&b'-') && all(10, 26, u8::is_ascii_hexdigit))
+}
+
+/// Whether the number of a memory is somewhere in a path: an answer does not repeat it.
+pub(crate) fn has_number(rel: &str) -> bool {
+    rel.char_indices().any(|(i, _)| number_at(&rel[i..]))
 }
 
 /// What tells that a text is about something private: the names of the private
