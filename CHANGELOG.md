@@ -2,6 +2,28 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+Five things that came up when a new user did the first steps by chat only. No format changes, and no setting.
+
+### Changes to make
+
+- **A bot that is connected already:** after the update run `seogo setup`, then the command it names, and open a new chat. The section in the bot's instructions gets the new text; one that you edited stays, and the plan shows the
+  difference. What is in the room card and in `workspace_guide` comes with the new server, in the next chat.
+- **The rule `rules/world` of a folder that you have** stays as it is. The guide says the same, so nothing has to be done.
+
+### Everything
+
+- **"Make a side panel" leads to the panel of seogo.** The section of a bot says that there is one, and the new topic `workspace_guide(topic="panel")` (`seogo guide panel`) how: show the plan, ask, make it. You turn it on.
+- **The first interview is not offered again in a folder that is set up.** When something is written about the world, or there is a second room, the room card leaves out the line that offers the interview, and `workspace_guide` does not suggest it.
+  The card then says that the folder is set up. This holds for folders of earlier versions too; `ROOM.md` stays as it is. "Let's do the interview" works at any time and leaves out what is settled ([more](docs/config.md#persona)).
+  In a new folder the offer does not call the place empty any more.
+- **`seogo` works before Orca was restarted.** A program that ran during the installation does not know the new `PATH`. The section of a bot and `workspace_guide` now name the full path of `seogo` on this PC for that case, in the form that
+  PowerShell, Git Bash and the shells of macOS and Linux take. It is written into no file of the folder. The installers say it at the end.
+- **The room card says what may be written:** everything, memories only, or nothing. A bot whose own instructions say that it starts by reading no longer has to guess what the folder allows. Whether it asks first is still up to its instructions and the rules.
+- **A summary first, also when a request is exact.** The guide says for a world, a new room and a new person: show all of it on one screen, mark what you did not say, and write after one yes. "Do it without asking" still does it at once, and
+  facts you tell in a conversation are still written down without a question.
+
 ## 0.6.0 (2026-12-28)
 
 People answer with their faces, a world with its people goes to others as one file, and a folder has a backup.

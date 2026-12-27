@@ -370,3 +370,43 @@ fn a_card_says_what_to_do_when_everyone_is_asked() {
     let q = Some("What does everyone think?");
     assert!(ask(&marked, &[], &[], q).contains("for the message asks everyone") && !ask(&plain, &[], &[], q).contains("everyone"));
 }
+
+/// The card says what the tools may write, so that nobody takes a sentence of a bot's own
+/// instructions ("I start by reading") for the state of the folder.
+#[test]
+fn the_card_says_what_may_be_written() {
+    common::isolate_state();
+    let some = |s: &str| Some(s.to_string());
+    for (access, says) in
+        [("full", "Writing is on in this folder"), ("memory", "Writing is on for memories only"), ("read-only", "Writing is off in this folder")]
+    {
+        let d = tempfile::tempdir().unwrap();
+        let o = seogo::server::InitOptions {
+            preset: some("personas"),
+            starter: some("all"),
+            lang: some("en"),
+            access: some(access),
+            personal: some("unknown"),
+            port: some("47999"),
+            ..Default::default()
+        };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let text = |have: &[String]| tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", have, ..Default::default() }).unwrap();
+        let t = text(&[]);
+        assert!(card(&t).contains(says) && t.matches("Writing is o").count() == 1, "{access}: {t}");
+        // whether to ask first is no matter of the folder
+        assert_eq!(t.contains("Whether to ask first is up to the rules and your own instructions"), access == "full", "{t}");
+        // a conversation that has the room is not told again
+        let room = format!("room:{}", &t.split_once("room:").expect("the name of the room for have").1[..8]);
+        let again = text(&[room]);
+        assert!(again.contains("Speaker card") && !again.contains("Writing is o"), "{again}");
+        // a role that may only read
+        let cfg = std::fs::read_to_string(d.path().join("seogo.toml")).unwrap();
+        let role = cfg.lines().find(|l| l.starts_with("default_role")).unwrap().to_string();
+        std::fs::write(d.path().join("seogo.toml"), cfg.replace(&role, "default_role = \"reader\"")).unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let t = tools::bundle_with(&ws, &bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap();
+        assert!(t.contains("Writing is off in this folder"), "{access}: {t}");
+    }
+}

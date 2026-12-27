@@ -145,7 +145,8 @@ case ":$PATH:" in
     esac
     echo "seogo: this shell does not find seogo yet. Paste the first line for this window, and the second for those you open later:"
     echo "  export PATH=\"$dir:\$PATH\""
-    echo "  echo 'export PATH=\"$dir:\$PATH\"' >> \"$rc\"" ;;
+    echo "  echo 'export PATH=\"$dir:\$PATH\"' >> \"$rc\""
+    echo "seogo: programs that were open before, like Orca, know seogo after a restart; until then its full path works there: \"$dir/seogo\"" ;;
 esac
 [ "$os" != Darwin ] || echo "seogo: note: the macOS build is not tested; please report what fails"
 [ -n "$here" ] || echo "next: seogo init my-team      makes a folder for your team and sets this PC up for it"

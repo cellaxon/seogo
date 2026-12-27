@@ -565,8 +565,59 @@ fn the_first_room_offers_the_interview() {
         let open = server::InitOptions { personal: None, ..starter(lang) };
         assert!(!of(&open, "").contains("seogo init") && of(&open, "now\n2\n\n\n\n\nask\n").contains("seogo init"));
         assert!(of(&server::InitOptions { rooms: Some("HR".into()), ..open }, "").contains("`room_token`"));
+        // the user may have said something already
+        assert!(!of(&server::InitOptions { rooms: None, ..starter(lang) }, "").contains("empty"));
         // a new room does not offer it
         assert!(!std::fs::read_to_string(d.path().join("templates/room/ROOM.md")).unwrap().contains(call));
+    }
+}
+
+/// The world or a room can be settled without the interview, and the line that offers it stays in the
+/// file then. It is not in the card any more, and nothing else suggests the interview. (A folder of
+/// 0.6.0 is the same: its line has what the one of today is told by.)
+#[test]
+fn a_folder_that_is_settled_does_not_offer_the_interview() {
+    use serde_json::json;
+    let offer = r#"docs={"ROOM.md": "#;
+    let earlier = r#"- First interview: not done yet, offers left: 2. "It's pretty empty in here. Mind if I ask a few things?" Read the text with `node_get(type="room", id="01", docs=["ROOM.md"])` and send it with `node_update(type="room", id="01", actor="<your name>", docs={"ROOM.md": "<that text>"})`. After a yes read `workspace_guide(topic="interview", lang="en")` and do as it says."#;
+    for lang in seogo::starter::languages() {
+        for (tool, args) in [
+            ("memory_add", json!({"id": "world", "text": "This world: Fernhollow, a mill town."})),
+            ("node_create", json!({"type": "room", "fields": {"name": "Mill", "purpose": "the mill", "slug": "mill"}})),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            init_with_options(d.path(), &server::InitOptions { starter: Some("all".into()), ..starter(lang) }, "").unwrap();
+            std::fs::remove_file(d.path().join(".seogo/setup.toml")).unwrap();
+            let path = d.path().join("rooms/01-home/ROOM.md");
+            let write = |tool: &str, mut args: serde_json::Value| {
+                args["actor"] = json!("t");
+                let (failed, said) = server::call_tool(clean(d.path()), tool, args).unwrap();
+                assert!(!failed, "{said}");
+            };
+            // what to call the user is written down in the first minute, and the rest is still open
+            write("memory_add", json!({"id": "user", "text": "What to call the user: Fern"}));
+            let first = home(&clean(d.path()));
+            assert!(first.contains(offer) && !first.contains("set it up already"), "{lang}: {first}");
+            write(tool, args);
+            let now = std::fs::read_to_string(&path).unwrap();
+            let before = now.lines().filter(|l| !l.contains(offer)).map(|l| format!("{l}\n")).collect::<String>();
+            for text in
+                [now.clone(), format!("{before}{earlier}\n"), format!("{before}{earlier}\n- Mine: read `workspace_guide(topic=\"interview\")` with me\n")]
+            {
+                std::fs::write(&path, &text).unwrap();
+                let ws = clean(d.path());
+                let card = home(&ws);
+                assert!(!card.contains(offer) && !card.contains("offers left"), "{lang} {tool}: {card}");
+                assert!(card.contains("The user has set it up already: do not offer the interview yourself"), "{lang} {tool}: {card}");
+                // the user's own lines are there, and the file is as it was
+                assert!(before.lines().all(|l| card.contains(l)) && card.contains("- Mine: read") == text.contains("- Mine: read"), "{card}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+                let guide = |topic| seogo::guide::guide(&ws, topic, Some(lang)).unwrap();
+                assert!(!guide(None).contains("`interview` ("), "{}", guide(None));
+                // asked for, it still comes, and the card says where
+                assert!(card.contains(r#"workspace_guide(topic="interview")"#) && guide(Some("interview")).contains("`request_id`"));
+            }
+        }
     }
 }
 

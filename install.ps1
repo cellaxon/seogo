@@ -138,7 +138,7 @@ try {
         finally { $key.Close() }
         # this window read the PATH when it was opened
         if (-not (($env:Path -split ";") -contains $InstallDir)) { $env:Path = "$InstallDir;$env:Path" }
-        Write-Host "seogo: go on in this window. Programs that were open before, like Orca, know seogo after a restart."
+        Write-Host "seogo: go on in this window. Programs that were open before, like Orca, know seogo after a restart; until then its full path works there: & `"$dest`""
     }
     if (-not $here) { Write-Host "next: seogo init my-team      makes a folder for your team and sets this PC up for it" }
 }

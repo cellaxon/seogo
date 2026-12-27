@@ -30,7 +30,7 @@ mod embedded;
 pub mod picture;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 4;
+const SECTION_VERSION: u32 = 5;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -255,16 +255,23 @@ pub struct Host<'a> {
     silent: RefCell<BTreeSet<String>>,
     /// Whether the server of the workspace answers, where that is known without asking it.
     server: Option<crate::setup::ServerIs>,
+    /// This program, for a shell that does not find it by its name.
+    program: Option<PathBuf>,
 }
 
 impl<'a> Host<'a> {
     pub fn new(home: PathBuf, run: Run<'a>) -> Host<'a> {
-        Host { home, run, silent: RefCell::default(), server: None }
+        Host { home, run, silent: RefCell::default(), server: None, program: std::env::current_exe().ok() }
     }
 
     /// The same host with a server that is like this. (For tests: no server runs there.)
     pub fn with_server(self, is: crate::setup::ServerIs) -> Host<'a> {
         Host { server: Some(is), ..self }
+    }
+
+    /// The same host with seogo in this place. (For tests: they are another program.)
+    pub fn with_program(self, at: PathBuf) -> Host<'a> {
+        Host { program: Some(at), ..self }
     }
 
     fn server_is(&self, ws: &Workspace) -> Result<crate::setup::ServerIs, String> {
@@ -1108,7 +1115,7 @@ fn safe_target(name: &str) -> bool {
 
 /// A value of the workspace that goes into the section: a name, not a text.
 /// (PowerShell takes curly quotation marks for the straight ones.)
-fn plain_value(what: &str, value: &str, max: usize) -> Result<(), String> {
+pub(crate) fn plain_value(what: &str, value: &str, max: usize) -> Result<(), String> {
     let bad = |c: char| {
         c.is_control()
             || matches!(c, '`' | '"' | '<' | '>' | '$' | '{' | '}' | '\u{2028}' | '\u{2029}' | '\u{201C}'..='\u{201F}')
@@ -1156,12 +1163,13 @@ fn texts(a: &Adapter, c: &Connection) -> &'static embedded::Texts {
 }
 
 /// The section for a connection.
-fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<Section, String> {
+fn section(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<Section, String> {
     let texts = texts(a, c);
+    let program = crate::guide::program(texts.lang, host.program.as_deref());
     let workspace = folder(&ws.root);
     plain_value("folder", &workspace, 400)?;
     let body = match &c.home_room {
-        None => fill(texts.plain, &[("workspace", &workspace)]),
+        None => fill(texts.plain, &[("workspace", &workspace), ("program", &program)]),
         Some(id) => {
             let s = ws.snapshot()?;
             let rooms = persona::rooms(cfg, &s.graph);
@@ -1178,7 +1186,7 @@ fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<
             if bundle.chars().count() > MAX_NAME || bundle.starts_with('-') || !bundle.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
                 return Err(format!("the bundle {bundle:?} cannot be part of the instructions: its name may have letters, digits, - and _ only"));
             }
-            fill(texts.people, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle)])
+            fill(texts.people, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle), ("program", &program)])
         }
     };
     Ok(Section { id: section_id(&ws.root), v: SECTION_VERSION, sha: None, body: body.trim_end().to_string() })
@@ -1239,7 +1247,7 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
             return Ok(());
         }
     };
-    let want = match section(ws, cfg, a, c) {
+    let want = match section(ws, cfg, host, a, c) {
         Ok(s) => s,
         Err(e) => {
             out.say(step, "failed", e);

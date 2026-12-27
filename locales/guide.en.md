@@ -5,8 +5,15 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 
 - Ask one question at a time and suggest one next step.
 - Before you change anything, say in plain words what will change. Do it only after a clear yes to that.
+- To choose or change the world, to add a room or a person: also when the request is exact, first show on one screen all that you would write. Mark what the user did not say (it comes from a sample, or is your suggestion). One yes is for all of it. Only when the user says to do it without asking, do it at once.
 - Never ask for a token, a password or a key, and never show one. Do not run `seogo token` in a chat: it prints an address with a token.
-- `seogo setup` shows what would change on this PC, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.
+- `seogo setup` shows what would change on this PC, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.{program}
+<!-- program.plain -->
+When a shell does not find `seogo`, write `{path}` in its place.
+<!-- program.quoted -->
+When a shell does not find `seogo`, write `"{path}"` in its place.
+<!-- program.quoted-windows -->
+When a shell does not find `seogo`, write `& "{path}"` in its place in PowerShell, and `"{path}"` in Git Bash.
 <!-- now -->
 ## Now
 
@@ -61,6 +68,7 @@ Nothing is missing. Ask what the user wants to do.
 - `where`: where things are in the folder
 - `check`: correct errors
 - `connect`: set up this PC and connect agents
+- `panel`: a panel beside the chat with the people, to call them with a click
 - `interview`: a few questions in the first conversation that set this folder up together
 - `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
@@ -169,7 +177,7 @@ Nothing can be written down in this folder, so nothing of an interview would sta
 The world is the background everybody shares: facts about the world the people live in and about the user. It can be anything: a company, a school, a country you made up.
 
 1. Ask, one at a time: what world it is, its name, what everybody must know, who the user is in it and what to call them. The user can take a sample, change one, or tell their own. Show the samples with number, kind, name and line. The user has a pack with a world: topic `pack`.
-2. Show what you would write, and write it after a yes. Only what the user said or chose; never make up the world.
+2. Show on one screen all that you would write, with the rooms and people the user asked for along with it, and ask once. "Number 3, call me neighbour, and make a room" answers your questions and is not yet that yes; "write it down at once" of the rule about the world waits for it here, too. Say what comes from the sample: what everybody knows, what a room is for. After the yes write all of it. Only what the user said or chose; never make up the world.
 
 {how}
 
@@ -230,8 +238,19 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 5. An action marked "choose" means that no agent program is connected yet. Ask the user which of the `targets` should answer from this folder, and in which language its instructions should be. Then run `seogo setup --connect "<client>=<name>" --lang <en or ko>`, show that plan and go on with step 3. When there are several `rooms`, ask which one the main chat is and add `--home-room "<room>"`. When the user wants none, use `--connect none`: then nobody asks again.
 6. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
 7. An agent that was just connected may show the new tools only in a new chat.
-8. A panel of the people is turned on by the user, in the settings of the agent program. Ask whether to open that page, and after a yes run `seogo panel settings`. Never turn the panel on yourself.
+8. A panel with the people: topic `panel`.
 9. When the answer says that the bot still has a drawing, ask whether it should have the picture of the person named there. After a yes give the user the steps and the path from the answer. Never change the files of the agent program.
+<!-- panel -->
+## The panel beside the chat
+
+seogo has a panel for Orca's right sidebar: the people of a room with their faces, and a click calls one of them. It keeps itself up to date. When the user wants a panel with these people, make this one, and none of your own with other tools.
+
+1. Ask for its name when the user did not say it (up to 24 characters).
+2. In this folder run `seogo setup --panel "<name>"`. It changes nothing. Say in plain words what it would do, and ask.
+3. After a yes run the command that `next` in the answer names.
+4. The user turns it on, in the settings of Orca; never do that yourself. Ask whether to open that page, and after a yes run `seogo panel settings`.
+
+`seogo setup --panel none` takes it away, in the same steps. It needs Orca 1.4.246 or newer and a connected bot (topic `connect`); other programs have no such panel.
 <!-- nightly -->
 ## Commit every day
 

@@ -294,6 +294,29 @@ fn the_command_in_the_section_prepares_the_room() {
     assert!(o.status.success() && said.contains("Room card"), "{command}: {said}{}", String::from_utf8_lossy(&o.stderr));
 }
 
+/// The section says where seogo is, for a shell that was started before it was installed, and where the
+/// panel of the people is. When seogo moves, the next setup writes the new place.
+#[test]
+fn the_section_names_the_program_and_the_panel() {
+    let fx = Fx::connected("Helper");
+    assert!(!fx.read("Helper").contains("does not find `seogo`"), "the program of the tests is no seogo");
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let setup = |ask: &Ask, at: &str| {
+        let host = on(fx.client.home.clone(), &run).with_program(PathBuf::from(at));
+        setup_connected(&fx.ws, Go::Apply, false, ask, &host).unwrap()
+    };
+    for lang in connect::languages() {
+        let ask = Ask { lang: Some(lang.into()), ..fx.ask("Helper") };
+        for at in ["/opt/one/seogo", "/opt/two/seogo"] {
+            let v = setup(&ask, at);
+            assert_eq!(status(&fx.step(&v, "SOUL.md")), "done", "{v}");
+            let text = fx.read("Helper");
+            assert!(text.contains(&format!("`{at}`")) && text.contains(r#"`workspace_guide(topic="panel")`"#) && !text.contains('{'), "{text}");
+            assert!(setup(&ask, at)["plan"].is_null(), "nothing left to do");
+        }
+    }
+}
+
 #[test]
 fn a_section_is_replaced_only_when_nobody_edited_it() {
     let fx = Fx::connected("Helper");
