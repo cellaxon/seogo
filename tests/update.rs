@@ -790,7 +790,16 @@ fn program_over(pc: &Pc, says: &Value) {
 fn an_installed_file_that_cannot_be_read_is_no_missing_one() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let pc = Pc::new(&["first"]);
-    let hold = || std::fs::File::options().read(true).share_mode(0).open(pc.exe()).unwrap();
+    // (the program ran just now, so the PC may still have its file open, e.g. to look for a virus)
+    let hold = || {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match std::fs::File::options().read(true).share_mode(0).open(pc.exe()) {
+                Err(e) if e.raw_os_error() == Some(32) && std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+                r => return r.unwrap(),
+            }
+        }
+    };
     let held = hold();
     let before = pc.pid(&pc.root("first"));
     let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
