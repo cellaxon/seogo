@@ -740,6 +740,8 @@ fn clean_webp(b: &[u8]) -> Result<Vec<u8>, String> {
     for (name, data) in webp_chunks(b) {
         match name {
             b"ANIM" | b"ANMF" => return Err("it moves; only still pictures are in a pack".into()),
+            // (anything can stand where a colour profile belongs)
+            b"ICCP" if rgb_profile(Some(data.to_vec())).is_none() => {}
             b"VP8X" | b"ICCP" | b"ALPH" | b"VP8 " | b"VP8L" => {
                 if parts.iter().any(|(n, _)| *n == name) {
                     return Err(BROKEN.into());
@@ -758,6 +760,7 @@ fn clean_webp(b: &[u8]) -> Result<Vec<u8>, String> {
         // it says what comes: a colour profile, transparent parts, and nothing beside them
         let lossless_alpha = head[0] & 0x10;
         head[0] = if icc { 0x20 } else { 0 } | if alpha { 0x10 } else { lossless_alpha };
+        head[1..4].fill(0);
     }
     let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
     for (name, data) in parts {
@@ -1082,6 +1085,14 @@ mod tests {
         ] {
             assert!(clean(&b).as_ref().is_err_and(|e| e.contains(why)), "{why}: {:?}", clean(&b).map(|c| c.0));
         }
+        // where a colour profile belongs, anything can stand
+        let (reserved, hidden) = ([0x20, 1, 2, 3, 159, 0, 0, 119, 0, 0], b"MZ hidden here");
+        let mut b = [&plain[..12], &part(b"VP8X", &reserved), &part(b"ICCP", hidden), &plain[12..]].concat();
+        let len = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&len.to_le_bytes());
+        let out = clean(&b).unwrap().1;
+        assert!(!has(&out, b"hidden") && !has(&out, b"ICCP") && out[20..24] == [0; 4], "{:?}", &out[..32]);
+        assert_eq!(pixels_of(&out), pixels_of(&plain));
         // two sizes: a program may take either
         let mut two = camera(&plain, b"");
         two[24] = 9;
