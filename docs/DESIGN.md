@@ -629,6 +629,12 @@ that person (what the ledger says they are called, else the whole name: a surnam
   smaller one is taken. The webp is decoded again and compared before it counts. It lies in
   `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
   seogo leaves there goes an hour later.
+- A [pack](pack-format.md) comes from somebody else, so `src/pack` believes nothing in it. `check.rs` has one table of everything that is looked for and what follows from it when a pack
+  goes out, comes in, or is a backup; the code that looks does not know who asks, and `tests/pack.rs` has a bad pack for every row. The zip reader is seogo's own (`zip.rs`; only
+  *deflate* is a library) because it has to be strict and not able: the list and the files have to say the same and lie in one row without gaps, so that no other program sees other
+  files. Sizes that are written there reserve no memory. All names are looked at before the first byte is unpacked, everything stays in memory, and nothing is run.
+- The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is never decoded, so
+  one that is damaged inside its picture data is not noticed.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
 - What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.

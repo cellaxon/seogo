@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased (0.6.0)
+
+In development; it reports itself as `0.6.0-dev`.
+
+- **New: packs.** A pack is a made-up world with its people and rooms, as a folder or a zip, to give to others. [docs/pack-format.md](docs/pack-format.md) says how to make one by hand,
+  and [examples/pack](examples/pack) is one. Taking one into a folder comes later.
+- **New: `seogo pack check <folder or zip>`** looks through a pack before anybody uses it: hidden characters, secrets, programs, tricks in a zip, and lines that a person should read. It changes
+  nothing. `--text <file>` writes everything that an AI would read into one file.
+- The worlds that `seogo init` offers are packs now. What `init` writes stays the same.
+- **Changed:** a new file gets no name that Windows cannot have (with `< > " | ? *` in it, or `COM` or `LPT` with a small digit), also on Linux and macOS. What is there already is left alone.
+- **Fixed:** `seogo migrate --merge` no longer lists an entry under `deleted_elsewhere` ("still here") that was deleted for good in the target too and only had its file left.
+
 ## 0.5.0 (2026-12-27)
 
 seogo upgrades itself with one command, keeps the photos and videos you give it, changes a name everywhere at once, and brings what your other PCs push by itself.

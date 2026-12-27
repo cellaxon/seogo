@@ -837,6 +837,10 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
                 words.rewrite(name, place, |spot| asked.ask(json!({"file": path}), spot)).text
             };
             txn::portable_name(&new)?;
+            // (one that is as bad already is no worse with another name in it)
+            if let Some(why) = txn::not_on_windows(&new).filter(|_| txn::not_on_windows(name).is_none()) {
+                return Err(format!("{new:?} is no name for a file on Windows: {why}"));
+            }
             inside += usize::from(new != name);
             let to = format!("{}/{new}", places[dir]);
             if file {
@@ -891,7 +895,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         new.extend(w.given.iter().filter(|(f, v)| now.get(*f) != Some(*v)).map(|(f, v)| (f.clone(), v.clone())));
         write::check_event_fields(w.ev, w.w, &new).map_err(|e| format!("{} {}: {e}; give the whole new value in `fields`", w.ty, w.id))?;
         for v in new.values().flat_map(texts_of) {
-            crate::tools::refuse_secrets(&v, &cfg.settings)?;
+            crate::secrets::refuse_secrets(&v, &cfg.settings)?;
         }
         for (f, v) in &new {
             fields_shown.push(json!({"type": w.ty, "id": w.id, "field": f, "before": now.get(f), "after": v}));

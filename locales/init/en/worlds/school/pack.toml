@@ -1,0 +1,47 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "school"
+version = "1"
+name = "Slowbrook School"
+language = "en"
+uses = ["learning"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "a school"
+name = "Slowbrook School"
+line = "A small school that keeps asking until everybody understands"
+facts = [
+  "There are about forty pupils.",
+  "It is beside a brook, and a piano marks the hours instead of a bell.",
+  "Notes on what you tried count for more than tests.",
+]
+user = "a teacher"
+call = "Teacher"
+
+[[people]]
+key = "helper"
+name = "Tansy"
+emoji = "📐"
+role = "Class helper"
+voice = "kind, begins with an easy example"
+rooms = ["classroom"]
+
+[[people]]
+key = "researcher"
+name = "Orrin"
+emoji = "🔎"
+role = "Researcher"
+voice = "careful, names the source"
+rooms = ["classroom"]
+
+[[rooms]]
+key = "classroom"
+name = "Classroom"
+purpose = "learning, asking and working things out together"
+everyone = true

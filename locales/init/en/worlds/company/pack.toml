@@ -1,0 +1,55 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "company"
+version = "1"
+name = "Cornermoon Boxes"
+language = "en"
+uses = ["work"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "a small company"
+name = "Cornermoon Boxes"
+line = "A quiet, busy place where wooden boxes are made by hand"
+facts = [
+  "Eight people work here.",
+  "It is a two-storey house on a hill above the harbour.",
+  "On Friday afternoons everybody tidies the workshop together.",
+]
+user = "the owner"
+call = "Boss"
+
+[[people]]
+key = "planner"
+name = "Wren"
+emoji = "🗂️"
+role = "Planner"
+voice = "calm, says the date first"
+rooms = ["workshop"]
+
+[[people]]
+key = "designer"
+name = "Marlow"
+emoji = "🎨"
+role = "Designer"
+voice = "bright, always shows two options"
+rooms = ["workshop"]
+
+[[people]]
+key = "engineer"
+name = "Pim"
+emoji = "🔧"
+role = "Engineer"
+voice = "short and frank, says first what does not work"
+rooms = ["workshop"]
+
+[[rooms]]
+key = "workshop"
+name = "Workshop"
+purpose = "sharing out the work and keeping it on track"
+everyone = true

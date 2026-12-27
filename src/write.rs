@@ -405,6 +405,12 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
             return Err(format!("{f} is inside protected path {p}"));
         }
     }
+    // (what was there before may come back under its name, and `node_rename` looks at each name itself)
+    if o.tool != crate::undo::TOOL && gate != crate::rename::TOOL {
+        let gone = plan.files.iter().filter(|f| f.before.is_some() && f.after.is_none());
+        let moved = gone.flat_map(|f| f.rel.split('/')).collect();
+        plan.files.iter().filter(|f| f.before.is_none() && f.after.is_some()).try_for_each(|f| txn::new_name(&ws.root, &f.rel, &moved))?;
+    }
     // the plan must not rest on an old copy of a file it changes
     // (where it is answered first, lines and the index are added to whatever
     // those files say when it is saved: other writes may come in between)
@@ -873,7 +879,7 @@ fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Valu
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            crate::tools::refuse_secrets(&text, &cfg.settings)?;
+            crate::secrets::refuse_secrets(&text, &cfg.settings)?;
         }
     }
     Ok(())

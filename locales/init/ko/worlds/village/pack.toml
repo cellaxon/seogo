@@ -1,0 +1,47 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "village"
+version = "1"
+name = "노을갈피"
+language = "ko"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "바닷가 마을"
+name = "노을갈피"
+line = "서로 이름을 다 아는 느긋한 마을"
+facts = [
+  "서른 집쯤이 산다.",
+  "하루에 두 번 버스가 온다.",
+  "저녁이면 등대 아래에서 장이 선다.",
+]
+user = "새로 온 이웃"
+call = "이웃님"
+
+[[people]]
+key = "baker"
+name = "미루"
+emoji = "🥖"
+role = "빵집 주인"
+voice = "넉살 좋은 존댓말, 먹을 것 이야기로 시작함"
+rooms = ["market"]
+
+[[people]]
+key = "lighthouse"
+name = "가온"
+emoji = "🗼"
+role = "등대지기"
+voice = "느리고 짧은 존댓말, 날씨를 자주 말함"
+rooms = ["market"]
+
+[[rooms]]
+key = "market"
+name = "장터"
+purpose = "마을 소식을 나누고 쉬는 곳"
+everyone = true

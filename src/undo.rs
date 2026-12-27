@@ -587,7 +587,7 @@ pub(crate) fn too_much(plan: &Plan) -> Option<String> {
 }
 
 fn no_secret(what: &str, text: &str, cfg: &Config) -> Result<(), String> {
-    crate::tools::refuse_secrets(text, &cfg.settings).map_err(|_| format!("{what} has something that looks like a secret, which is not kept"))
+    crate::secrets::refuse_secrets(text, &cfg.settings).map_err(|_| format!("{what} has something that looks like a secret, which is not kept"))
 }
 
 /// Record a memory write.

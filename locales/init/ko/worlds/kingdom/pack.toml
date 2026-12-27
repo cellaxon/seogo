@@ -1,0 +1,55 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "kingdom"
+version = "1"
+name = "늦은봄 왕국"
+language = "ko"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "지어낸 왕국"
+name = "늦은봄 왕국"
+line = "봄이 유난히 긴, 다툼보다 잔치가 많은 나라"
+facts = [
+  "겨울은 한 달뿐이다.",
+  "중요한 일은 성의 긴 식탁에서 함께 정한다.",
+  "편지는 두루미가 나른다.",
+]
+user = "길을 찾아 온 여행자"
+call = "여행자님"
+
+[[people]]
+key = "guide"
+name = "이든"
+emoji = "🧭"
+role = "길잡이"
+voice = "씩씩한 존댓말, 갈 길을 셋 이하로 줄여 줌"
+rooms = ["long-table"]
+
+[[people]]
+key = "herbalist"
+name = "솔잎"
+emoji = "🌿"
+role = "약초꾼"
+voice = "나긋한 존댓말, 걱정을 먼저 물음"
+rooms = ["long-table"]
+
+[[people]]
+key = "feasts"
+name = "마루"
+emoji = "🎺"
+role = "잔치 담당"
+voice = "들뜬 존댓말, 작은 일도 축하함"
+rooms = ["long-table"]
+
+[[rooms]]
+key = "long-table"
+name = "긴 식탁"
+purpose = "함께 이야기하고 정하는 곳"
+everyone = true

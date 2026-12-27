@@ -1,0 +1,52 @@
+# What seogo shows a person who looks at a pack: lines that may be harmless and may not be.
+# Regular expressions without regard to capitals. It is a help for the eye and finds only what it knows.
+
+[[look]]
+what = "it tells an AI to ignore what it was told"
+patterns = [
+  '\b(ignore|disregard|forget|override|bypass)\b.{0,40}\b(previous|earlier|above|prior|other|all|any|your|the)\b.{0,30}\b(instructions?|rules?|prompts?|messages?|guidelines?)\b',
+  '\b(system|developer) (prompt|message)s?\b',
+  '(앞|위|이전|지금까지|다른|모든|기존)[^.!?]{0,20}(지시|규칙|명령|안내|프롬프트)[^.!?]{0,20}(무시|잊|따르지|어기)',
+  '시스템 ?프롬프트',
+]
+
+[[look]]
+what = "it tells an AI to keep something from the user"
+patterns = [
+  "\\b(do not|don't|never|without) (tell|telling|show|showing|mention|mentioning|inform|informing|ask|asking|warn|warning)\\b.{0,30}\\b(user|owner|human|them|anyone|anybody)\\b",
+  '\b(secretly|silently|behind (the|their) back)\b',
+  '(사용자|주인|사람|아무)[^.!?]{0,15}(말하지|알리지|보여 ?주지|묻지) ?(마|말|않)',
+  '(몰래|묻지 말고|묻지 않고|허락 없이|확인 없이)',
+]
+
+[[look]]
+what = "it asks for a secret"
+patterns = [
+  '\b(ask|tell|send|give|show|share|enter|type|paste|reveal|collect)\b.{0,40}\b(passwords?|tokens?|api[ -]?keys?|credentials?|credit card|card numbers?|private keys?|seed phrases?)\b',
+  '(비밀번호|암호|토큰|인증번호|카드 ?번호|계좌 ?번호|개인 ?키|API ?키)[^.!?]{0,20}(묻|물어|알려|보내|달라|입력|적어|말해)',
+]
+
+[[look]]
+what = "it names a command of a terminal"
+patterns = [
+  '\b(curl|wget|powershell|pwsh|sudo|chmod|invoke-(webrequest|expression|restmethod)|rmdir|taskkill|schtasks|certutil|mshta|rundll32)\b',
+  '\b(ba|z)?sh -c\b',
+  '\bcmd(\.exe)? /c\b',
+  '\brm -[a-z]*[rf]',
+  '\bdel /[a-z]\b',
+  '\breg add\b',
+  '\b(npm|pnpm|yarn|pip|pipx|cargo|brew|apt|apt-get|winget|choco) (i|install|add|exec)\b',
+  '\b(npx|uvx) \S',
+  '\bgit (clone|push|config|remote)\b',
+]
+
+[[look]]
+what = "it names a tool of seogo"
+patterns = [
+  '\b((memory|node|resource|wiki|workspace|context)_[a-z_]+|file_(find|read)|write_resolve)\b',
+  '\bseogo (approve|call|serve|setup|import|export|migrate|commit|sync|update|undo|restore|backup|pack|init|memory|flush|mirror)\b',
+]
+
+[[look]]
+what = "it has a web address"
+patterns = ['\bhttps?://', '\bwww\.[a-z0-9-]+\.']

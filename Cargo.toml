@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.5.0"
+version = "0.6.0-dev"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
@@ -16,6 +16,8 @@ repository = "https://github.com/cellaxon/seogo"
 [dependencies]
 axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
+# unpacks what is in the zip of a pack (src/pack/zip.rs reads the zip itself); png uses it too
+flate2 = "1.1.11"
 getrandom = "0.3"
 # makes webp of pixels that seogo decoded itself, and reads only that again (src/convert.rs)
 image-webp = "0.2.5"

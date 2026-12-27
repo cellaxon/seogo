@@ -450,6 +450,12 @@ enum Cmd {
         #[arg(long, hide = true, requires = "log")]
         between: bool,
     },
+    /// Packs: a made-up world, its people and its rooms, for others to put into their own folder.
+    /// (`seogo export` and `seogo import` move memories.)
+    Pack {
+        #[command(subcommand)]
+        cmd: PackCmd,
+    },
     /// What `resource_register` runs for each picture that it keeps ([`seogo::convert`]).
     #[command(name = seogo::convert::COMMAND, hide = true)]
     ConvertPicture {
@@ -458,6 +464,9 @@ enum Cmd {
         /// The file gets into git.
         #[arg(long)]
         open: bool,
+        /// For a pack ([`seogo::pack`]).
+        #[arg(long)]
+        clean: bool,
         #[arg(long)]
         most: u64,
         /// A small picture with at most this many pixels on a side.
@@ -496,6 +505,19 @@ enum Cmd {
     Token {
         #[arg(long)]
         room: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PackCmd {
+    /// Look through a pack, a folder or a zip: what is wrong with it, what would be left out and
+    /// which lines a person should look at. Only reads; prints JSON (exit 1 when it is refused).
+    Check {
+        #[arg(value_name = "FOLDER|ZIP")]
+        from: PathBuf,
+        /// Also write everything that an AI would read into this new file, to read it yourself.
+        #[arg(long, value_name = "FILE")]
+        text: Option<PathBuf>,
     },
 }
 
@@ -1280,11 +1302,25 @@ fn run(cli: Cli) -> Result<i32, String> {
             println!("{v}");
             Ok(0)
         }
+        Cmd::Pack { cmd: PackCmd::Check { from, text } } => {
+            let o = seogo::pack::open(&from, seogo::pack::check::Use::Import, &Default::default())?;
+            let mut v = o.json();
+            if let (Some(to), Some(p)) = (text, &o.pack) {
+                util::write_new_file(&to, p.readable().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&to)))?;
+                v["whole_text"] = serde_json::json!(util::display_path(&to));
+            }
+            println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+            Ok(i32::from(o.pack.is_none()))
+        }
         Cmd::ConvertPicture { source, out, side: Some(side), most, .. } => {
             seogo::convert::small_work(&source, &out, side, most)?;
             Ok(0)
         }
-        Cmd::ConvertPicture { source, out, open, most, side: None } => {
+        Cmd::ConvertPicture { source, out, clean: true, most, .. } => {
+            println!("{}", seogo::convert::clean_work(&source, &out, most)?);
+            Ok(0)
+        }
+        Cmd::ConvertPicture { source, out, open, most, side: None, .. } => {
             println!("{}", seogo::convert::work(&source, &out, open, most)?);
             Ok(0)
         }

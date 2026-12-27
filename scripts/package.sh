@@ -8,8 +8,10 @@ target="$1"; kind="$2"; out="$3"
 # (for the autostart and daily commit tasks).
 bins=seogo
 case "$target" in *windows*) bins="seogo.exe seogow.exe" ;; esac
-dir="target/$target/release"
-[ -f "$dir/${bins%% *}" ] || dir="target/release"
+# where cargo puts it: a program that an earlier build left in ./target is not the one to package
+built="${CARGO_TARGET_DIR:-target}"
+dir="$built/$target/release"
+[ -f "$dir/${bins%% *}" ] || dir="$built/release"
 stage="$(mktemp -d)/seogo-$target"
 mkdir -p "$stage" "$out"
 for b in $bins; do cp "$dir/$b" "$stage/"; done

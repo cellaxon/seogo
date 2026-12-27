@@ -7,7 +7,7 @@
 //! the folders in `[files] roots` are open ([`Open`]): not what is outside
 //! them, not `.git` or `.seogo`, not a link, and not a file whose name says
 //! that it holds keys or passwords. A line that looks like a secret is
-//! replaced by a note ([`crate::tools::hide_secrets`]).
+//! replaced by a note ([`crate::secrets::hide_secrets`]).
 
 use crate::config::{Config, FilesConfig, in_folder};
 use crate::store::Workspace;
@@ -556,7 +556,7 @@ fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, 
         }
     };
     let (i, left) = place;
-    let (text, hidden) = crate::tools::hide_secrets(text, &cfg.settings);
+    let (text, hidden) = crate::secrets::hide_secrets(text, &cfg.settings);
     v["lines"] = json!(text.lines().count());
     if hidden > 0 {
         v["hidden_lines"] = json!(hidden);
@@ -825,7 +825,7 @@ fn walk(open: &Open, wanted: Option<&Wanted>, end: Instant) -> Looked {
 
 /// The lines of a text that match.
 fn hits_in(text: &str, re: &regex::Regex) -> Vec<(usize, usize)> {
-    text.lines().enumerate().filter(|(_, l)| *l != crate::tools::HIDDEN).filter_map(|(i, l)| re.find(&util::nfc(l)).map(|m| (i, m.start()))).collect()
+    text.lines().enumerate().filter(|(_, l)| *l != crate::secrets::HIDDEN).filter_map(|(i, l)| re.find(&util::nfc(l)).map(|m| (i, m.start()))).collect()
 }
 
 /// A line, or the piece of a long one that starts a little before `at` (a
@@ -932,7 +932,7 @@ pub fn find(ws: &Workspace, r: &FileFindReq, default_bytes: usize, time: Duratio
             return Scan::Text(0, 0);
         }
         // only what is shown may match, or a search could guess a secret
-        let (text, hidden) = crate::tools::hide_secrets(text, &cfg.settings);
+        let (text, hidden) = crate::secrets::hide_secrets(text, &cfg.settings);
         let n = hits_in(&text, &re).len();
         Scan::Text(n, if n == 0 { 0 } else { hidden })
     };
@@ -959,7 +959,7 @@ pub fn find(ws: &Workspace, r: &FileFindReq, default_bytes: usize, time: Duratio
         if end <= next {
             continue;
         }
-        let text = contents(ws, f).map(|t| crate::tools::hide_secrets(t, &cfg.settings).0).unwrap_or_default();
+        let text = contents(ws, f).map(|t| crate::secrets::hide_secrets(t, &cfg.settings).0).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let mut full = false;
         for (i, at) in hits_in(&text, &re).into_iter().take(end - first).skip(next - first) {

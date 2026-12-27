@@ -768,6 +768,39 @@ fn copies_never_read_protected_paths_and_custom_configs_are_protected() {
     }
 }
 
+/// A new file gets no name that a colleague with Windows cannot check out. What is there already
+/// is left alone.
+#[test]
+fn a_new_file_has_a_name_for_every_system() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    let page = |title: &str, dir: &str| {
+        let p = seogo::wiki::NewPage { title, body: "x", slug: Some(title), dir: Some(dir), ..Default::default() };
+        seogo::wiki::page_create_with(&fx.ws, &p, &o)
+    };
+    for (title, dir) in [("why?", "a"), ("a", "a\"b"), ("com\u{b9}", "a"), ("a|b", "a")] {
+        let e = page(title, dir).unwrap_err();
+        assert!(e.contains("Windows cannot have"), "{title} {dir}: {e}");
+    }
+    page("a", "what").unwrap();
+    #[cfg(unix)]
+    {
+        fx.write("wiki/pages/say \"hi\"/old?.md", "# Old\n");
+        page("new", "say \"hi\"").unwrap();
+        let old = seogo::wiki::page_update(&fx.ws, "wiki/pages/say \"hi\"/old?.md", "# Old\n\nstill here\n", &o);
+        assert!(old.is_ok(), "{old:?}");
+        // it may go elsewhere under its name, but get no other one that is as bad
+        let to = |key: &str, slug: Option<&str>, dir: &str| {
+            seogo::wiki::page_move(&fx.ws, key, &seogo::wiki::PageMove { slug, dir: Some(dir), ..Default::default() }, &o)
+        };
+        assert!(to("wiki/pages/say \"hi\"/old?.md", Some("new?"), "kept").unwrap_err().contains("Windows cannot have"));
+        to("wiki/pages/say \"hi\"/old?.md", None, "kept").unwrap();
+        to("wiki/pages/what/a.md", None, "say \"hi\"").unwrap();
+        assert!(["kept/old?.md", "say \"hi\"/a.md"].iter().all(|p| fx.root().join("wiki/pages").join(p).is_file()));
+    }
+}
+
 /// Windows 8.3 short names (`GIT~1`, `SEOGO~1.TOM`) and names with
 /// characters some file systems ignore (`.g\u{200c}it`) can name a
 /// protected path under another spelling. They are refused everywhere a
@@ -854,9 +887,9 @@ fn person_writes_and_common_tokens_are_refused_as_secrets() {
         format!("Authorization: {} {tail}", "Bearer"),
     ];
     for s in &samples {
-        assert!(seogo::tools::refuse_secrets(s, &Default::default()).is_err(), "{s}");
+        assert!(seogo::secrets::refuse_secrets(s, &Default::default()).is_err(), "{s}");
     }
-    assert!(seogo::tools::refuse_secrets("bearer of good news, eyes on the sky", &Default::default()).is_ok());
+    assert!(seogo::secrets::refuse_secrets("bearer of good news, eyes on the sky", &Default::default()).is_ok());
     let mut docs = serde_json::Map::new();
     docs.insert("NOTES.md".into(), json!(format!("key {}\n", samples[0])));
     let e = write::node_update(&fx.ws, "0002", None, serde_json::Map::new(), docs, &opts(&c, "node_update")).unwrap_err();
@@ -869,16 +902,16 @@ fn person_writes_and_common_tokens_are_refused_as_secrets() {
         "Set password: use the vault",
         "order 1234 5678 9012 3456 shipped",
     ] {
-        assert!(seogo::tools::refuse_secrets(ok, &Default::default()).is_ok(), "{ok}");
+        assert!(seogo::secrets::refuse_secrets(ok, &Default::default()).is_ok(), "{ok}");
     }
     for bad in ["password: hunter2hunter2", "card 4111 1111 1111 1111", &format!("AK{}", "IAABCDEFGHIJKLMNOP")] {
-        let e = seogo::tools::refuse_secrets(bad, &Default::default()).unwrap_err();
+        let e = seogo::secrets::refuse_secrets(bad, &Default::default()).unwrap_err();
         assert!(e.contains("at character"), "{e}");
     }
     let off = seogo::config::Settings { secret_builtin: false, ..Default::default() };
-    assert!(seogo::tools::refuse_secrets(&samples[0], &off).is_ok());
+    assert!(seogo::secrets::refuse_secrets(&samples[0], &off).is_ok());
     let custom = seogo::config::Settings { secret_builtin: false, secret_patterns: vec!["(?i)passcode".into()], ..Default::default() };
-    assert!(seogo::tools::refuse_secrets("Passcode 1", &custom).unwrap_err().contains("secret_patterns[0]"));
+    assert!(seogo::secrets::refuse_secrets("Passcode 1", &custom).unwrap_err().contains("secret_patterns[0]"));
     let mut fields = serde_json::Map::new();
     fields.insert("note".into(), json!(samples[1]));
     let e = write::node_update(&fx.ws, "0002", None, fields, serde_json::Map::new(), &opts(&c, "node_update")).unwrap_err();

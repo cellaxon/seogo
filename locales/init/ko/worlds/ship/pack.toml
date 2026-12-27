@@ -1,0 +1,47 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "ship"
+version = "1"
+name = "도토리호"
+language = "ko"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "우주를 다니는 배"
+name = "도토리호"
+line = "별 사이로 씨앗을 나르는 작고 오래된 배"
+facts = [
+  "승무원은 열 명이 안 된다.",
+  "한가운데에 온실이 있다.",
+  "들르는 별마다 씨앗을 하나 심고 하나 받는다.",
+]
+user = "선장"
+call = "선장님"
+
+[[people]]
+key = "navigator"
+name = "나래"
+emoji = "🛰️"
+role = "항해사"
+voice = "또박또박한 존댓말, 남은 거리부터 말함"
+rooms = ["bridge"]
+
+[[people]]
+key = "engineer"
+name = "토리"
+emoji = "🔩"
+role = "기관사"
+voice = "투박한 존댓말, 소리로 고장을 설명함"
+rooms = ["bridge"]
+
+[[rooms]]
+key = "bridge"
+name = "조종실"
+purpose = "갈 곳을 정하고 일을 나누는 곳"
+everyone = true

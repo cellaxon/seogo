@@ -66,6 +66,24 @@ fn go(ws: &Workspace, r: &Req, confirm: Option<&str>) -> Result<Value, String> {
     rename(ws, r, &|_, _| Ok(()), &Opts { caller: &c, tool: "node_rename", dry_run: false, confirm, date: None })
 }
 
+/// Files that were there before may have names that Windows cannot have. They go with their person,
+/// and only a new name that is as bad stops it.
+#[cfg(unix)]
+#[test]
+fn files_with_names_that_windows_cannot_have_go_along() {
+    let t = fx();
+    for (name, text) in [("why?.md", "Yun Haram"), ("haram?.md", "nothing")] {
+        std::fs::write(t.root().join("people/0002-yun-haram").join(name), format!("# {name}\n\n{text}\n")).unwrap();
+    }
+    let ask = go(&t.ws, &yun(), None).unwrap();
+    let code = ask["confirm"].as_str().unwrap_or_else(|| panic!("{ask}")).to_string();
+    let v = go(&t.ws, &yun(), Some(&code)).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let after = tree(t.root());
+    assert_eq!(text(&after, "people/0002-yun-gaon/gaon?.md"), "# gaon?.md\n\nnothing\n");
+    assert_eq!(text(&after, "people/0002-yun-gaon/why?.md"), "# why?.md\n\nYun Gaon\n");
+}
+
 fn words(v: Value) -> Map<String, Value> {
     v.as_object().unwrap().clone()
 }

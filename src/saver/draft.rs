@@ -186,7 +186,7 @@ impl<'a> Draft<'a> {
         // a file that is gone, new or to be removed has no lines to compare
         let (before, after, now) = (before?, after?, String::from_utf8(now?).ok()?);
         let text = crate::merge::merge(before, after, &now).filter(|_| !exact && crate::wiki::is_text(self.cfg, path))?;
-        crate::tools::refuse_secrets(&text, &self.cfg.settings).ok()?;
+        crate::secrets::refuse_secrets(&text, &self.cfg.settings).ok()?;
         Some(Some(text.into_bytes()))
     }
 

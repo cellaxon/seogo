@@ -13,7 +13,9 @@ scripts/package.sh "$t" tar.gz "$pkg" >/dev/null
 ( cd "$pkg" && if command -v sha256sum >/dev/null; then sha256sum seogo-* > SHA256SUMS; else shasum -a 256 seogo-* > SHA256SUMS; fi )
 said="$(sh install.sh --base "$pkg" --dir "$dest")"
 echo "$said"
-"$dest/seogo" --version
+is="$("$dest/seogo" --version)"
+wanted="seogo $(sed -n 's/^version = "\(.*\)"\r*$/\1/p' Cargo.toml | head -n 1)"
+[ "$is" = "$wanted" ] || { echo "the build has $is and not $wanted: build it first (cargo build --release)"; exit 1; }
 # the line for this window works as it is printed
 line="$(echo "$said" | sed -n 's/^  \(export PATH=.*\)$/\1/p')"
 [ "$(eval "$line"; command -v seogo)" = "$dest/seogo" ] || { echo "the PATH line does not work: $line"; exit 1; }

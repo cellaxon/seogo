@@ -28,8 +28,8 @@ struct Texts {
     world: &'static str,
     /// What people do with what stays on this PC, with `@ID@` for its owner: an end of that rule.
     private: &'static str,
-    /// The worlds to choose from.
-    worlds: &'static str,
+    /// The worlds to choose from, each a pack without files beside its list: `worlds/<id>/pack.toml`.
+    worlds: [&'static str; 5],
 }
 
 macro_rules! text {
@@ -62,7 +62,13 @@ macro_rules! texts {
             closed: [("records", text!($code, "closed/records.md")), ("ask", text!($code, "closed/ask.md")), ("unknown", text!($code, "closed/unknown.md"))],
             world: text!($code, "world.md"),
             private: text!($code, "private.md"),
-            worlds: text!($code, "worlds.toml"),
+            worlds: [
+                text!($code, "worlds/company/pack.toml"),
+                text!($code, "worlds/school/pack.toml"),
+                text!($code, "worlds/village/pack.toml"),
+                text!($code, "worlds/kingdom/pack.toml"),
+                text!($code, "worlds/ship/pack.toml"),
+            ],
         }
     };
 }
@@ -141,13 +147,12 @@ pub struct World {
     pub call: String,
 }
 
-/// A made-up world to choose from: `locales/init/<language>/worlds.toml`.
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
+/// A made-up world to choose from: one of `locales/init/<language>/worlds`.
+#[derive(Clone)]
 pub struct Sample {
+    /// What `--world` takes.
     pub id: String,
     /// The use it suits best: work, learning or play.
-    #[serde(rename = "for")]
     pub suits: String,
     pub kind: String,
     pub name: String,
@@ -156,24 +161,8 @@ pub struct Sample {
     pub user: String,
     pub call: String,
     /// The first company and a room to suggest.
-    pub people: Vec<SamplePerson>,
-    pub room: SampleRoom,
-}
-
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct SamplePerson {
-    pub name: String,
-    pub emoji: String,
-    pub role: String,
-    pub voice: String,
-}
-
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct SampleRoom {
-    pub name: String,
-    pub purpose: String,
+    pub people: Vec<crate::pack::manifest::Person>,
+    pub room: crate::pack::manifest::Room,
 }
 
 impl Sample {
@@ -185,14 +174,14 @@ impl Sample {
 
 /// The worlds to choose from, in a language or the first one.
 pub fn worlds(language: &str) -> Result<Vec<Sample>, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Worlds {
-        world: Vec<Sample>,
-    }
     let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
-    let all: Worlds = toml::from_str(t.worlds).map_err(|e| format!("locales/init/{}/worlds.toml: {e}", t.code))?;
-    Ok(all.world)
+    let one = |text: &&str| {
+        let m = crate::pack::manifest::read(text).manifest?;
+        let w = m.world?;
+        let (suits, room) = (m.uses.into_iter().next()?, m.rooms.into_iter().next()?);
+        Some(Sample { id: m.id, suits, kind: w.kind, name: w.name, line: w.line, facts: w.facts, user: w.user, call: w.call, people: m.people, room })
+    };
+    t.worlds.iter().map(|text| one(text).ok_or_else(|| format!("a world in locales/init/{}/worlds cannot be read", t.code))).collect()
 }
 
 /// The questions about [`World`], in its order.

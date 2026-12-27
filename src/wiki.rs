@@ -820,7 +820,7 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
         Some(fm) => frontmatter_lines(fm)?,
         None => Vec::new(),
     };
-    crate::tools::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
+    crate::secrets::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
     if crate::accept::read(ws, &path)?.is_some() {
         return Err(format!("{path} already exists"));
     }
@@ -925,7 +925,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
         return Ok(crate::tools::said(ws, json!({"ok": true, "changed": [], "unchanged": true}), waits));
     }
     expect_sha(&path, &current, e.expect_sha)?;
-    crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
+    crate::secrets::refuse_secrets(&new, &s.cfg.settings)?;
     let mut plan = Plan::default();
     let title = title_of(&new).unwrap_or_else(|| n.get_str("_stem"));
     // a body_only H1 that differs from the front matter title is worth a word
@@ -1310,7 +1310,7 @@ pub(crate) fn put_kept(ws: &Workspace, op: &str, files: Vec<Kept>, text: Option<
             match &wanted {
                 Some(t) => {
                     let t = crate::inputs::decode(Path::new(&f.path), t.clone())?;
-                    crate::tools::refuse_secrets(&t, &s.cfg.settings)?;
+                    crate::secrets::refuse_secrets(&t, &s.cfg.settings)?;
                     let title = title_of(&t).unwrap_or_else(|| stem_of(&f.path));
                     about = Some((title.clone(), f.path.clone()));
                     let active = is_page(&s.cfg, &f.path) && front_field(&t, "status").is_none_or(|s| s == "active");
@@ -1408,7 +1408,7 @@ fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let raw = w.raw_dir.clone().ok_or("[wiki] raw_dir is not set; ingest is disabled")?;
     one_line("title", title)?;
-    crate::tools::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings)?;
+    crate::secrets::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings)?;
     let slug = slugify(title);
     if slug.is_empty() {
         return Err("the title needs at least one letter or digit".into());

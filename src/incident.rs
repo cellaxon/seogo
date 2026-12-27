@@ -46,7 +46,7 @@ pub fn log(dir: Option<&Path>, root: &Path, i: &Incident, settings: &crate::conf
         if n.chars().count() > MAX_NOTE || n.chars().any(char::is_control) {
             return Err(format!("--note must be one line of at most {MAX_NOTE} characters (no request or answer texts)"));
         }
-        crate::tools::refuse_secrets(n, settings).map_err(|e| format!("--note {e}"))?;
+        crate::secrets::refuse_secrets(n, settings).map_err(|e| format!("--note {e}"))?;
     }
     let Some(dir) = dir else {
         return Err("the call log is off (SEOGO_LOG=off); nothing was recorded".into());

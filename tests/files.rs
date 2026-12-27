@@ -352,9 +352,9 @@ fn secrets_in_a_text_are_not_shown() {
     let v = read(&fx, json!({"paths": ["docs/notes.md"]})).unwrap();
     let t = v["files"][0]["text"].as_str().unwrap();
     assert_eq!(v["files"][0]["hidden_lines"], 5, "{v}");
-    let got: Vec<&str> = t.lines().filter(|l| *l != seogo::tools::HIDDEN).collect();
+    let got: Vec<&str> = t.lines().filter(|l| *l != seogo::secrets::HIDDEN).collect();
     assert_eq!((got, t.lines().count()), (vec!["one", "three", "last"], before.lines().count()));
-    assert_eq!(text(&fx, json!({"paths": ["docs/notes.md"], "lines": "6"})), format!("{}\n", seogo::tools::HIDDEN), "also when only that part is asked for");
+    assert_eq!(text(&fx, json!({"paths": ["docs/notes.md"], "lines": "6"})), format!("{}\n", seogo::secrets::HIDDEN), "also when only that part is asked for");
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn a_search_cannot_guess_a_secret() {
         assert_eq!((&v["total"], v.get("hidden_lines")), (&json!(0), None), "{t}: {v}");
     }
     let v = find(&fx, json!({"text": "three", "context": 1}));
-    assert_eq!((&v["hits"][0]["line"], &v["hits"][0]["before"], &v["hidden_lines"]), (&json!(3), &json!([seogo::tools::HIDDEN]), &json!(1)));
+    assert_eq!((&v["hits"][0]["line"], &v["hits"][0]["before"], &v["hidden_lines"]), (&json!(3), &json!([seogo::secrets::HIDDEN]), &json!(1)));
 }
 
 #[test]
