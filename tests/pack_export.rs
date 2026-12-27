@@ -44,7 +44,7 @@ fn call(pc: &Pc, folder: &str, tool: &str, args: Value) -> Value {
 }
 
 fn remember(pc: &Pc, folder: &str, owner: &str, text: &str) {
-    run(pc, folder, &["memory", "add", "--owner", owner, "--text", text, "--room", "Home", "--actor", "tester"]).unwrap();
+    run(pc, folder, &["memory", "add", "--owner", owner, &format!("--text={text}"), "--room", "Home", "--actor", "tester"]).unwrap();
 }
 
 /// The files of a finished pack, looked through as an import does it.
@@ -294,4 +294,66 @@ fn what_others_made() {
     assert_eq!(v["pictures"][0]["made"], "photo", "{v}");
     let e = run(&pc, "village", &[&mine[..], &["--set", "nobody.role=x"]].concat()).unwrap_err();
     assert!(e.contains("nothing in this pack has that"), "{e}");
+}
+
+/// However a memory is written down in a text of the pack: as a line of a list, in bold, in a comment.
+/// A short one is asked about, and what is private is never said.
+#[test]
+fn a_memory_in_another_form() {
+    let pc = Pc::new(&Pack::good());
+    pc.init(&[]);
+    let new = json!({"type": "person", "fields": {"name": "Sora", "emoji": "\u{1F35E}", "role": "Baker", "slug": "sora", "rooms": ["01"]},
+        "docs": {"PROFILE.md": "# Sora\n\n- Voice: chatty\n", "NOTES.md": "Likes rye.\n"}});
+    call(&pc, "village", "node_create", new.clone());
+    let mut ben = new;
+    (ben["fields"]["name"], ben["fields"]["slug"]) = (json!("Ben"), json!("ben"));
+    call(&pc, "village", "node_create", ben);
+    remember(&pc, "village", "0003", "Burnt a loaf on Friday");
+    // a person whose memory is private by now
+    let toml =
+        pc.text("seogo.toml").replacen("id = \"user-private\",", "id = \"0003\", name = \"Ben\", memory = \"private\" },\n  { id = \"user-private\",", 1);
+    std::fs::write(pc.at("w/village/seogo.toml"), toml).unwrap();
+    for (owner, text) in [
+        ("user-private", "- Secret vault code is 987654"),
+        ("user", "About music:\n- plays the old cello\n- hates the new drum"),
+        ("user", "Is allergic to walnuts and rye"),
+        ("user-private", "PIN is 4829"),
+        ("user", "Likes tea"),
+        ("user", "Baker"),
+    ] {
+        remember(&pc, "village", owner, text);
+    }
+    let file = pc.at("w/village/people/0002-sora/PROFILE.md");
+    let profile = |t: &str| {
+        std::fs::write(&file, format!("# Sora\n\n- Voice: chatty\n\n{t}\n")).unwrap();
+        export(&pc, "village", &["--people", "Sora", "--no-world", "--name", "Sora", "--to", "../sora.zip"]).unwrap()
+    };
+    let v = profile("Bakes bread.");
+    assert!(v["confirm"].is_string() && v["ask"].is_null(), "{v}");
+    for t in [
+        "Secret vault code is 987654",
+        "1. Secret vault code is 987654",
+        "She plays the old cello.",
+        "* plays the old **cello**",
+        "Is allergic to **walnuts** and _rye_.",
+        "Burnt a loaf on Friday",
+    ] {
+        let v = profile(t);
+        assert!(v["confirm"].is_null() && v["refused"][0]["code"] == "about_user", "{t}: {v}");
+    }
+    for (t, code) in [("- PIN is 4829.", "PIN"), ("Sora likes tea!", "likes tea")] {
+        let v = profile(t);
+        assert!(v["ask"][0]["code"] == "short_memory" && v["ask"][0]["line"] == 5 && v["confirm"].is_string(), "{t}: {v}");
+        assert!(!v.to_string().contains(code), "{v}");
+    }
+    for t in ["PIN is 48291", "Dislikes teapots"] {
+        let v = profile(t);
+        assert!(v["ask"].is_null() && v["confirm"].is_string(), "{t}: {v}");
+    }
+    for t in ["<!-- Secret vault code is 987654 -->", "a <!-- the PIN is 4829 --> b", "Ben knows: PIN is 4829"] {
+        let v = profile(t);
+        assert!(!v.to_string().contains("987654") && !v.to_string().contains("4829"), "{t}: {v}");
+        // (to name whose memories are private is refused)
+        assert_eq!(v["confirm"].is_string(), !t.starts_with("Ben"), "{t}: {v}");
+    }
 }

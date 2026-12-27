@@ -98,9 +98,19 @@ pub fn export(ws: &Workspace, r: &Req) -> Result<Value, String> {
     let bad = |f: &Found| matches!(f.rule.verdict(Use::Export), Verdict::Refuse | Verdict::LeaveOut);
     let refused = wrong.iter().any(bad);
     let spy = Spy::of(ws, &s, &d, &memories);
-    found.extend(spy.look(&d.files));
+    // (what was taken out is in no pack, but it would be in this answer)
+    for (i, what) in &d.html {
+        if spy.knows(what) {
+            found[*i].text = None;
+        }
+    }
+    let (more, quiet) = spy.look(&d.files);
+    found.extend(more);
     let mut stop: Vec<Found> = wrong.extract_if(.., |f| bad(f)).collect();
     found.extend(wrong);
+    for f in found.iter_mut().chain(&mut stop).filter(|f| f.line.is_some_and(|l| quiet.contains(&(f.file.clone(), l)))) {
+        f.text = None;
+    }
     let secret: BTreeSet<String> = stop.iter().filter(|f| f.rule == Rule::Secret).map(|f| f.file.clone()).collect();
     super::few(&mut found);
     super::few(&mut stop);
@@ -279,6 +289,8 @@ struct Draft {
     files: Vec<File>,
     needs: Vec<Value>,
     found: Vec<Found>,
+    /// What was taken out of the texts, whole: its number in `found`, and the words.
+    html: Vec<(usize, String)>,
     notes: Vec<String>,
     facts: Vec<Value>,
     people: Vec<Value>,
@@ -481,6 +493,7 @@ impl Draft {
                 let Some(text) = doc.as_ref().and_then(|d| n.doc(d)).map(|d| d.text()).filter(|t| !t.trim().is_empty()) else { continue };
                 let path = format!("people/{}/{file}", p.key);
                 let (text, html) = without_html(&text);
+                self.html.extend(html.iter().enumerate().map(|(i, (_, what))| (self.found.len() + i, what.clone())));
                 self.found.extend(html.into_iter().map(|(line, what)| {
                     Found::new(
                         Rule::Html,
@@ -983,6 +996,8 @@ struct Spy {
     /// Pieces of memories, as they compare, and whether they are of somebody who may be repeated
     /// after a question.
     pieces: Vec<(String, bool)>,
+    /// Whole memories of others that are too short for that.
+    short: BTreeSet<String>,
     private: Option<private::Names>,
     /// Those who are not in it, with their names.
     others: Vec<(String, Words)>,
@@ -992,21 +1007,51 @@ struct Spy {
 /// The shortest piece of a memory that is looked for, where a letter of Hangul, kana or Chinese
 /// counts for one and a half.
 const PIECE: usize = 12;
+/// A whole memory from this length on is asked about.
+const SHORT: usize = 6;
 
 fn weight(t: &str) -> usize {
     t.chars().map(|c| if c as u32 >= 0x1100 { 3 } else { 2 }).sum::<usize>() / 2
 }
 
-/// The text as it compares: small letters and single spaces.
+/// The text as it compares: small letters, single spaces, and nothing that makes it bold.
 fn plain(t: &str) -> String {
-    util::nfc(&one_line(&util::nfc(t)).to_lowercase()).into_owned()
+    util::nfc(&one_line(&util::nfc(t).replace(['*', '_', '`', '~'], "")).to_lowercase()).into_owned()
+}
+
+/// A line without what makes it one of a list, a quote or a heading.
+fn bare(line: &str) -> &str {
+    let marks = |c: char| c.is_whitespace() || matches!(c, '-' | '*' | '+' | '>' | '#' | '\u{2022}' | '\u{B7}');
+    let l = line.trim_start_matches(marks);
+    let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = (1..=3).contains(&(l.len() - rest.len()));
+    let l = rest.strip_prefix(['.', ')']).filter(|r| number && r.starts_with(' ')).unwrap_or(l);
+    l.trim_start_matches(marks)
+}
+
+fn ends(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '\n' | '\u{3002}')
+}
+
+/// Some lines as they compare.
+fn joined(text: &str) -> String {
+    let all: Vec<String> = text.lines().map(|l| plain(bare(l))).filter(|l| !l.is_empty()).collect();
+    all.join(" ").trim_matches(|c: char| c.is_whitespace() || ends(c)).to_string()
+}
+
+/// Where the words are in the text, but not as a part of longer ones.
+fn words_at(text: &str, words: &str) -> Vec<usize> {
+    let joins =
+        |a: Option<char>, b: Option<char>| matches!((a, b), (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() && a.is_ascii() == b.is_ascii());
+    let alone =
+        |(i, w): &(usize, &str)| !joins(text[..*i].chars().next_back(), w.chars().next()) && !joins(w.chars().next_back(), text[i + w.len()..].chars().next());
+    text.match_indices(words).filter(alone).map(|(i, _)| i).collect()
 }
 
 /// A memory, its lines and its sentences.
 fn pieces(text: &str) -> BTreeSet<String> {
-    let ends = |c: char| matches!(c, '.' | '!' | '?' | '\n' | '\u{3002}');
     let cut = text.split(ends).chain(text.lines()).chain([text]);
-    cut.map(|p| plain(p.trim_matches(|c: char| c.is_whitespace() || ends(c)))).filter(|p| weight(p) >= PIECE).collect()
+    cut.map(joined).filter(|p| weight(p) >= PIECE).collect()
 }
 
 fn words(all: Vec<String>, others: impl IntoIterator<Item = String>) -> Option<Words> {
@@ -1025,12 +1070,18 @@ fn names_in(w: &Words, line: &str) -> bool {
 impl Spy {
     fn of(ws: &Workspace, s: &Snapshot, d: &Draft, memories: &[MemoryItem]) -> Spy {
         let cfg = &*s.cfg;
-        let person = |id: &str| d.types.iter().any(|t| s.graph.node(t, id).is_some());
+        let own = private::owners(cfg);
+        let person = |id: &str| !private::is_owner(&own, id) && d.types.iter().any(|t| s.graph.node(t, id).is_some());
         let mut found: BTreeMap<String, bool> = BTreeMap::new();
+        let mut short = BTreeSet::new();
         for m in memories.iter().filter(|m| m.owner != d.world) {
             for p in pieces(&m.text) {
                 let may = person(&m.owner);
                 found.entry(p).and_modify(|was| *was &= may).or_insert(may);
+            }
+            let whole = joined(&m.text);
+            if !person(&m.owner) && (SHORT..PIECE).contains(&weight(&whole)) {
+                short.insert(whole);
             }
         }
         let known = |n: &Node, i: usize| {
@@ -1058,12 +1109,20 @@ impl Spy {
             user.extend(Some(n.get_str("name")).filter(|x| !starter::usual_name(x) && !["The user", "User"].contains(&x.as_str())));
         }
         user.retain(|x| same_name(x) != same_name(&said) && !is_ours(x));
-        Spy { pieces: found.into_iter().collect(), private: private::Names::of(&ws.root, cfg), others, user: words(user, ours.clone()) }
+        Spy { pieces: found.into_iter().collect(), short, private: private::Names::of(&ws.root, cfg), others, user: words(user, ours.clone()) }
     }
 
-    /// What of it is in the texts of the pack.
-    fn look(&self, files: &[File]) -> Vec<Found> {
-        let mut out = Vec::new();
+    /// Whether a text has something of the user or something private.
+    fn knows(&self, text: &str) -> bool {
+        let t = joined(text);
+        self.pieces.iter().any(|(p, may)| !may && t.contains(p.as_str()))
+            || self.short.iter().any(|p| !words_at(&t, p).is_empty())
+            || self.private.as_ref().is_some_and(|p| text.lines().any(|l| p.in_text(l)))
+    }
+
+    /// What of it is in the texts of the pack, and the lines (file, number) that no answer repeats.
+    fn look(&self, files: &[File]) -> (Vec<Found>, BTreeSet<(String, usize)>) {
+        let mut out = (Vec::new(), BTreeSet::new());
         for f in files.iter().filter(|f| f.path.ends_with(".md") || f.path == manifest::FILE) {
             let Ok(text) = std::str::from_utf8(&f.data) else { continue };
             if f.path == manifest::FILE {
@@ -1080,7 +1139,7 @@ impl Spy {
         out
     }
 
-    fn one(&self, file: &str, text: &str, first: usize, key: Option<&str>, named: bool, out: &mut Vec<Found>) {
+    fn one(&self, file: &str, text: &str, first: usize, key: Option<&str>, named: bool, (out, quiet): &mut (Vec<Found>, BTreeSet<(String, usize)>)) {
         let mut say = |rule: Rule, what: String, line: usize, show: &str| {
             let mut f = Found::new(rule, file, what).line(first + line);
             f.key = key.map(Into::into);
@@ -1091,16 +1150,22 @@ impl Spy {
         let (mut whole, mut starts) = (String::new(), Vec::new());
         for l in &lines {
             starts.push(whole.len());
-            let l = plain(l.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '*' | '>' | '#')));
+            let l = plain(bare(l));
             if !l.is_empty() {
                 whole += &l;
                 whole.push(' ');
             }
         }
+        let line_of = |at: usize| starts.partition_point(|s| *s <= at) - 1;
         let mut told = BTreeSet::new();
         for (piece, may) in &self.pieces {
             let Some(at) = whole.find(piece.as_str()) else { continue };
-            let line = starts.partition_point(|s| *s <= at) - 1;
+            let line = line_of(at);
+            if !may {
+                for (at, _) in whole.match_indices(piece.as_str()) {
+                    quiet.extend((line_of(at)..=line_of(at + piece.len() - 1)).map(|l| (file.to_string(), first + l)));
+                }
+            }
             if !told.insert((line, *may)) {
                 continue;
             }
@@ -1110,6 +1175,12 @@ impl Spy {
                     say(Rule::AboutUser, "this repeats something that is written down about the user, or that is private. It is in no pack".into(), line, "")
                 }
             }
+        }
+        for words in &self.short {
+            let at = words_at(&whole, words);
+            let Some(one) = at.first() else { continue };
+            quiet.extend(at.iter().flat_map(|at| line_of(*at)..=line_of(at + words.len() - 1)).map(|l| (file.to_string(), first + l)));
+            say(Rule::ShortMemory, "a short memory about the user, or a private one, says the same. Is it meant for others?".into(), line_of(*one), "");
         }
         for (n, l) in lines.iter().enumerate() {
             if self.private.as_ref().is_some_and(|p| p.in_text(l)) {
@@ -1201,7 +1272,7 @@ fn write(to: &Path, files: &[File], fingerprint: &str, settings: &Settings, spy:
         let p = o.pack.as_ref().filter(|p| p.fingerprint == fingerprint);
         let p = p.ok_or_else(|| format!("the finished file does not pass its own check; nothing was made: {}", o.json()))?;
         let again: Vec<File> = p.texts.iter().map(|(path, t)| File { path: path.clone(), data: t.clone().into_bytes() }).collect();
-        if spy.look(&again).iter().any(|f| f.rule == Rule::AboutUser) {
+        if spy.look(&again).0.iter().any(|f| f.rule == Rule::AboutUser) {
             return Err("the finished file has something about the user in it; nothing was made".into());
         }
         match txn::put_new(&part, to) {
@@ -1254,6 +1325,13 @@ mod tests {
 
     #[test]
     fn a_memory_is_looked_for_in_pieces() {
+        for t in ["- plays the cello", "* **plays** the cello", "3. plays the _cello_!", "> plays the\n> cello"] {
+            assert_eq!(joined(t), "plays the cello", "{t}");
+        }
+        assert_eq!(joined("2026. was a year"), "2026. was a year");
+        let at = |t: &str, w: &str| words_at(t, w).len();
+        assert_eq!((at("the pin is 4829.", "pin is 4829"), at("pin is 48291", "pin is 4829"), at("dislikes tea", "likes tea")), (1, 0, 0));
+        assert_eq!(at("\u{BE44}\u{BC88}\u{C740} 1234\u{C57C}", "\u{BE44}\u{BC88}\u{C740} 1234"), 1);
         assert_eq!(pieces("Likes tea. Has a scar on the left hand!\nshort").len(), 3);
         assert!(pieces("Likes tea").is_empty());
         // eight letters of Hangul and a space
