@@ -120,7 +120,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.0, with a `deprecated` note, and go away in a later version | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.1, with a `deprecated` note, and go away in a later version | n/a |
 
 Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
 
@@ -143,6 +143,8 @@ Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
 | `.seogo/pack-map.toml` ([what for](config.md#a-pack-for-others)) | file of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
 | `<!-- seogo:faces -->`, `<!-- seogo:no-faces -->`, `<!-- seogo:chosen -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.5.0 and 0.4.0 |
 | `seogo pack import`, `seogo pack export`, `seogo backup`, `seogo restore`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
+
+Added in 0.6.1: only the topic `panel` of `workspace_guide` and `seogo guide`. No setting and no format is new, and 0.6.0 reads every folder.
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -169,6 +171,11 @@ answers `invalid_argument` (unknown field).
 - **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this PC: all files that git has, plus 500 MB.
+
+### Going back from 0.6.1 to 0.6.0
+
+`seogo update --back`, or install 0.6.0 and restart the servers. The formats are the same, and nothing has to be undone. The section that 0.6.1 wrote into the instructions of a bot has a newer version; 0.6.0 leaves it as it is
+and says so. It still works: only its topic `panel` is not there in 0.6.0 (`seogo setup --panel "<name>"` is). To go on to 0.5.0, read the next part too.
 
 ### Going back from 0.6.0 to 0.5.0
 
