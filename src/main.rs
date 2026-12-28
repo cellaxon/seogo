@@ -1819,6 +1819,9 @@ fn setup_this_pc(
             eprintln!("{}", say.of(&plan, None));
             confirm(&seogo::setup_text::question(Some(&say.lang)), "show the plan to the person who owns this PC, then pass --plan with its code")?
         });
+    if go && (!yes || !say.json) {
+        eprintln!("\n{}", seogo::setup_text::begins(&plan, Some(&say.lang)));
+    }
     match plan["plan"].as_str() {
         // on the terminal the person agreed to the plan that was shown, not to what the files say by now
         Some(code) if go && !yes => {
@@ -1963,15 +1966,17 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
         print(&c);
         return Ok(1);
     }
+    let empty = seogo::tools::nothing_read(&ws)?;
     for w in c["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-        println!("{} {w}", say.init("note"));
+        match empty.iter().find(|e| e.warning == w) {
+            Some(e) => println!("{} {}", say.init("note"), say.init_with("nothing_read", &[("type", e.name.clone()), ("places", e.places.join(", "))])),
+            None => println!("{} {w}", say.init("note")),
+        }
     }
     if !person {
-        println!("Next:");
+        println!("{}", say.init("next"));
         go_there.iter().for_each(|c| println!("  {c}"));
-        println!(
-            "  seogo setup      shows what it would do on this computer. Show that to the person who owns it; its last lines say how to go on after a yes"
-        );
+        println!("  seogo setup      {}", say.init("next_setup"));
         return Ok(0);
     }
     println!("\n{}", say.init("this_pc"));

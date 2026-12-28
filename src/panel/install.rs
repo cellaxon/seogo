@@ -575,6 +575,12 @@ pub fn after_setup(ws: &Workspace, host: &Host, ask: &mut dyn FnMut(&str) -> Res
 
 // ------------------------------------------------------------------ on a terminal
 
+/// Whether an answer to a question for a number is a name for the panel: no number, no yes or no.
+fn own_name(answer: &str) -> bool {
+    let no_name = ["y", "yes", "n", "no", "\u{C608}", "\u{B124}", "\u{C544}\u{B2C8}\u{C624}"];
+    check_name(answer).is_ok() && !answer.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation()) && !no_name.contains(&answer.to_lowercase().as_str())
+}
+
 /// Ask once which name the panel gets. None: there is nothing to ask, or the input is over.
 pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<String>, String> {
     if asked.panel.is_some() || record(&ws.root)?.is_some() {
@@ -593,30 +599,43 @@ pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mu
     let lines: Vec<String> = names.iter().cloned().chain([say(&lang, "name-own", &[]), say(&lang, "name-none", &[])]).collect();
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
     let title = format!("{}\n{list}{} ", say(&lang, "ask", &[("client", a.title.clone())]), say(&lang, "ask-number", &[]));
+    let mut why = String::new();
     loop {
-        let line = ask(&title)?;
+        let line = ask(&format!("{why}{title}"))?;
         // without a line the input is over, and nobody chose
         if line.is_empty() {
             return Ok(None);
         }
-        let n = if line.trim().is_empty() { 0 } else { line.trim().parse::<usize>().unwrap_or(0).wrapping_sub(1) };
-        if n == none {
-            return Ok(Some("none".into()));
+        let answer = line.trim();
+        let is = |l: &String| l.to_lowercase() == answer.to_lowercase();
+        let n = match answer.parse::<usize>() {
+            _ if answer.is_empty() => Some(0),
+            Ok(n) => n.checked_sub(1),
+            Err(_) if answer == "none" => Some(none),
+            Err(_) => lines.iter().position(is),
+        };
+        match n {
+            Some(n) if n == none => return Ok(Some("none".into())),
+            Some(n) if n < own => return Ok(Some(names[n].clone())),
+            Some(n) if n == own => {}
+            // the name itself, without the number of "my own name" before it
+            _ if own_name(answer) => return Ok(Some(answer.to_string())),
+            _ => {
+                why = say(&lang, "ask-wrong", &[("answer", answer.to_string()), ("most", lines.len().to_string()), ("n", MOST_NAME.to_string())]) + "\n";
+                continue;
+            }
         }
-        if n < own {
-            return Ok(Some(names[n].clone()));
-        }
-        if n > own {
-            continue;
-        }
+        let own = format!("{} ", say(&lang, "ask-own", &[("n", MOST_NAME.to_string())]));
+        let mut why = String::new();
         loop {
-            let line = ask(&format!("{} ", say(&lang, "ask-own", &[("n", MOST_NAME.to_string())])))?;
+            let line = ask(&format!("{why}{own}"))?;
             if line.is_empty() {
                 return Ok(None);
             }
             if check_name(line.trim()).is_ok() && line.trim() != "none" {
                 return Ok(Some(line.trim().to_string()));
             }
+            why = say(&lang, "ask-own-wrong", &[("n", MOST_NAME.to_string())]) + "\n";
         }
     }
 }

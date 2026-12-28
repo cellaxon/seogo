@@ -879,6 +879,14 @@ fn init_makes_a_folder_and_joins_one() {
     }
     assert!(!d.join("new").exists() && d.join("there").is_dir());
 
+    // in the language of whoever reads it, also about a folder where nothing is yet
+    for (lang, next) in [("en", "Next:"), ("ko", "\u{B2E4}\u{C74C}\u{C5D0} \u{D560} \u{C77C}:")] {
+        let o = command(d, env!("CARGO_BIN_EXE_seogo")).env("SEOGO_LANG", lang).args(["init", &format!("n-{lang}"), "--preset", "notes"]).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(out.contains(next) && out.contains("notes/**/*.md") && !out.contains("nothing was read from") && !out.contains("init.n"), "{out}");
+        assert_eq!(out.contains("shows what it would do"), lang == "en", "{out}");
+    }
+
     // the plan of a folder without git
     let (code, out, err) = seogo(d, "my team", &["setup"]);
     assert!(code == 0 && out.contains("\"plan\""), "{out}{err}");
@@ -936,6 +944,78 @@ fn init_at_a_terminal_asks_before_it_changes_the_pc() {
     assert!(o.status.success() && out.contains("Now this computer") && out.contains("[y/N]"), "{out}");
     assert!(out.contains("Nothing was done on this computer") && out.contains("seogo setup --apply"), "{out}");
     assert!(d.path().join("my-team/seogo.toml").is_file() && !d.path().join("pc/workspaces").exists());
+}
+
+/// A person at a terminal who chooses a bot, and takes what is proposed for the rest with Enter: the
+/// bot is in the plan. The program of the client is made up here, and only lists one bot.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bot_chosen_at_a_terminal_stays_chosen() {
+    use std::io::{BufRead, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let adapters = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters");
+    let mut all = std::fs::read_dir(adapters).unwrap().filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("adapter.toml")).ok());
+    let client: toml::Table = toml::from_str(&all.next().unwrap()).unwrap();
+    let of = |k: &str| client[k].as_str().unwrap().to_string();
+    let (bin, bots) = (d.path().join("bin"), d.path().join("pc").join(of("present").trim_start_matches("~/")).join("helper"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&bots).unwrap();
+    std::fs::write(bots.join("SOUL.md"), "Helps.\n").unwrap();
+    let program = bin.join(of("linux"));
+    let says = r#"#!/bin/sh
+case "$1 $2" in
+"bot list") echo '{"ok":true,"result":{"bots":[{"id":"b1","name":"helper"}]}}' ;;
+"bot tools") echo '{"ok":true,"result":{"own":[]}}' ;;
+"bot chats") echo '{"ok":true,"result":{"chats":[]}}' ;;
+"automations list") echo '{"ok":true,"result":{"automations":[]}}' ;;
+*) echo "not here: $*" >&2; exit 1 ;;
+esac
+"#;
+    std::fs::write(&program, says).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    init_with_options(&d.path().join("ws"), &starter("en"), "").unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut p = command(d.path(), "script")
+        .env("PATH", path)
+        .args(["-qec", &format!("{} init ws", env!("CARGO_BIN_EXE_seogo")), "/dev/null"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("script (util-linux) gives the command a terminal");
+    let (mut to, mut from) = (p.stdin.take().unwrap(), std::io::BufReader::new(p.stdout.take().unwrap()));
+    // each answer is typed when its question is there
+    let mut all = String::new();
+    let mut until = |what: &[&str]| {
+        let mut seen = Vec::new();
+        while !what.iter().any(|w| String::from_utf8_lossy(&seen).contains(w)) {
+            let some = from.fill_buf().unwrap();
+            assert!(!some.is_empty(), "no {what:?} in {}", String::from_utf8_lossy(&seen));
+            let one = some[0];
+            seen.push(one);
+            from.consume(1);
+        }
+        let seen = String::from_utf8_lossy(&seen).to_string();
+        all.push_str(&seen);
+        seen.contains(what[0])
+    };
+    until(&[&format!("Which bot of {}", of("title"))]);
+    until(&["Number:"]);
+    to.write_all(b"helper\n").unwrap();
+    until(&["(Enter: en)"]);
+    until(&["Number:"]);
+    to.write_all(b"\n").unwrap();
+    // what else is asked (every day, the name of this computer) has an Enter too
+    while !until(&["[y/N]", "Number:", "only a number)"]) {
+        to.write_all(b"\n").unwrap();
+    }
+    to.write_all(b"n\n").unwrap();
+    drop(to);
+    let mut rest = String::new();
+    from.read_to_string(&mut rest).unwrap();
+    assert!(p.wait().unwrap().success(), "{all}{rest}");
+    assert!(all.contains("Give helper the tools of seogo") && all.contains("instructions of helper"), "{all}");
+    assert!(rest.contains("Nothing was done on this computer") && !d.path().join("pc/workspaces").exists(), "{rest}");
 }
 
 /// "Done." is said only when the server answers. This PC (a container, or a user

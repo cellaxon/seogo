@@ -599,12 +599,27 @@ fn holds_files(dir: &std::path::Path, exclude: &[String]) -> bool {
     false
 }
 
+/// A type for which nothing was read.
+pub struct Unread {
+    /// As [`check`] says it.
+    pub warning: String,
+    pub name: String,
+    /// Where seogo looked.
+    pub places: Vec<String>,
+}
+
+/// The warnings of [`check`] about places where nothing is, for somebody who is told in other words.
+pub fn nothing_read(ws: &Workspace) -> Result<Vec<Unread>, String> {
+    let s = snap(ws)?;
+    Ok(unread_sources(&ws.root, &s.cfg, &s.graph))
+}
+
 /// Types (and the wiki) with a source that gave nothing, and where seogo
 /// looked: a folder with another name, or files the pattern does not match,
 /// would otherwise look like a workspace without problems. A place that is
 /// there and empty is left empty on purpose, so it is named only when
 /// nothing was read at all.
-fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
+fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<Unread> {
     use crate::config::SourceDef;
     let wiki = cfg.wiki.as_ref();
     let nothing = cfg.types.iter().map(|t| &t.name).chain(wiki.map(|w| &w.node_type)).all(|t| g.of_type(t).next().is_none());
@@ -652,19 +667,24 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
             })
             .collect();
         if !places.is_empty() {
-            out.push(format!(
+            let warning = format!(
                 "type {:?}: nothing was read from {}; correct the source in the config, or put the files there (paths are relative to {})",
                 t.name,
                 places.join(", "),
                 crate::util::display_path(root)
-            ));
+            );
+            // (each begins with the place in quotation marks)
+            let places = places.iter().filter_map(|p| p.split('"').nth(1)).map(String::from).collect();
+            out.push(Unread { warning, name: t.name.clone(), places });
         }
     }
     // a folder of the wiki that is missing has its own warning
     if let Some(w) = wiki.filter(|w| g.of_type(&w.node_type).next().is_none()) {
         let places = globs(w.pages.list(), "file", false);
         if !places.is_empty() {
-            out.push(format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", ")));
+            let warning = format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", "));
+            let places = places.iter().filter_map(|p| p.split('"').nth(1)).map(String::from).collect();
+            out.push(Unread { warning, name: w.node_type.clone(), places });
         }
     }
     out
@@ -868,7 +888,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(ws, w)));
     let index = s.cfg.wiki.as_ref().and_then(|w| w.index.as_ref());
     warnings.extend(index.filter(|i| crate::wiki::by_hand(ws, i)).map(|i| crate::wiki::by_hand_note(i)));
-    warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    warnings.extend(unread_sources(&ws.root, &s.cfg, g).into_iter().map(|u| u.warning));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
     let lost = lost_memories(&s.cfg, g);

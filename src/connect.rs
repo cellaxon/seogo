@@ -1603,7 +1603,7 @@ fn daily(
         let cmd = job_command(&a.nightly.create, &[("name", &name), ("target", &c.target), ("time", &n.at), ("text", &text)]);
         let again =
             if was.is_some_and(|w| w.sha.is_some()) { ". (It was there before; if you removed it on purpose, choose `seogo setup --nightly off`)" } else { "" };
-        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text), "at": n.at, "push": n.push});
         out.would(step, format!("make the job {name:?}: {does}{again}"), shown, act(cmd, None, Some(made)));
         return Ok((out, Some(Nightly { sha: None, id: None, ..n.clone() })));
     };
@@ -1618,7 +1618,7 @@ fn daily(
         if !on_time {
             cmd.extend(job_command(&a.nightly.retime, &[("time", &n.at)]));
         }
-        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text), "at": n.at, "push": n.push});
         out.would(step, format!("change the job {:?}: {does}", j.name), shown, act(cmd, there, Some(made)));
     } else {
         edited(&mut out, j);
@@ -2547,7 +2547,10 @@ pub fn questions(
         return Ok(None);
     }
     let say = |name: &str, values: &[(&str, String)]| sentence(lang, &format!("setup.{name}"), values).trim().to_string();
-    let choose = |title: &str, lines: Vec<String>, ask: &mut dyn FnMut(&str) -> Result<String, String>| choose(title, lines, &say("number", &[]), ask);
+    let wrong = |answer: &str, n: usize| say("not_there", &[("answer", answer.to_string()), ("n", n.to_string())]);
+    let choose = |title: &str, lines: Vec<String>, usual: Option<usize>, ask: &mut dyn FnMut(&str) -> Result<String, String>| {
+        choose(title, lines, usual, &say("number", &[]), &wrong, ask)
+    };
     for a in adapters().iter().filter(|a| is_here(host, a)) {
         let target = crate::setup_text::of_client(lang, &format!("target_{}", a.target), &a.target);
         let names = loop {
@@ -2567,14 +2570,14 @@ pub fn questions(
         let Some(names) = names else { continue };
         let title = say("which", &[("client", a.title.clone()), ("target", target)]);
         let none = say("which_none", &[]);
-        let Some(i) = choose(&title, names.iter().cloned().chain([none]).collect(), ask)? else { continue };
+        let Some(i) = choose(&title, names.iter().cloned().chain([none]).collect(), None, ask)? else { continue };
         let Some(target) = names.get(i) else {
             return Ok(Some(Ask { connect: Some("none".into()), ..Ask::default() }));
         };
         let home_room = match home_room(ws, cfg, None)? {
             Home::Choose(rooms) => {
-                let labels = rooms.iter().map(|r| util::value_str(&r["label"])).collect();
-                match choose(&say("main_room", &[]), labels, ask)? {
+                let labels: Vec<String> = rooms.iter().map(|r| util::value_str(&r["label"])).collect();
+                match choose(&say("main_room", &[("usual", labels[0].clone())]), labels, Some(0), ask)? {
                     Some(i) => Some(util::value_str(&rooms[i]["id"])),
                     None => return Ok(None),
                 }
@@ -2582,13 +2585,17 @@ pub fn questions(
             _ => None,
         };
         let langs: Vec<&str> = languages().collect();
-        let Some(i) = choose(&say("instructions", &[]), langs.iter().map(|l| l.to_string()).collect(), ask)? else { return Ok(None) };
+        // the bot was chosen: Enter here must not lose it
+        let here = language_here(ws);
+        let usual = langs.iter().position(|l| *l == here).unwrap_or(0);
+        let title = say("instructions", &[("usual", langs[usual].into())]);
+        let Some(i) = choose(&title, langs.iter().map(|l| l.to_string()).collect(), Some(usual), ask)? else { return Ok(None) };
         let mut nightly = None;
         if commits_already(ws, cfg)?.is_none() {
             let jobs = ["commit", "push", "off"];
             let lines = jobs.iter().map(|j| say(&format!("nightly_{j}"), &[])).collect();
             let title = say("nightly", &[("at", NIGHTLY_AT.into())]);
-            nightly = choose(&title, lines, ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
+            nightly = choose(&title, lines, None, ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
         }
         return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
@@ -2619,17 +2626,29 @@ pub fn server_first(ws: &Workspace, done: &Value, lang: Option<&str>) -> Option<
         .then(|| format!("{} {}", crate::setup_text::init(lang, "server_first", &[]), next_as(ws, lang, "new_chat_later")))
 }
 
-/// The number of the chosen line; None for an empty answer.
-fn choose(title: &str, lines: Vec<String>, number: &str, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<usize>, String> {
+/// The place of the chosen line, by its number or its words. Enter takes the `usual` one, which the
+/// title has to name; None without one, and when the input is over. `wrong` says that there is no
+/// such line.
+fn choose(
+    title: &str,
+    lines: Vec<String>,
+    usual: Option<usize>,
+    number: &str,
+    wrong: &dyn Fn(&str, usize) -> String,
+    ask: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<Option<usize>, String> {
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
+    let mut why = String::new();
     loop {
-        let answer = ask(&format!("{title}\n{list}{number} "))?;
-        let answer = answer.trim();
+        let line = ask(&format!("{why}{title}\n{list}{number} "))?;
+        let answer = line.trim();
         if answer.is_empty() {
-            return Ok(None);
+            return Ok(usual.filter(|_| !line.is_empty()));
         }
-        if let Some(i) = answer.parse::<usize>().ok().filter(|n| (1..=lines.len()).contains(n)) {
-            return Ok(Some(i - 1));
+        let by_number = answer.parse::<usize>().ok().filter(|n| (1..=lines.len()).contains(n)).map(|n| n - 1);
+        if let Some(i) = by_number.or_else(|| lines.iter().position(|l| l.to_lowercase() == answer.to_lowercase())) {
+            return Ok(Some(i));
         }
+        why = format!("{}\n", wrong(answer, lines.len()));
     }
 }
