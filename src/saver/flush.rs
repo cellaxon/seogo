@@ -312,6 +312,11 @@ pub(crate) fn health(ws: &Workspace) -> Option<Value> {
     Some(json!({"state": "starting", "accepting": false, "last_error": ws.starts_later()?}))
 }
 
+/// Where the settings of this workspace put the log of answered writes, when they say it.
+pub(crate) fn log_folder(root: &Path) -> Result<Option<std::path::PathBuf>, String> {
+    Ok(Settings::for_workspace(root)?.and_then(|s| s.dir))
+}
+
 /// Damaged lines of the accept log that nobody has looked at yet.
 pub(crate) fn damaged_note(root: &Path) -> Option<String> {
     let dir = Settings::for_workspace(root).ok().flatten().and_then(|s| s.dir);

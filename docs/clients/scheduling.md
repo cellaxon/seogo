@@ -148,7 +148,7 @@ nor with one of another version or token (`refused`). `fixable` counts what
 - It changes nothing, takes no lock and needs no server. (Opening an SQLite memory store takes in entry files that git brought, as
   every command does that reads it.) Usually it takes a second or two. All git commands together get at most 2 and
   a half minutes on a disk that is busy; what is missing then is under "Not known".
-- **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else English. The sentences are in `locales/`; a new
+- **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else the language of the folder, as `seogo init` and `seogo setup` find it. The sentences are in `locales/`; a new
   language is one more file. Errors of git stay as they are.
 
 ### Once a week: what somebody should look at
@@ -165,6 +165,8 @@ kept aside, errors of the check, and how many memories are out of date or there 
 | 0 | there is something to look at, **or it cannot be told**: a check that does not work is not to be as quiet as a good week |
 | 3 | nothing: one line says so |
 
+- A folder in which nobody wrote yet, new or just cloned, has nothing to look at. When something shows that writes were made on this computer (a `seogo commit` that saw them, answered writes, locks of
+  memories) and their log is gone or cannot be read, that is something to look at.
 - Warnings of the check alone are no reason to look, as some are there on purpose. They are named beside something else, and counted with it.
 - What `seogo doctor` says about this computer (the server, its start at login, tokens) is not in it, nor are the lists of what was written.
 - It names no text of a memory. Those of [private owners](../config.md#private-memory) are left out, also in the number.
@@ -193,7 +195,7 @@ Each entry of `unknown` has `what`, `why` and `detail` (a sentence in English); 
 
 | `what` | Values that are not known | `why`, besides `error` (only `detail` says it) |
 |---|---|---|
-| `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this computer has none |
+| `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this computer has none, and something shows that writes were made here |
 | `memory` | `memory`, of an SQLite store | |
 | `waiting` | `waiting`: the log of answered writes cannot be read, or has damaged lines | |
 | `kept_aside` | `kept_aside` | |

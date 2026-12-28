@@ -444,6 +444,32 @@ pub(crate) fn forget(root: &Path, ids: &[String]) -> Vec<String> {
     left
 }
 
+/// Whether a write of a tool that `counts` was answered here. Old numbers go after a while.
+pub(crate) fn answered(root: &Path, counts: &dyn Fn(&str) -> bool) -> Result<bool, String> {
+    let dir = crate::server::state_dir().join("requests").join(crate::server::instance_key(root));
+    let failed = |e: std::io::Error| format!("{}: {e}", util::display_path(&dir));
+    let all = match std::fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        r => r.map_err(failed)?,
+    };
+    for e in all {
+        let path = e.map_err(failed)?.path();
+        if path.extension().is_none_or(|x| x != "jsonl") {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            // (it was old, and has gone meanwhile)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            r => r.map_err(failed)?,
+        };
+        let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        if lines.iter().any(|l| l["tool"].as_str().is_some_and(counts)) && lines.iter().any(|l| !l["answer"].is_null()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Delete old numbers, at most once a day.
 fn prune(dir: &Path, keep: Duration) {
     let age = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());

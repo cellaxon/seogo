@@ -41,7 +41,7 @@ use crate::txn::{self, fault};
 use crate::{requests, util, writer};
 use draft::{Text, lists_of};
 pub use flush::{FLUSH, conflicts, conflicts_dir, doctor_items, flush_command, holds_back_push, settle};
-pub(crate) use flush::{Further, damaged_note, flush_here, for_agent, health, kept_targets, late_after};
+pub(crate) use flush::{Further, damaged_note, flush_here, for_agent, health, kept_targets, late_after, log_folder};
 use flush::{in_parts, part};
 use lost::lost_by_power_failure;
 pub(crate) use lost::{Known, not_in_files};

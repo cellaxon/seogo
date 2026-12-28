@@ -655,3 +655,134 @@ fn a_look_that_fails_is_not_quiet() {
     std::fs::remove_dir_all(gone.root()).unwrap();
     assert_eq!(look(&gone, "en").0, 0);
 }
+
+/// A computer that is made up, with folders in it.
+struct Pc(tempfile::TempDir);
+
+impl Pc {
+    fn new() -> Pc {
+        Pc(tempfile::tempdir().unwrap())
+    }
+
+    fn folder(&self, name: &str) -> std::path::PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        for v in ["HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR"] {
+            c.env(v, self.folder("pc"));
+        }
+        for v in ["SEOGO_LANG", "SEOGO_WORKSPACE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+            c.env_remove(v);
+        }
+        let o = c.current_dir(self.0.path()).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, out, err) = self.run(args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        out
+    }
+
+    /// `seogo init` and `seogo setup --apply`, in a repository, and nothing else.
+    fn made(&self, name: &str, lang: &str, memory: &str) -> std::path::PathBuf {
+        self.ok(&["init", name, "--preset", "personas", "--lang", lang, "--access", "full", "--memory", memory]);
+        let d = self.folder(name);
+        let set = d.join(".seogo/setup.toml");
+        let text = std::fs::read_to_string(&set).unwrap();
+        assert!(text.contains("autostart = true"), "{text}");
+        std::fs::write(&set, text.replace("autostart = true", "autostart = false")).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "ada@example.com"], &["config", "user.name", "Ada"]] {
+            git(&d, args);
+        }
+        self.ok(&["--workspace", name, "setup", "--apply", "--yes"]);
+        d
+    }
+
+    fn look(&self, name: &str) -> (i32, String) {
+        let (code, out, err) = self.run(&["--workspace", name, "summary", "--days", "7", "--needs-look", "--lang", "en"]);
+        (code, out + &err)
+    }
+
+    fn remember(&self, name: &str) {
+        self.ok(&["--workspace", name, "memory", "add", "--owner", "0001", "--text", "Likes tea.", "--room", "Home", "--actor", "Seorangi"]);
+    }
+}
+
+/// Nothing was written yet, so nothing is missing: no agent is started. Neither where nothing is
+/// committed yet, nor in a clone, nor after a commit and a sync that had nothing of seogo.
+#[test]
+fn a_folder_in_which_nobody_wrote_yet_starts_nobody() {
+    let pc = Pc::new();
+    let d = pc.made("ws", "en", "markdown");
+    let quiet = (3, "Nothing to look at.\n".to_string());
+    assert!(d.join(".seogo/local/write.lock").is_file() && !d.join(LOG).exists(), "setup took the lock, and wrote no log");
+    assert_eq!(pc.look("ws"), quiet, "as init and setup left it, not committed");
+    pc.ok(&["--workspace", "ws", "commit"]);
+    assert!(d.join(".seogo/local/commit-state.json").is_file());
+    assert_eq!(pc.look("ws"), quiet, "after a commit that had nothing to do");
+    let text = pc.ok(&["--workspace", "ws", "summary", "--lang", "en"]);
+    assert!(!text.contains("audit log") && text.contains("Writes: 0"), "{text}");
+    // on another computer somebody wrote, and here nobody did
+    pc.remember("ws");
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "all"]);
+    let other = Pc::new();
+    git(other.0.path(), &["clone", "-q", d.to_str().unwrap(), "ws"]);
+    assert_eq!(other.look("ws"), quiet, "a new clone");
+    other.ok(&["--workspace", "ws", "setup", "--apply", "--yes"]);
+    assert_eq!(other.look("ws").0, 3, "a clone after setup");
+}
+
+/// The log is gone and one trace of a write is there: as before, that is something to look at. So is a
+/// trace that cannot be read.
+#[test]
+fn a_lost_log_is_something_to_look_at() {
+    let pc = Pc::new();
+    let d = pc.made("ws", "en", "markdown");
+    let local = d.join(".seogo/local");
+    let (requests, locks) = (pc.folder("pc/requests"), d.join("memories/.locks"));
+    pc.remember("ws");
+    assert_eq!(pc.look("ws").0, 3, "written, not yet a day ago");
+    std::fs::remove_file(d.join(LOG)).unwrap();
+    let lost = |why: &str| {
+        let (code, said) = pc.look("ws");
+        assert!(code == 0 && said.contains("Not known (writes): this computer has no audit log"), "{why}: {said}");
+    };
+    assert!(requests.is_dir() && locks.join("0001.lock").is_file());
+    lost("the answer and the lock of the owner");
+    std::fs::remove_dir_all(&requests).unwrap();
+    lost("only the lock of the owner");
+    std::fs::remove_dir_all(&locks).unwrap();
+    assert_eq!(pc.look("ws").0, 3, "no trace is left");
+    let state = local.join("commit-state.json");
+    std::fs::write(&state, "{\"last_id\": \"01\", \"pending\": {}}").unwrap();
+    lost("a commit saw the log");
+    std::fs::write(&state, "{ broken").unwrap();
+    let (code, said) = pc.look("ws");
+    assert!(code == 0 && said.contains("not known: writes") && said.contains("commit-state.json"), "{said}");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir_all(local.join("txn/0123")).unwrap();
+    lost("a write that did not end");
+    std::fs::remove_dir_all(local.join("txn")).unwrap();
+    std::fs::write(local.join("workspace-id.json"), "{ broken").unwrap();
+    assert_eq!(pc.look("ws").0, 0, "it cannot be told whether writes were answered first");
+    std::fs::remove_file(local.join("workspace-id.json")).unwrap();
+    // and one that is there and cannot be read
+    std::fs::create_dir(d.join(LOG)).unwrap();
+    assert_eq!(pc.look("ws").0, 0);
+}
+
+/// The entries of a database are not in the audit log: with only those there is none, and none is missed.
+#[test]
+fn a_folder_with_only_a_database_misses_no_log() {
+    let pc = Pc::new();
+    let d = pc.made("ws", "en", "sqlite");
+    pc.remember("ws");
+    assert!(d.join("memory.db").is_file() && !d.join(LOG).exists());
+    let (_, v, _) = pc.run(&["--workspace", "ws", "summary", "--days", "7", "--needs-look", "--format", "json"]);
+    let v: Value = serde_json::from_str(&v).unwrap();
+    assert!(why_unknown(&v, "audit").is_empty() && why_unknown(&v, "uncommitted").is_empty(), "{v}");
+}

@@ -179,6 +179,22 @@ pub(crate) fn log_of(root: &Path, dir: Option<&Path>) -> Option<PathBuf> {
     Some(dir.map_or_else(|| default_log(&id), |d| d.join(&id)))
 }
 
+/// Whether the log of answered writes of this workspace has any. `dir`: the setting.
+pub(crate) fn had_writes(root: &Path, dir: Option<&Path>) -> Result<bool, String> {
+    let log = match mark(root)? {
+        Some(m) => m.log,
+        None => {
+            let Some(known) = read_json::<IdFile>(&txn::local_dir(root).join(ID_FILE))? else { return Ok(false) };
+            let log = dir.map_or_else(|| default_log(&known.id), |d| d.join(&known.id));
+            if !log.exists() {
+                return Ok(false);
+            }
+            log
+        }
+    };
+    Ok(!crate::accept_log::read(&log)?.writes.is_empty())
+}
+
 /// Take the mark away: nothing waits any more.
 pub fn clear_mark(root: &Path, _writer: &writer::Held) -> Result<(), String> {
     unmark(root)
