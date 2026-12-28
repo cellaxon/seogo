@@ -1165,6 +1165,15 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
 
 // ------------------------------------------------------------------ a room that changed
 
+/// Changes of files are taken in at once, not when the server has been idle for a while.
+const AT_ONCE: [(&str, &str); 2] = [("SEOGO_IDLE_QUIET_MS", "50"), ("SEOGO_IDLE_MAX_DELAY_MS", "100")];
+
+fn start_quick(fx: &common::Fx) -> (running::Server, u16, String) {
+    let (srv, port) = running::serve_as(fx, "state", |c| c.envs(AT_ONCE).spawn().unwrap());
+    let token = seogo::client::read_token(&fx.ws.config().unwrap().server.token_file).unwrap();
+    (srv, port, token)
+}
+
 /// The team fixture with rules and a room card.
 fn with_card() -> common::Fx {
     let fx = common::fixture();
@@ -1223,7 +1232,7 @@ fn wait_changed(port: u16, path: &str, old: &str) -> String {
 #[test]
 fn a_session_hears_once_that_its_room_changed() {
     let fx = with_card();
-    let (_srv, port, token) = start_http(&fx);
+    let (_srv, port, token) = start_quick(&fx);
     let path = format!("/mcp/{token}");
     let [mut a, mut b, mut never] = [(); 3].map(|_| HttpSession::start(port, &path, ""));
     let old = code(&a.room(&[]));
@@ -1270,7 +1279,7 @@ fn a_session_hears_once_that_its_room_changed() {
 #[test]
 fn a_room_that_changed_is_told_in_texts_too() {
     let fx = with_card();
-    let (_srv, port, token) = start_http(&fx);
+    let (_srv, port, token) = start_quick(&fx);
     let path = format!("/mcp/{token}");
     let [mut a, mut sizes] = [(); 2].map(|_| HttpSession::start(port, &path, ""));
     let old = code(&a.room(&[]));
@@ -1293,7 +1302,7 @@ fn a_room_that_changed_is_told_in_texts_too() {
 #[test]
 fn a_call_without_a_session_is_answered_and_hears_nothing() {
     let fx = with_card();
-    let (_srv, port, token) = start_http(&fx);
+    let (_srv, port, token) = start_quick(&fx);
     let path = format!("/mcp/{token}");
     let extra = "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n";
     let post = |name: &str, args: Value| {
@@ -1315,8 +1324,8 @@ fn a_call_without_a_session_is_answered_and_hears_nothing() {
 fn a_stdio_session_hears_that_its_room_changed() {
     for served in [false, true] {
         let fx = with_card();
-        let _srv = served.then(|| start_http(&fx));
-        let mut s = Stdio1::start(&fx);
+        let _srv = served.then(|| start_quick(&fx));
+        let mut s = Stdio1::start_env(&fx, &AT_ONCE);
         let room = json!({"name": "session", "id": "01"});
         let old = code(s.call("context_bundle", room.clone()).unwrap().as_str().unwrap());
         assert!(s.call("node_get", json!({"id": "0001"})).unwrap().get("room_changed").is_none());
