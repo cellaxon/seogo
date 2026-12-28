@@ -11,6 +11,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - A command that read the folder while the server saved, or after it was killed in the middle, could see a new line of a list twice: `seogo check` then named a person as created twice, and a `seogo sync` at that moment pushed nothing. Each line is there once now.
   - A write to a sqlite memory store was refused after 5 seconds (`not_accepted`) while other writes were being saved to a slow disk. It is answered now.
   - A write to private memory is put before all others that wait, and waits up to 30 seconds instead of 5, so that nobody has to send it again on a busy PC. Its text is still never in the log.
+- On Windows `seogo update` could refuse with "this runs inside a seogo server" although it did not: Windows gives the number of a process that ended to another one, and that was a server now and then. It also looks which of the two began first now.
 - `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
 
 ## 0.6.1 (2026-12-28)

@@ -132,6 +132,8 @@ pub struct Seen {
 struct Process {
     pid: u32,
     parent: u32,
+    /// When it began, in the count of the system (only Windows needs it: [`above`]).
+    started: Option<u64>,
     exe: Option<PathBuf>,
     argv: Vec<String>,
 }
@@ -234,7 +236,7 @@ impl Manager {
         };
         servers.sort_by(|a, b| (&a.name, &a.at).cmp(&(&b.name, &b.at)));
         let serving = |p: &Process| p.exe.as_deref().filter(|e| is_seogo(e)).and_then(|_| serve(&p.argv));
-        let inside = above(&all).into_iter().find(|p| serving(p).is_some_and(|s| s.http)).map(|p| p.pid);
+        let inside = above(&all, std::process::id()).into_iter().find(|p| serving(p).is_some_and(|s| s.http)).map(|p| p.pid);
         let known = folders_by_pid();
         let mut others = Vec::new();
         for p in all.iter().filter(|p| p.pid != std::process::id()) {
@@ -338,12 +340,18 @@ impl Manager {
     }
 }
 
-/// This process, who started it, and so on.
-fn above(all: &[Process]) -> Vec<&Process> {
+/// The process `me`, who started it, and so on.
+///
+/// On Windows a process keeps the number of the one that started it when that one has ended,
+/// and the number is given out again: whoever has it now is not above this one when it began
+/// later. (Unix gives such a process another parent.) A time that cannot be read is no reason to
+/// say that: an update that is refused changed nothing, one that ends its own server stops halfway.
+fn above(all: &[Process], me: u32) -> Vec<&Process> {
     let mut out: Vec<&Process> = Vec::new();
-    let mut at = std::process::id();
+    let mut at = me;
     while let Some(p) = all.iter().find(|p| p.pid == at) {
-        if out.iter().any(|o| o.pid == p.pid) {
+        let later = |below: &&Process| p.started.zip(below.started).is_some_and(|(up, down)| up > down);
+        if out.iter().any(|o| o.pid == p.pid) || out.last().is_some_and(later) {
             break;
         }
         out.push(p);
@@ -413,9 +421,9 @@ foreach ($k in @('SEOGO_CONFIG_DIR', 'SEOGO_STATE_DIR', 'SEOGO_LOG_DIR', 'XDG_CO
 "#;
 
 const PROCESSES: &str = r#"
-$procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine | ForEach-Object {
+$procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate, Name, ExecutablePath, CommandLine | ForEach-Object {
   $m = $_.Name -like 'seogo*'
-  @{ pid = $_.ProcessId; parent = $_.ParentProcessId; exe = $(if ($m) { $_.ExecutablePath }); line = $(if ($m) { $_.CommandLine }) } })
+  @{ pid = $_.ProcessId; parent = $_.ParentProcessId; started = $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() }); exe = $(if ($m) { $_.ExecutablePath }); line = $(if ($m) { $_.CommandLine }) } })
 "#;
 
 fn tasks(bin: &Path) -> Result<(Vec<Server>, Vec<Process>), String> {
@@ -459,7 +467,13 @@ fn windows_processes(v: &Value) -> Vec<Process> {
         if !argv.is_empty() {
             argv.remove(0);
         }
-        Some(Process { pid: number(p, "pid")?, parent: number(p, "parent").unwrap_or(0), exe: p["exe"].as_str().map(PathBuf::from), argv })
+        Some(Process {
+            pid: number(p, "pid")?,
+            parent: number(p, "parent").unwrap_or(0),
+            started: p["started"].as_u64(),
+            exe: p["exe"].as_str().map(PathBuf::from),
+            argv,
+        })
     };
     v.as_array().into_iter().flatten().filter_map(one).collect()
 }
@@ -630,7 +644,7 @@ fn processes() -> Result<Vec<Process>, String> {
             });
             let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             let argv = line.split(|b| *b == 0).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).filter(|a| !a.is_empty()).collect();
-            Some(Process { pid, parent, exe, argv })
+            Some(Process { pid, parent, started: None, exe, argv })
         })
         .collect())
 }
@@ -644,7 +658,7 @@ fn from_ps() -> Result<Vec<Process>, String> {
     let one = |l: &str| {
         let mut w = l.split_whitespace();
         let (pid, parent) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?);
-        Some(Process { pid, parent, exe: w.next().map(PathBuf::from), argv: w.map(String::from).collect() })
+        Some(Process { pid, parent, started: None, exe: w.next().map(PathBuf::from), argv: w.map(String::from).collect() })
     };
     Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(one).collect())
 }
@@ -902,7 +916,28 @@ mod tests {
     #[test]
     fn processes_have_their_parents() {
         let all = processes().unwrap();
-        assert!(above(&all).len() > 1, "{:?}", above(&all));
+        let up = above(&all, std::process::id());
+        assert!(up.len() > 1, "{up:?}");
+        assert!(!cfg!(windows) || up[..2].iter().all(|p| p.started.is_some()), "{up:?}");
         assert!(alive(std::process::id()));
+    }
+
+    /// The process that started this one has ended, and a server that began later has its number:
+    /// this does not run inside of that server. With one that began before, it does.
+    #[test]
+    fn a_number_that_was_given_out_again_is_no_parent() {
+        use serde_json::json;
+        let of = |started: Value| {
+            windows_processes(&json!([
+                {"pid": 40, "parent": 30, "started": 1000, "exe": "seogo.exe", "line": "seogo.exe update --yes"},
+                {"pid": 30, "parent": 20, "started": started, "exe": "seogo.exe", "line": "seogo.exe serve --http"},
+                {"pid": 20, "parent": 0, "started": 1, "exe": null, "line": null},
+            ]))
+        };
+        let up = |started: Value| above(&of(started), 40).iter().map(|p| p.pid).collect::<Vec<_>>();
+        assert_eq!(up(json!(1001)), [40]);
+        assert_eq!(up(json!(1000)), [40, 30, 20]);
+        assert_eq!(up(json!(999)), [40, 30, 20]);
+        assert_eq!(up(Value::Null), [40, 30, 20], "not known: it counts as the parent");
     }
 }
