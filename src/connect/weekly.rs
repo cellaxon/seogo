@@ -31,9 +31,12 @@ fn when(at: &str) -> Result<(usize, &str), String> {
         .ok_or_else(|| format!("--weekly-at {at:?} is not a day and a time such as \"{AT}\" (days: {})", DAYS.join(", ")))
 }
 
+/// How the names of these jobs begin.
+const NAMES: &str = "seogo weekly ";
+
 /// How the name of the job of this folder begins.
 fn prefix(root: &Path) -> String {
-    format!("seogo weekly {} ", &section_id(root)[4..])
+    format!("{NAMES}{} ", &section_id(root)[4..])
 }
 
 fn name(root: &Path) -> String {
@@ -52,7 +55,8 @@ fn text(workspace: &str, t: &embedded::Texts) -> Result<String, String> {
     Ok(fill(t.weekly, &[("command", &command(workspace, t.lang))]).trim().to_string())
 }
 
-fn there(host: &Host, a: &Adapter, root: &Path) -> Result<Vec<Job>, String> {
+/// The weekly jobs of all folders.
+fn weekly_jobs(host: &Host, a: &Adapter) -> Result<Vec<Job>, String> {
     let n = &a.nightly;
     let needs = [(n.id.as_str(), Need::Name), (n.name.as_str(), Need::Name), (n.text.as_str(), Need::Text)];
     let all = list(host, &n.command, &n.at, &needs, "")?;
@@ -60,7 +64,15 @@ fn there(host: &Host, a: &Adapter, root: &Path) -> Result<Vec<Job>, String> {
         let [id, name, text] = [&n.id, &n.name, &n.text].map(|k| util::value_str(&j[k]));
         Job { id, name, text, target: at(j, &n.target).and_then(Value::as_str).map(str::to_string) }
     });
-    Ok(jobs.filter(|j| j.name.starts_with(&prefix(root))).collect())
+    Ok(jobs.filter(|j| j.name.starts_with(NAMES)).collect())
+}
+
+fn is_of(root: &Path, j: &Job) -> bool {
+    j.name.starts_with(&prefix(root))
+}
+
+fn there(host: &Host, a: &Adapter, root: &Path) -> Result<Vec<Job>, String> {
+    Ok(weekly_jobs(host, a)?.into_iter().filter(|j| is_of(root, j)).collect())
 }
 
 /// Whether the options fit together, before anything is looked at.
@@ -85,19 +97,25 @@ pub(super) enum Wish<'a> {
 /// The steps for the weekly job of a connection.
 pub(super) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, wish: Wish) -> Result<(), String> {
     let step = format!("{} {} weekly", c.client, c.target);
-    let looked = there(host, a, &ws.root).and_then(|all| {
-        let target = if all.is_empty() { None } else { target_id(host, a, c)? };
-        Ok((all, target))
+    let looked = weekly_jobs(host, a).and_then(|all| {
+        let there = if all.is_empty() { Vec::new() } else { all_targets(a, host)? };
+        // the job of a target that is gone is nobody's
+        let others = there.iter().filter(|t| t[&a.targets.name] != c.target.as_str()).map(|t| util::value_str(&t[&a.targets.id]));
+        Ok((all, others.collect::<Vec<_>>()))
     });
-    let (all, target) = match looked {
+    let (all, theirs) = match looked {
         Ok(x) => x,
         Err(e) => {
             out.say(step, "failed", format!("the jobs cannot be looked at, so nothing about them is changed: {}", shown_text(cfg, &e)));
             return Ok(());
         }
     };
-    // (the job of a target that is gone is nobody's)
-    let (mine, others): (Vec<&Job>, Vec<&Job>) = all.iter().partition(|j| j.target.is_none() || target.is_none() || j.target == target);
+    let (all, away): (Vec<Job>, Vec<Job>) = all.into_iter().partition(|j| is_of(&ws.root, j));
+    let (mine, others): (Vec<&Job>, Vec<&Job>) = all.iter().partition(|j| j.target.as_ref().is_none_or(|t| !theirs.contains(t)));
+    if !matches!(wish, Wish::Away) {
+        let gone = |j: &&Job| j.target.as_ref().is_none_or(|t| !theirs.contains(t)) && folder_of_job(&j.text).is_some_and(|f| folder_is_gone(Path::new(f)));
+        elsewhere(out, a, c, "weekly", &away.iter().filter(gone).collect::<Vec<_>>(), false);
+    }
     let names = |all: &[&Job]| all.iter().map(|j| format!("{:?} (id {})", j.name, j.id)).collect::<Vec<_>>().join(", ");
     if matches!(wish, Wish::On(_)) && !others.is_empty() {
         let detail = format!(

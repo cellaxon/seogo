@@ -1469,10 +1469,10 @@ fn folder_is_gone(folder: &Path) -> bool {
 
 /// The jobs for folders that are not there. They are removed only when a job
 /// is chosen for this folder: one job too many is better than none.
-fn elsewhere(out: &mut Plan, a: &Adapter, c: &Connection, all: &[&Job], choose: bool) {
+fn elsewhere(out: &mut Plan, a: &Adapter, c: &Connection, kind: &str, all: &[&Job], choose: bool) {
     for j in all {
         let Some(folder) = folder_of_job(&j.text).filter(|f| !Path::new(f).is_dir()) else { continue };
-        let step = format!("{} {} nightly of {folder}", c.client, c.target);
+        let step = format!("{} {} {kind} of {folder}", c.client, c.target);
         let gone = folder_is_gone(Path::new(folder));
         if choose && gone && made_by_seogo(a, folder, None, &j.text) {
             let cmd = job_command(&a.nightly.remove, &[("id", &j.id)]);
@@ -1525,7 +1525,7 @@ fn daily(
     let others = record(&ws.root)?.map(|r| r.connections).unwrap_or_default();
     let theirs = |j: &Job| others.iter().any(|o| of(o) != of(c) && o.nightly.as_ref().is_some_and(|n| n.id.as_ref() == Some(&j.id)));
     let (here, away): (Vec<&Job>, Vec<&Job>) = all.iter().filter(|j| !theirs(j)).partition(|j| noted == Some(&j.id) || is_for(&ws.root, &j.name, &j.text));
-    elsewhere(&mut out, a, c, &away.into_iter().filter(|j| mine(j)).collect::<Vec<_>>(), want.is_some() && chosen.is_some());
+    elsewhere(&mut out, a, c, "nightly", &away.into_iter().filter(|j| mine(j)).collect::<Vec<_>>(), want.is_some() && chosen.is_some());
 
     // which one it is: the one that was noted, else the only one it can be
     let made_before = was.is_some_and(|w| w.sha.is_some() && w.id.is_none());

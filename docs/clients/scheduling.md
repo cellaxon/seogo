@@ -165,7 +165,7 @@ kept aside, errors of the check, and how many memories are out of date or there 
 | 0 | there is something to look at, **or it cannot be told**: a check that does not work is not to be as quiet as a good week |
 | 3 | nothing: one line says so |
 
-- Warnings of the check alone do not count, as some are there on purpose. They are named beside something else.
+- Warnings of the check alone are no reason to look, as some are there on purpose. They are named beside something else, and counted with it.
 - What `seogo doctor` says about this computer (the server, its start at login, tokens) is not in it, nor are the lists of what was written.
 - It names no text of a memory. Those of [private owners](../config.md#private-memory) are left out, also in the number.
 - `--format json` has `needs_look`, `count`, `attention` and `unknown`.
@@ -182,8 +182,9 @@ A seogo that Orca does not find, or an older one, ends otherwise, and then nothi
 With the Task Scheduler of Windows, let a weekly task run a script like this:
 
 ```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $text = seogo --workspace "<folder>" summary --days 7 --needs-look
-if ($LASTEXITCODE -ne 3) { $text | Set-Content "$HOME\seogo-week.md"; Invoke-Item "$HOME\seogo-week.md" }
+if ($LASTEXITCODE -ne 3) { $text | Set-Content -Encoding UTF8 "$HOME\seogo-week.md"; Invoke-Item "$HOME\seogo-week.md" }
 ```
 
 ### What is not known

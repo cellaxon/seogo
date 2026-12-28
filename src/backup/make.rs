@@ -248,7 +248,7 @@ impl Taken {
                 "about": "hidden_memories", "values": ["in", "out"],
                 "owners": self.hidden.iter().map(|(owner, n)| json!({"owner": owner, "count": n})).collect::<Vec<_>>(),
                 "ask": format!(
-                    "git leaves out {}, but not the others, so somebody may want them private. Put them into this backup? --hidden-memories in; --hidden-memories out",
+                    "git leaves out {}, by a rule that is not about all memories, so somebody may want them private. Put them into this backup? --hidden-memories in; --hidden-memories out",
                     hidden::counted(&self.hidden)
                 ),
             }));

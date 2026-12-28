@@ -987,6 +987,40 @@ fn asked_about(store: &str) {
     assert!(ends == 1 && v.as_str().unwrap().contains("nothing was made") && !pc.at("no.zip").exists(), "{v}");
 }
 
+/// A rule that names the only owner with memories chose that one, though git then has none of them. A
+/// rule about the whole folder chose nobody.
+#[test]
+fn a_rule_that_names_the_only_owner_is_asked_about() {
+    let pc = village("markdown");
+    git(&pc, &["init", "-q"]);
+    let rules = |more: &str| std::fs::write(pc.at("w/village/.gitignore"), format!("/.seogo/local/\n/memories/.locks/\n{more}\n")).unwrap();
+    for owner in ["user", "user-private", "world"] {
+        std::fs::remove_dir_all(pc.at("w/village/memories").join(owner)).unwrap();
+    }
+    let looks = |rule: &str, asks: bool| {
+        rules(rule);
+        let (ends, v) = exit(&pc, &["backup", "--to", "../x.zip"]);
+        let _ = std::fs::remove_file(pc.at("x.zip"));
+        assert_eq!((ends, v["needs"][0]["owners"][0]["owner"].as_str()), if asks { (1, Some("0002")) } else { (0, None) }, "{rule}: {v}");
+        let (_, d) = exit(&pc, &["doctor"]);
+        assert_eq!(d.to_string().contains("git leaves out 1 memory of 0002"), asks, "{rule}: {d}");
+    };
+    looks("/memories/0002/", true);
+    looks("/memories/", false);
+    looks("/memories/*/", false);
+    looks("", false);
+    // the earlier layout has one file for each owner
+    let store = seogo::memory::markdown::MarkdownStore::open(&pc.at("w/village/memories"), "Active", "Archived").unwrap();
+    let all: Vec<_> = open(&pc, "village").memory().unwrap().unwrap().backend.all().unwrap();
+    let text = store.render("0002", &all);
+    std::fs::remove_dir_all(pc.at("w/village/memories/0002")).unwrap();
+    std::fs::write(pc.at("w/village/memories/0002.md"), text).unwrap();
+    looks("/memories/0002.md", true);
+    looks("/memories/0002/", false);
+    looks("/memories/", false);
+    looks("/memories/*.md", false);
+}
+
 /// One that is written after git was asked, and before the backup has the lock, is asked about too.
 #[test]
 fn a_hidden_memory_that_comes_meanwhile_is_asked_about() {

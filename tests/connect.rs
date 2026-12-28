@@ -1786,6 +1786,59 @@ fn another_bot_keeps_its_weekly_job() {
     }
 }
 
+/// A bot that is gone is disconnected, and the one that still has the job cannot be looked at now: it
+/// stays connected, and so its job stays.
+#[test]
+fn a_bot_that_cannot_be_looked_at_keeps_its_weekly_job() {
+    let mut fx = Fx::new(&["Helper", "Other"]);
+    for bot in ["Helper", "Other"] {
+        fx.setup(Go::Apply, &fx.ask(bot)).unwrap();
+    }
+    fx.setup(Go::Apply, &Ask { connect: fx.ask("Helper").connect, ..weekly("on", None) }).unwrap();
+    fx.client.bots.retain(|b| b != "Other");
+    *fx.client.broken.borrow_mut() = Some(("Helper", "not now"));
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && fx.client.jobs.borrow().len() == 1, "{v}");
+    // the job of a bot that is gone is nobody's: it goes
+    *fx.client.broken.borrow_mut() = None;
+    fx.client.jobs.borrow_mut()[0][4] = "Other".into();
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == true && fx.client.jobs.borrow().is_empty(), "{v}");
+}
+
+/// The folder has another name now. The weekly job of the old place is named, and nothing else is
+/// done with it.
+#[test]
+fn the_weekly_job_of_a_folder_that_was_moved_is_said() {
+    let fx = Fx::connected("Helper");
+    fx.setup(Go::Apply, &weekly("on", None)).unwrap();
+    let old = fx.client.jobs.borrow()[0].clone();
+    let there = fx.dir.path().join("moved");
+    std::fs::rename(&fx.ws.root, &there).unwrap();
+    let ws = Workspace::open(&there, None).unwrap();
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let setup = |go: Go, on_off: &str| {
+        let ask = Ask { connect: fx.ask("Helper").connect, ..weekly(on_off, None) };
+        setup_connected(&ws, go, false, &ask, &on(fx.client.home.clone(), &run)).unwrap()
+    };
+    let said = |v: &Value| {
+        let all = v["actions"].as_array().unwrap();
+        let s = all.iter().find(|a| a["step"].as_str().unwrap().contains("weekly of ")).unwrap_or_else(|| panic!("{v}"));
+        assert!(status(s) == "manual" && s["detail"].as_str().unwrap().contains(&old[1]) && s["detail"].as_str().unwrap().contains("remove it in"), "{v}");
+    };
+    said(&setup(Go::Plan, "on"));
+    let v = setup(Go::Apply, "on");
+    said(&v);
+    assert!(status(&fx.step(&v, "Helper weekly")) == "done" && fx.client.jobs.borrow().len() == 2 && fx.client.jobs.borrow()[0] == old, "{v}");
+    said(&setup(Go::Apply, "off"));
+    assert_eq!(*fx.client.jobs.borrow(), std::slice::from_ref(&old));
+    // one of a folder that is there is not spoken of
+    std::fs::create_dir(&fx.ws.root).unwrap();
+    let v = setup(Go::Plan, "on");
+    assert!(!v.to_string().contains("weekly of "), "{v}");
+}
+
 /// Where seogo connects no program, it says how the system does it, and makes nothing.
 #[test]
 fn without_a_connection_there_is_only_advice_about_a_weekly_job() {

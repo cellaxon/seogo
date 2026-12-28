@@ -82,10 +82,10 @@ fn only_to_look_at(v: &Value) -> Value {
     let left_out = |u: &Value| u["why"] == "no_runs" || u["why"] == "noted_since";
     let unknown: Vec<Value> = list("unknown").into_iter().filter(|u| ABOUT_LOOK.iter().any(|w| u["what"] == *w) && !left_out(u)).collect();
     let needs = !look.is_empty() || !unknown.is_empty();
-    let count = look.len();
     if needs {
         look.extend(warnings);
     }
+    let count = look.len();
     let mut out = json!({"needs_look": needs, "count": count, "attention": look, "unknown": unknown});
     for k in ["schema", "seogo", "workspace", "from", "to", "utc_offset_hours", "check"] {
         out[k] = v[k].clone();

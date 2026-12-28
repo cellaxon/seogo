@@ -6,14 +6,19 @@ use crate::config::Config;
 use crate::memory::MemoryItem;
 use crate::private;
 use crate::store::Workspace;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+
+/// The name of no owner.
+const NOBODY: &str = "no-owner-has-this-name";
 
 /// What git says about the memories that are not private for seogo.
 #[derive(Default)]
 pub(crate) struct Hidden {
     seen: HashSet<String>,
     left_out: HashSet<String>,
+    /// Git has the memories of some owners, or would have those of a new one.
+    some_in: bool,
     /// Why git could not say it.
     pub failed: Option<String>,
 }
@@ -38,11 +43,24 @@ impl Hidden {
             return;
         }
         // (a database is asked about by the files it would be copied to, there or not)
-        let files: Vec<String> = new.iter().map(|m| format!("{base}/{}/{}.md", m.owner, m.id)).collect();
+        let file = |owner: &str, id: &str| {
+            let (own, all) = (format!("{base}/{owner}/{id}.md"), format!("{base}/{owner}.md"));
+            // the earlier layout: one file for each owner
+            if root.join(&all).is_file() && !root.join(&own).exists() {
+                (all, format!("{base}/{NOBODY}.md"))
+            } else {
+                (own, format!("{base}/{NOBODY}/none.md"))
+            }
+        };
+        // beside each kind of file one that no rule can name, to tell a rule about the folder from one
+        // about owners
+        let (mut files, others): (Vec<String>, BTreeSet<String>) = new.iter().map(|m| file(&m.owner, &m.id)).unzip();
+        files.extend(others.iter().cloned());
         match private::not_ignored(root, &files) {
             Ok(open) => {
                 let open: HashSet<String> = open.into_iter().collect();
                 self.left_out.extend(new.iter().zip(&files).filter(|(_, f)| !open.contains(*f)).map(|(m, _)| m.id.clone()));
+                self.some_in |= others.iter().any(|f| open.contains(f));
                 self.seen.extend(new.into_iter().map(|m| m.id.clone()));
             }
             Err(e) => self.failed = Some(e),
@@ -60,7 +78,7 @@ impl Hidden {
 
     /// The folder keeps no memory in git: nobody chose some of them.
     pub fn all(&self) -> bool {
-        !self.left_out.is_empty() && self.left_out.len() == self.seen.len()
+        !self.some_in && !self.left_out.is_empty() && self.left_out.len() == self.seen.len()
     }
 
     /// How many of these, by owner.
@@ -91,12 +109,12 @@ fn here(ws: &Workspace, cfg: &Config) -> Option<String> {
 pub(crate) fn warning(ws: &Workspace, cfg: &Config) -> Option<String> {
     here(ws, cfg).map(|n| {
         format!(
-            "git leaves out {n}, but not the others. If they are private, keep them with an owner that has memory = \"private\" (docs/config.md#private-memory): only that keeps them out of backups and copies too. If not, take the rule out of .gitignore, or other computers do not get them"
+            "git leaves out {n}, by a rule that is not about all memories. If they are private, keep them with an owner that has memory = \"private\" (docs/config.md#private-memory): only that keeps them out of backups and copies too. If not, take the rule out of .gitignore, or other computers do not get them"
         )
     })
 }
 
 /// For a copy of all memories.
 pub(crate) fn note(ws: &Workspace, cfg: &Config) -> Option<String> {
-    here(ws, cfg).map(|n| format!("git leaves out {n}, but not the others, so somebody may want them private; they are in this copy"))
+    here(ws, cfg).map(|n| format!("git leaves out {n}, by a rule that is not about all memories, so somebody may want them private; they are in this copy"))
 }

@@ -1274,6 +1274,41 @@ fn a_session_hears_once_that_its_room_changed() {
     assert!(a.hears().is_some_and(|t| t.contains(&new)));
 }
 
+/// A card has no code when nobody is left to choose: the texts of all are there, or of the only one.
+/// These rooms hear it too.
+#[test]
+fn a_room_whose_card_has_no_code_hears_it_too() {
+    let everyone = || {
+        let fx = common::fixture();
+        fx.write("RULES.md", include_str!("fixtures/RULES.md"));
+        fx.write("seogo.toml", &(fx.read("seogo.toml") + include_str!("fixtures/bundles.toml")));
+        fx
+    };
+    let for_all = with_card();
+    for_all.write("rooms/01-dev.md", &format!("{}\n{}\n", for_all.read("rooms/01-dev.md"), seogo::everyone::MARK));
+    for (fx, id, more) in [(everyone(), "01", json!({})), (with_card(), "02", json!({})), (for_all, "01", json!({"for": "What does everyone think?"}))] {
+        let (_srv, port, token) = start_quick(&fx);
+        let path = format!("/mcp/{token}");
+        let [mut a, mut other] = [(); 2].map(|_| HttpSession::start(port, &path, ""));
+        let mut args = json!({"name": "session", "id": id});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (t, failed) = a.tool("context_bundle", args.clone());
+        assert!(!failed && t.starts_with("# Room card") && !t.contains("room:"), "{id} {more}: {t}");
+        assert_eq!(a.hears(), None, "{id} {more}");
+        for (n, rule) in ["Three sentences.", "Two sentences."].into_iter().enumerate() {
+            new_rule(&fx, rule);
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while !other.tool("context_bundle", args.clone()).0.contains(rule) {
+                assert!(std::time::Instant::now() < end, "the server did not see the new rules");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let said = a.hears().unwrap_or_else(|| panic!("{id} {more}: change {n} was not said"));
+            assert!(said.contains(&format!("context_bundle(name=\"session\", id=\"{id}\")")), "{said}");
+            assert_eq!(a.hears(), None, "{id} {more}");
+        }
+    }
+}
+
 /// A text for a person gets a last line, a part of a room does not count as the room, and a room
 /// that was asked for by its name is the same one.
 #[test]

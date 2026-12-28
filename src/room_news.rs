@@ -35,6 +35,7 @@ pub(crate) struct Found {
 
 struct Room {
     bundle: String,
+    /// (Until a server said it: what the call named.)
     id: String,
     /// The code of the text that the session has.
     has: String,
@@ -52,8 +53,9 @@ struct State {
 #[derive(Default, Clone)]
 pub(crate) struct News(Arc<Mutex<State>>);
 
-/// The code in the card, which comes first in the text.
+/// The code in the card, which comes first in the text. A card that leaves nobody to choose has none.
 fn code_in(text: &str) -> Option<String> {
+    let text = text.split_inclusive("\n\n").take(2).collect::<String>();
     let mut all = text.match_indices("room:").filter_map(|(i, _)| text.get(i..i + 13));
     all.find(|c| c[5..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(String::from)
 }
@@ -61,10 +63,8 @@ fn code_in(text: &str) -> Option<String> {
 /// The rooms as this folder has them now, without those that have no card or cannot be made.
 pub(crate) fn find(s: &Snapshot, rooms: &[Asked]) -> Vec<Found> {
     let one = |(name, key): &Asked| {
-        let room = bundle::room(&s.cfg, &s.graph, name, key).ok().filter(|r| r.card)?;
-        let id = s.graph.nodes[room.target].id.clone();
-        let text = bundle::render(&s.cfg, &s.graph, &bundle::Request { name, target: &id, ..Default::default() }).ok()?;
-        Some(Found { bundle: name.clone(), asked: key.clone(), code: code_in(&text)?, id })
+        let (id, code) = bundle::room_code(&s.cfg, &s.graph, name, key)?;
+        Some(Found { bundle: name.clone(), asked: key.clone(), id, code })
     };
     rooms.iter().take(ROOMS + 1).filter_map(one).collect()
 }
@@ -95,7 +95,7 @@ impl News {
         // (an answer that failed says why; the next one has room for this)
         let text = res.content.first().and_then(|c| c.as_text()).filter(|_| res.content.len() == 1 && res.is_error != Some(true));
         let Some(text) = text.map(|t| t.text.clone()) else { return res.into() };
-        let got = asked.and_then(|a| Some((a, code_in(&text)?)));
+        let got = asked.map(|a| (a, code_in(&text)));
         let rooms = self.rooms(got.as_ref().map(|(a, _)| a.clone()));
         if rooms.is_empty() {
             return res.into();
@@ -112,7 +112,10 @@ impl News {
                     }
                     Some((find(&s, &rooms), now))
                 });
-                let Ok(Ok(Some((found, now)))) = tokio::time::timeout(LIMIT, look).await else { return res.into() };
+                let Ok(Ok(Some((found, now)))) = tokio::time::timeout(LIMIT, look).await else {
+                    self.news(got, Vec::new());
+                    return res.into();
+                };
                 self.state().seen = now;
                 found
             }
@@ -123,14 +126,22 @@ impl News {
         }
     }
 
-    /// Note the room that came with this answer, and say which are another text now.
-    fn news(&self, got: Option<(Asked, String)>, found: Vec<Found>) -> Vec<String> {
+    /// Note the room that came with this answer, and say which are another text now. A room that is not
+    /// in `found` (an older server, or one that took too long) is known by the code in its card.
+    fn news(&self, got: Option<(Asked, Option<String>)>, found: Vec<Found>) -> Vec<String> {
         let all = &mut self.state().rooms;
-        if let Some(((bundle, key), has)) = got
-            && let Some(f) = found.iter().find(|f| f.bundle == bundle && f.asked == key)
+        for r in all.iter_mut() {
+            if let Some(f) = found.iter().find(|f| f.bundle == r.bundle && f.asked == r.id) {
+                r.id = f.id.clone();
+            }
+        }
+        if let Some(((bundle, key), code)) = got
+            && let f = found.iter().find(|f| f.bundle == bundle && f.asked == key)
+            && let Some(has) = code.or_else(|| f.map(|f| f.code.clone()))
         {
-            all.retain(|r| (&r.bundle, &r.id) != (&bundle, &f.id));
-            all.push(Room { bundle, id: f.id.clone(), has, told: None });
+            let id = f.map_or(key, |f| f.id.clone());
+            all.retain(|r| (&r.bundle, &r.id) != (&bundle, &id));
+            all.push(Room { bundle, id, has, told: None });
             let more = all.len().saturating_sub(ROOMS);
             all.drain(..more);
         }
@@ -164,4 +175,27 @@ fn add(mut res: CallToolResult, text: &str, said: &str) -> CallToolResult {
     };
     res.content = vec![ContentBlock::text(text)];
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The server that answered was an older one, or took too long to say how the room is.
+    #[test]
+    fn a_room_is_known_by_the_code_in_its_card_alone() {
+        let asked = || ("session".to_string(), "Dev".to_string());
+        let found = |code: &str| vec![Found { bundle: "session".into(), asked: "Dev".into(), id: "01".into(), code: code.into() }];
+        let [old, new] = ["room:00000001", "room:00000002"];
+        let news = News::default();
+        assert!(news.news(Some((asked(), Some(old.to_string()))), Vec::new()).is_empty());
+        assert_eq!(news.rooms(None), [asked()]);
+        assert!(news.news(None, found(old)).is_empty());
+        let said = news.news(None, found(new));
+        assert!(said.len() == 1 && said[0].contains(old), "{said:?}");
+        assert!(news.news(None, found(new)).is_empty());
+        // read again, and now the server says which one it is: one room, not two
+        assert!(news.news(Some((asked(), Some(new.to_string()))), found(new)).is_empty());
+        assert_eq!(news.rooms(None), [("session".to_string(), "01".to_string())]);
+    }
 }

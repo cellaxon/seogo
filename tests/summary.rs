@@ -593,6 +593,12 @@ fn a_week_without_anything_starts_nobody() {
     fx.write("people.jsonl", &format!("{list}{{ broken\n"));
     let (code, said) = look(&fx, "en");
     assert!(code == 0 && said.starts_with("To look at this week: ") && said.contains("found errors"), "{said}");
+    // the number is that of the list below it, also with the warnings that are named beside the error
+    let (_, v) = seogo(&fx, &["summary", "--days", "7", "--needs-look", "--format", "json"]);
+    let v: Value = serde_json::from_str(&v).unwrap();
+    assert!(codes(&v).contains(&"check_warnings") && codes(&v).len() > 1, "{v}");
+    assert_eq!(v["count"], codes(&v).len(), "{v}");
+    assert_eq!(said.lines().filter(|l| l.starts_with("- ")).count(), codes(&v).len(), "{said}");
 }
 
 #[test]
@@ -602,7 +608,7 @@ fn what_waits_for_git_is_to_be_looked_at() {
     git(fx.root(), &["add", "own.txt"]);
     git(fx.root(), &["commit", "-q", "-m", "own"]);
     let (code, said) = look(&fx, "en");
-    assert!(code == 0 && said.starts_with("To look at this week: 1\n- ") && said.contains("Say \"push it\"."), "{said}");
+    assert!(code == 0 && said.starts_with("To look at this week: 2\n- ") && said.contains("Say \"push it\"."), "{said}");
     git(fx.root(), &["push", "-q", "origin", "main"]);
     assert_eq!(look(&fx, "en").0, 3);
     // written for less than a day, and for more
