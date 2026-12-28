@@ -96,6 +96,7 @@ HANGUL_OK_FILES = (
     "adapters/orca/people.ko.md",
     "adapters/orca/plain.ko.md",
     "adapters/orca/renamed.ko.md",
+    "adapters/orca/weekly.ko.md",
 )
 # README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
 HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")

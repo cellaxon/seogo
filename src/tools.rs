@@ -1153,8 +1153,12 @@ fn write_memory(
             }
         }
     }
-    crate::private::settle(ws, svc, owner)?;
-    let _writer = crate::accept::writer(ws, alone)?;
+    let _first = crate::private::settle(ws, svc, owner)?;
+    let _writer = match svc.backend.kind() {
+        // (the rules for a private one are in files)
+        "sqlite" if !crate::private::is_owner(&svc.private, owner) => crate::accept::writer_beside(ws, alone)?,
+        _ => crate::writer::Beside::Writer { _held: crate::accept::writer(ws, alone)? },
+    };
     let (changes, ids, answer, _lock) = match plan()? {
         Planned::Nothing(answer) => return Ok(answer),
         Planned::Write { changes, ids, answer, _lock } => (changes, ids, answer, _lock),

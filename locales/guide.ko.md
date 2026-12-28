@@ -260,6 +260,8 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 2. 커밋만 할 때: `seogo.toml`의 `[commit.schedule]`에 `enabled = true`와 `at = "23:30"`을, `.seogo/setup.toml`의 `[schedule]`에 `commit_at = "23:30"`과 `runner = "server"`를 적는다. 그 시각에 서버가 켜져 있어야 한다. 서버는 바뀐 설정을 1분 안에 알아차리므로 다시 켜지 않아도 된다.
 3. 푸시도 하거나 매일 요약을 받을 때: seogo로 연결한 에이전트가 있으면 `seogo setup --nightly push`(푸시 없이는 `commit`)를 실행해 계획을 보여 주고, 좋다고 하면 `next`에 적힌 명령을 실행한다. 없으면 에이전트 프로그램이나 운영체제의 예약 작업이 `seogo commit`, `seogo sync --push --yes`, `seogo summary`를 차례로 실행한다. 요약은 앞의 것이 실패해도 실행한다. 두 번 커밋하지 않도록 `[commit.schedule]`은 꺼 둔다. https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md 를 본다.
 4. 바뀔 내용을 보여 주고, 묻고, 고치고, `seogo doctor`를 실행한다.
+
+**매주 한 번:** 사용자가 볼 것만 듣고 싶어 하면 `seogo setup --weekly on`(때는 `--weekly-at "mon 09:00"`)을 실행해 계획을 보여 주고, 좋다고 하면 `next`에 적힌 명령을 실행한다. 연결된 에이전트 프로그램이 있어야 한다(주제 `connect`). 볼 것이 없는 주에는 에이전트를 부르지 않는다. 없애는 것은 `--weekly off`다. "이번 주에 볼 것 있어?"라고 바로 물으면 `seogo summary --days 7 --needs-look`을 실행한다.
 <!-- pack -->
 ## 꾸러미와 백업
 
@@ -286,6 +288,7 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 ### 백업하기
 
 - `seogo backup`, 일부만이면 `seogo backup --people 소라,벤`. 파일이 어디 있는지, 무엇이 들었는지, 비공개 기억 몇 개가 **빠졌는지**, 남에게 주는 파일이 아니라는 것을 말한다.
+- 답에 `needs`가 있으면 아무것도 만들어지지 않은 것이다. 거기 적힌 `ask`를 하나씩 사용자에게 묻고, 그 답을 넣어 다시 실행한다. `hidden_memories`는 주인과 건수만 말하고, 그 기억의 내용은 말하지 않는다.
 - 비공개 기억은 사용자가 원할 때만 따로 된 둘째 파일에 담는다: `seogo backup --private`. 그 파일은 암호화되지 않는다고 말한다.
 
 ### 되돌리기

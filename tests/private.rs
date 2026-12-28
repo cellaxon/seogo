@@ -942,6 +942,22 @@ fn a_summary_names_nothing_private() {
     assert!(format!("{v}{err}").contains(OWNER), "{err}");
 }
 
+/// The weekly look counts memories to tidy up, and leaves out those of a private owner, also in the number.
+#[test]
+fn the_weekly_look_does_not_count_private_memories() {
+    let fx = world(Markdown);
+    let old = |owner: &str, text: &str| ok(&fx, "memory_add", hr(&fx, json!({"id": owner, "text": text, "expires": "2026-01-01"})));
+    old(OWNER, "The Zanzibar matter.");
+    let tidy = || {
+        let (_, v, err) = run(&fx, &["summary", "--days", "7", "--needs-look", "--format", "json"], "");
+        assert!(v["attention"].is_array() && !v.to_string().contains("Zanzibar") && !v.to_string().contains(OWNER), "{v} {err}");
+        v["attention"].as_array().unwrap().iter().find(|a| a["code"] == "memory_tidy").cloned()
+    };
+    assert_eq!(tidy(), None);
+    old("0001", "The lift is out of order.");
+    assert_eq!(tidy(), Some(json!({"code": "memory_tidy", "count": 1, "expired": 1, "duplicates": 0})));
+}
+
 // ------------------------------------------ a list of deleted entries that cannot be read
 
 /// Where a workspace with Markdown entries notes what was deleted for good.

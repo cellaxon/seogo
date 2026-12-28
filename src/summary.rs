@@ -63,8 +63,59 @@ pub fn no_settings(root: &Path, file: &Path, error: String) -> String {
     format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this PC to see what is wrong")
 }
 
+/// Only what somebody should look at (`--needs-look`): `attention` and `unknown` as in the summary,
+/// without what a person chose, or what has worked again. `needs_look` is false when nothing is left
+/// and all of it is known.
+pub fn to_look_at(ws: &Workspace, period: Period) -> Result<Value, String> {
+    Ok(only_to_look_at(&collect_with(ws, period, true)?))
+}
+
+fn only_to_look_at(v: &Value) -> Value {
+    let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+    // how this computer is set up is for `seogo doctor`: the same every week is no news
+    const NOT_THESE: [&str; 6] = ["server_token", "room_token", "autostart", "server_off", "commit_running", "sync_running"];
+    let all = list("attention").into_iter().filter(|a| !NOT_THESE.iter().any(|c| a["code"] == *c) && a["worked_later"].is_null());
+    // warnings can be there on purpose: they are said beside something else, and are no reason alone
+    let (warnings, mut look): (Vec<Value>, Vec<Value>) = all.partition(|a| a["code"] == "check_warnings");
+    // neither the lists of what was written, nor that no run was noted yet
+    const ABOUT_LOOK: [&str; 9] = ["audit", "waiting", "kept_aside", "memory", "runs", "skipped", "uncommitted", "push", "check"];
+    let left_out = |u: &Value| u["why"] == "no_runs" || u["why"] == "noted_since";
+    let unknown: Vec<Value> = list("unknown").into_iter().filter(|u| ABOUT_LOOK.iter().any(|w| u["what"] == *w) && !left_out(u)).collect();
+    let needs = !look.is_empty() || !unknown.is_empty();
+    if needs {
+        look.extend(warnings);
+    }
+    let count = look.len();
+    let mut out = json!({"needs_look": needs, "count": count, "attention": look, "unknown": unknown});
+    for k in ["schema", "seogo", "workspace", "from", "to", "utc_offset_hours", "check"] {
+        out[k] = v[k].clone();
+    }
+    out
+}
+
+/// The same when the folder cannot be read at all.
+pub fn cannot_look(error: String) -> Value {
+    json!({"schema": 1, "seogo": crate::util::version(), "needs_look": true, "count": 0, "attention": [], "unknown": [{"what": "folder", "why": "error", "detail": error}]})
+}
+
+/// Memories that somebody should tidy up: only how many, and none that is private.
+fn to_tidy(ws: &Workspace) -> Result<Option<Value>, String> {
+    if ws.memory()?.is_none() {
+        return Ok(None);
+    }
+    let v = crate::migrate::review(ws, None, 7)?;
+    let [expired, duplicates] = ["expired", "duplicates"].map(|k| v[k].as_array().map_or(0, Vec::len));
+    Ok((expired + duplicates > 0).then(|| json!({"code": "memory_tidy", "count": expired + duplicates, "expired": expired, "duplicates": duplicates})))
+}
+
 /// The summary as JSON.
-pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
+pub fn collect(ws: &Workspace, period: Period) -> Result<Value, String> {
+    collect_with(ws, period, false)
+}
+
+/// `for_look`: for [`to_look_at`], which checks the folder itself when no server says how it is, and
+/// looks at the memories too.
+fn collect_with(ws: &Workspace, (from, to): Period, for_look: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let root = &ws.root;
     let now = util::now_secs();
@@ -143,7 +194,16 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     if let Some((commands, rooms)) = crate::connect::to_tell(ws, None) {
         attention.push(json!({"code": "chats_old_name", "count": rooms.len(), "detail": commands.join(", ")}));
     }
-    let check = check(ws);
+    let mut check = check(ws);
+    if for_look {
+        if check["state"] != "now" {
+            match crate::tools::check(ws) {
+                Ok(v) => check = with(found(&v), "now"),
+                Err(e) => drop(unknown.add("check", "error", e)),
+            }
+        }
+        attention.extend(unknown.or("memory", to_tidy(ws)));
+    }
     for (code, n, first, hidden) in
         [("check_errors", "errors", "first_errors", "private_errors"), ("check_warnings", "warnings", "first_warnings", "private_warnings")]
     {
@@ -844,6 +904,52 @@ mod tests {
         assert_eq!((&v["errors"], &v["private_errors"], &v["first_errors"], &v["first_warnings"]), (&json!(3), &json!(2), &json!(["a"]), &json!(["w"])), "{v}");
         let v = found(&json!({"errors": ["p"], "warnings": []}));
         assert_eq!((&v["errors"], &v["private_errors"], &v["first_errors"]), (&json!(1), &json!(1), &json!([])), "{v}");
+    }
+
+    /// One of each kind is enough to look; what a person set up so, and what is over, is not.
+    #[test]
+    fn a_week_has_something_to_look_at() {
+        let look = |attention: Value, unknown: Value| {
+            let v = only_to_look_at(&json!({"attention": attention, "unknown": unknown}));
+            (v["needs_look"] == true, v["attention"].as_array().unwrap().len())
+        };
+        assert_eq!(look(json!([]), json!([])), (false, 0));
+        for code in [
+            "commit_failed",
+            "sync_failed",
+            "commit_unfinished",
+            "sync_unfinished",
+            "waiting",
+            "kept_aside",
+            "skipped_suspect",
+            "skipped",
+            "kept_out",
+            "mirror_failed",
+            "mirror_differ",
+            "receive_refused",
+            "receive_stopped",
+            "receive_theirs",
+            "chats_old_name",
+            "not_committed",
+            "not_pushed",
+            "no_upstream",
+            "detached",
+            "check_errors",
+            "pending_memory",
+            "memory_tidy",
+        ] {
+            assert_eq!(look(json!([{"code": code, "count": 1}, {"code": "check_warnings", "count": 1}]), json!([])), (true, 2), "{code}");
+        }
+        for code in ["check_warnings", "server_token", "room_token", "autostart", "server_off", "commit_running", "sync_running"] {
+            assert_eq!(look(json!([{"code": code, "count": 1}]), json!([])), (false, 0), "{code}");
+        }
+        assert_eq!(look(json!([{"code": "sync_failed", "count": 1, "worked_later": "2026-01-02T00:00:00Z"}]), json!([])), (false, 0));
+        for what in ["audit", "waiting", "kept_aside", "memory", "runs", "skipped", "uncommitted", "push", "check"] {
+            assert_eq!(look(json!([]), json!([{"what": what, "why": "error"}])), (true, 0), "{what}");
+        }
+        for (what, why) in [("runs", "no_runs"), ("runs", "noted_since"), ("calls", "error"), ("commits", "error")] {
+            assert_eq!(look(json!([]), json!([{"what": what, "why": why}])), (false, 0), "{what} {why}");
+        }
     }
 
     #[test]

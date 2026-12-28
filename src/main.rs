@@ -264,6 +264,10 @@ enum Cmd {
         /// The last N days (default 1, at most 31).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=31))]
         days: Option<u32>,
+        /// Only what somebody should look at, for a weekly job. Ends with 0 when there is something, or when that cannot be told, and with
+        /// 3 when there is nothing. Without a server it checks the folder itself.
+        #[arg(long)]
+        needs_look: bool,
         /// Language of the text (default: $SEOGO_LANG, else en).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
         lang: Option<String>,
@@ -316,6 +320,12 @@ enum Cmd {
         /// When the daily job runs (default 23:30).
         #[arg(long, value_name = "HH:MM")]
         nightly_at: Option<String>,
+        /// A weekly job of the connected program that says what somebody should look at. It starts no agent in a week without anything.
+        #[arg(long, value_parser = ["on", "off"])]
+        weekly: Option<String>,
+        /// When the weekly job runs (default "mon 09:00").
+        #[arg(long, value_name = "DAY HH:MM")]
+        weekly_at: Option<String>,
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
@@ -334,6 +344,10 @@ enum Cmd {
         /// asking. `off`: it does not.
         #[arg(long, value_name = "MINUTES|off")]
         receive: Option<String>,
+        /// `on`: the server of this folder answers a write when it is safe on this computer, and puts it into the files later: for a
+        /// computer whose disk is often slow. `off`: it answers when the files are written (the default). Only on this computer.
+        #[arg(long, value_name = "on|off")]
+        answer_first: Option<String>,
         /// The people of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
         /// the room that is chosen there. It is turned on there by a person. `none`: no panel, and never ask.
         #[arg(long, value_name = "NAME")]
@@ -492,6 +506,10 @@ enum Cmd {
         /// Which pictures and files (default: all).
         #[arg(long, value_parser = ["all", "portraits", "none"])]
         pictures: Option<String>,
+        /// Memories that a rule in .gitignore keeps out of git, though not those of others: do they go in? (default: the
+        /// first call asks when there are some)
+        #[arg(long, value_parser = ["in", "out"], value_name = "in|out")]
+        hidden_memories: Option<String>,
         /// The new file, or a folder for it (default: seogo-backups in your home folder). Never inside a seogo folder.
         #[arg(long, value_name = "FILE|FOLDER")]
         to: Option<PathBuf>,
@@ -1106,7 +1124,7 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
         let Some(v) = seogo::pack::person::few(&spoken(), &mut ask_there, &mut |t| println!("{t}"), last, call)? else { return Ok(1) };
         v
     } else {
-        call(None, code.as_deref())?
+        call(&Default::default(), code.as_deref())?
     };
     print(&v);
     Ok(i32::from(v["ok"] == false))
@@ -1116,8 +1134,8 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
 fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, String> {
     use seogo::backup::people::{Req, TOOL, restore};
     let given = r.confirm.is_some();
-    with_backup(r.confirm.clone(), "bring", &mut |answer, code| {
-        let r = Req { back: answer.map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
+    with_backup(r.confirm.clone(), "bring", &mut |answers, code| {
+        let r = Req { back: answers.values().next().map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
         if let Some(code) = code.filter(|_| !given) {
             seogo::approval::approve(&ws.root, code)?;
         }
@@ -1446,9 +1464,25 @@ fn run(cli: Cli) -> Result<i32, String> {
             // (`ok` is about the commits and the push)
             Ok(if r["ok"] == true && r["mirror"]["error"].is_null() { 0 } else { 1 })
         }
-        Cmd::Summary { date, days, lang, format } => {
+        Cmd::Summary { date, days, needs_look, lang, format } => {
             let root = root_of(&ws_arg);
             let file = cfg_arg.clone().unwrap_or_else(|| root.join("seogo.toml"));
+            if needs_look {
+                let look = || {
+                    let ws = workspace().map_err(|e| summary::no_settings(&root, &file, e))?;
+                    let offset = ws.config().map_err(|e| summary::no_settings(&root, &file, e))?.settings.utc_offset_hours;
+                    summary::to_look_at(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)
+                };
+                // whoever only looks at the exit code hears of a check that does not work, too
+                let v = look().unwrap_or_else(summary::cannot_look);
+                if format == "json" {
+                    print(&v);
+                } else {
+                    let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                    print!("{}", summary::text::to_look_at(&v, summary::text::language(lang.as_deref())));
+                }
+                return Ok(if v["needs_look"] == false { 3 } else { 0 });
+            }
             let ws = workspace().map_err(|e| summary::no_settings(&root, &file, e))?;
             let offset = ws.config().map_err(|e| summary::no_settings(&root, &file, e))?.settings.utc_offset_hours;
             let v = summary::collect(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)?;
@@ -1478,8 +1512,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             tell_chats,
             nightly,
             nightly_at,
+            weekly,
+            weekly_at,
             pc_name,
             receive,
+            answer_first,
             panel,
             panel_group,
             panel_picture,
@@ -1498,8 +1535,11 @@ fn run(cli: Cli) -> Result<i32, String> {
                 tell_chats,
                 nightly,
                 nightly_at,
+                weekly,
+                weekly_at,
                 pc_name,
                 receive,
+                answer_first,
                 panel,
                 panel_group,
                 panel_picture,
@@ -1515,7 +1555,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 say.show(&r, plan.as_ref().filter(|_| r["applied"] == true));
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
-            let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
+            let whole = apply && !yes && !ask.only_chats() && !ask.only_server();
             let (plan, r) = setup_this_pc(&ws, apply, yes, recheck, ask, &say)?;
             say.show(&r, plan.as_ref());
             if whole && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -1696,17 +1736,19 @@ fn run(cli: Cli) -> Result<i32, String> {
             println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
             Ok(i32::from(o.pack.is_none()))
         }
-        Cmd::Backup { people, room, world_only, private, pictures, to, confirm } => {
+        Cmd::Backup { people, room, world_only, private, pictures, hidden_memories, to, confirm } => {
             use seogo::backup::make::{Req, backup};
             let ws = workspace()?;
             let whole = |p: PathBuf| std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()));
-            let r = Req { people, rooms: room, world_only, private, pictures, to: to.map(whole).transpose()?, confirm: None };
+            let r = Req { people, rooms: room, world_only, private, pictures, hidden_memories, to: to.map(whole).transpose()?, confirm: None };
             let given = confirm.is_some();
-            with_backup(confirm, "both", &mut |answer, code| {
+            with_backup(confirm, "both", &mut |answers, code| {
                 if let Some(code) = code.filter(|_| !given) {
                     seogo::approval::approve(&ws.root, code)?;
                 }
-                backup(&ws, &Req { pictures: answer.map(Into::into).or(r.pictures.clone()), confirm: code.map(Into::into), ..r.clone() })
+                let of = |about: &str, given: &Option<String>| answers.get(about).or(given.as_ref()).cloned();
+                let (pictures, hidden_memories) = (of("pictures", &r.pictures), of("hidden_memories", &r.hidden_memories));
+                backup(&ws, &Req { pictures, hidden_memories, confirm: code.map(Into::into), ..r.clone() })
             })
         }
         Cmd::Restore { from, into, people, back, take, confirm } => {
@@ -1754,16 +1796,17 @@ fn setup_this_pc(
     if person
         && ask.connect.is_none()
         && ask.nightly.is_none()
-        && !ask.only_receive()
+        && ask.weekly.is_none()
+        && !ask.only_server()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {
         ask = connect::Ask { connect: a.connect, home_room: a.home_room, lang: a.lang, nightly: a.nightly, ..ask };
     }
-    if person && !ask.only_chats() && !ask.only_receive() {
+    if person && !ask.only_chats() && !ask.only_server() {
         let name = seogo::panel::install::question(ws, &*ws.config()?, &host, &ask, &mut prompt)?;
         ask.panel = name.or(ask.panel);
     }
-    if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
+    if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_server() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root, &say.lang)?;
     }
     ask.picture_later = person;

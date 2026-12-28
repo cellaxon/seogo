@@ -887,3 +887,192 @@ fn only_the_day_is_another_one() {
         assert!(v["confirm"].is_null() && v["next"].as_str().unwrap().contains("is here already"), "{store}: {v}");
     }
 }
+
+fn git(pc: &Pc, args: &[&str]) {
+    let mut c = std::process::Command::new("git");
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"];
+    let o = c.args(who).args(args).current_dir(pc.at("w/village")).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// The file of a memory, or where the copy of one in a database would be.
+fn kept_at(store: &str, owner: &str, id: &str) -> String {
+    format!("{}/{owner}/{id}.md", if store == "sqlite" { "memory-export" } else { "memories" })
+}
+
+/// Exit code, and what was printed.
+fn exit(pc: &Pc, args: &[&str]) -> (i32, Value) {
+    let o = pc.command(&[&["--workspace", "village"], args].concat()).stdin(Stdio::null()).output().unwrap();
+    (o.status.code().unwrap(), serde_json::from_slice(&o.stdout).unwrap_or_else(|_| json!(String::from_utf8_lossy(&o.stderr))))
+}
+
+/// Memories that git leaves out while it has others: somebody chose them, so the user is asked
+/// before they are in a backup. When git has all, none, or there is no git, nobody chose.
+#[test]
+fn memories_that_git_leaves_out_are_asked_about() {
+    std::thread::scope(|s| ["markdown", "sqlite"].map(|store| s.spawn(move || asked_about(store))).map(|t| t.join().unwrap()));
+}
+
+fn asked_about(store: &str) {
+    let pc = village(store);
+    let secret = remember(&pc, "village", "0002", "Has a second oven in the cellar.");
+    let rules = |more: &str| {
+        let own = "/.seogo/local/\n/memories/.locks/\n/memories/user-private/\n/memory-export/user-private/\n/*.db*\n";
+        std::fs::write(pc.at("w/village/.gitignore"), format!("{own}{more}\n")).unwrap();
+    };
+    let one = kept_at(store, "0002", &secret);
+    let folder = one.rsplit_once('/').unwrap().0.to_string();
+    let top = folder.split('/').next().unwrap().to_string();
+    let quiet = |name: &str| {
+        let v = backup(&pc, &format!("../{name}.zip"), &[]);
+        assert!(v.get("needs").is_none() && v.get("left_out_by_choice").is_none(), "{store} {name}: {v}");
+        v["notes"].to_string()
+    };
+    // no git: a rule alone says nothing
+    let _ = std::fs::remove_dir_all(pc.at("w/village/.git"));
+    rules(&one);
+    assert!(!quiet("no-git").contains("git"));
+    git(&pc, &["init", "-q"]);
+
+    for (rule, count) in [(&one, 1), (&format!("{folder}/"), 2)] {
+        rules(rule);
+        let (ends, v) = exit(&pc, &["backup", "--to", "../asked.zip"]);
+        let need = &v["needs"][0];
+        assert_eq!((ends, &v["ok"], &need["about"]), (1, &json!(false), &json!("hidden_memories")), "{store} {rule}: {v}");
+        assert_eq!((&need["values"], &need["owners"]), (&json!(["in", "out"]), &json!([{"owner": "0002", "count": count}])), "{v}");
+        assert!(!v.to_string().contains("oven") && !pc.at("asked.zip").exists(), "{v}");
+    }
+    // the answer
+    let v = backup(&pc, "../in.zip", &["--hidden-memories", "in"]);
+    assert!(v.get("left_out_by_choice").is_none(), "{v}");
+    assert!(unzip(&pc.at("in.zip")).values().any(|d| has(d, "second oven")));
+    let v = backup(&pc, "../out.zip", &["--hidden-memories", "out"]);
+    assert!(v["left_out_by_choice"] == 2 && v["notes"].to_string().contains("you chose"), "{v}");
+    let zip = unzip(&pc.at("out.zip"));
+    let list: String = String::from_utf8(zip["backup.toml"].clone()).unwrap();
+    assert!(zip.iter().all(|(n, d)| !n.contains(&secret) && !has(d, &secret) && !has(d, "second oven")), "{list}");
+    assert!(zip.values().any(|d| has(d, "harbour")) && list.contains(&format!("memories = {}", v["memories"])), "{list}");
+    let back = pc.run(&["restore", "../out.zip", "--into", "back"]).unwrap();
+    assert_eq!(pc.run(&["restore", "../out.zip", "--into", "back", "--confirm", &code(&back)]).unwrap()["ok"], true);
+
+    // only what was chosen counts, and all of one owner is still some of the folder
+    let world = backup(&pc, "../world.zip", &["--world-only"]);
+    assert!(world.get("needs").is_none(), "{world}");
+    let (ends, v) = exit(&pc, &["backup", "--people", "Sora", "--to", "../sora.zip"]);
+    assert!(ends == 1 && v["needs"][0]["owners"][0]["count"] == 2, "{v}");
+
+    // said elsewhere too, without a word of what is in them
+    let (_, d) = exit(&pc, &["doctor"]);
+    let said: Vec<&Value> = d["items"].as_array().unwrap().iter().filter(|i| i["detail"].as_str().is_some_and(|t| t.contains("git leaves out"))).collect();
+    assert!(said.len() == 1 && said[0]["status"] == "warn" && said[0]["detail"].as_str().unwrap().contains("2 memories of 0002"), "{d}");
+    let v = run(&pc, "village", &["export", "--to", &format!("markdown:{}", pc.at("copy").display())]).unwrap();
+    assert!(v["ok"] == true && v["note"].as_str().unwrap().contains("2 memories of 0002") && !v.to_string().contains("oven"), "{v}");
+
+    // git has them already: the rule does nothing
+    if store == "markdown" {
+        git(&pc, &["add", "-f", "memories/0002"]);
+        quiet("tracked");
+        git(&pc, &["rm", "-r", "-q", "--cached", "memories/0002"]);
+    }
+    // all of them: a folder that keeps no memory in git. The private ones never count
+    rules(&format!("{top}/"));
+    assert!(quiet("all").contains("git has none of the memories"));
+    rules("");
+    assert!(!quiet("none").contains("git"));
+    // git cannot say: the backup is made, and says so; nothing that was to stay out gets in
+    rules(&one);
+    std::fs::write(pc.at("w/village/.git/config"), "[core\n").unwrap();
+    assert!(quiet("broken").contains("could not be looked at"));
+    let (ends, v) = exit(&pc, &["backup", "--hidden-memories", "out", "--to", "../no.zip"]);
+    assert!(ends == 1 && v.as_str().unwrap().contains("nothing was made") && !pc.at("no.zip").exists(), "{v}");
+}
+
+/// A rule that names the only owner with memories chose that one, though git then has none of them. A
+/// rule about the whole folder chose nobody.
+#[test]
+fn a_rule_that_names_the_only_owner_is_asked_about() {
+    let pc = village("markdown");
+    git(&pc, &["init", "-q"]);
+    let rules = |more: &str| std::fs::write(pc.at("w/village/.gitignore"), format!("/.seogo/local/\n/memories/.locks/\n{more}\n")).unwrap();
+    for owner in ["user", "user-private", "world"] {
+        std::fs::remove_dir_all(pc.at("w/village/memories").join(owner)).unwrap();
+    }
+    let looks = |rule: &str, asks: bool| {
+        rules(rule);
+        let (ends, v) = exit(&pc, &["backup", "--to", "../x.zip"]);
+        let _ = std::fs::remove_file(pc.at("x.zip"));
+        assert_eq!((ends, v["needs"][0]["owners"][0]["owner"].as_str()), if asks { (1, Some("0002")) } else { (0, None) }, "{rule}: {v}");
+        let (_, d) = exit(&pc, &["doctor"]);
+        assert_eq!(d.to_string().contains("git leaves out 1 memory of 0002"), asks, "{rule}: {d}");
+    };
+    looks("/memories/0002/", true);
+    looks("/memories/", false);
+    looks("/memories/*/", false);
+    looks("", false);
+    // the earlier layout has one file for each owner
+    let store = seogo::memory::markdown::MarkdownStore::open(&pc.at("w/village/memories"), "Active", "Archived").unwrap();
+    let all: Vec<_> = open(&pc, "village").memory().unwrap().unwrap().backend.all().unwrap();
+    let text = store.render("0002", &all);
+    std::fs::remove_dir_all(pc.at("w/village/memories/0002")).unwrap();
+    std::fs::write(pc.at("w/village/memories/0002.md"), text).unwrap();
+    looks("/memories/0002.md", true);
+    looks("/memories/0002/", false);
+    looks("/memories/", false);
+    looks("/memories/*.md", false);
+}
+
+/// One that is written after git was asked, and before the backup has the lock, is asked about too.
+#[test]
+fn a_hidden_memory_that_comes_meanwhile_is_asked_about() {
+    let pc = std::rc::Rc::new(village("markdown"));
+    git(&pc, &["init", "-q"]);
+    std::fs::write(pc.at("w/village/.gitignore"), "/memories/0002/\n/memories/user-private/\n").unwrap();
+    git(&pc, &["add", "-f", "memories/0002"]);
+    let ws = open(&pc, "village");
+    let req = seogo::backup::make::Req { to: Some(pc.at("x.zip")), ..Default::default() };
+    let late = pc.clone();
+    seogo::txn::fault::on("backup_asked_git", move || drop(remember(&late, "village", "0002", "Came late.")));
+    let v = seogo::backup::make::backup(&ws, &req).unwrap();
+    assert!(v["needs"][0]["owners"][0]["count"] == 1 && !pc.at("x.zip").exists(), "{v}");
+}
+
+/// A fact about the world that git leaves out is marked where the pack is shown.
+#[test]
+fn a_pack_marks_facts_that_git_leaves_out() {
+    let pc = village("markdown");
+    git(&pc, &["init", "-q"]);
+    let id = remember(&pc, "village", "world", "The mill burnt down.");
+    std::fs::write(pc.at("w/village/.gitignore"), format!("/memories/world/{id}.md\n/memories/user-private/\n")).unwrap();
+    let v = run(&pc, "village", &["pack", "export", "--world-only", "--to", "../pack.zip"]).unwrap();
+    let facts = v["facts"].as_array().unwrap_or_else(|| panic!("{v}"));
+    for f in facts {
+        assert_eq!(f.get("git"), (f["id"] == id.as_str()).then_some(&json!("left out")), "{v}");
+    }
+    assert!(facts.len() > 1, "{v}");
+}
+
+/// Two questions in one answer: at a terminal both are asked, one after the other, and both answers go on.
+#[test]
+fn a_person_answers_both_questions() {
+    let mut calls = Vec::new();
+    let needs = json!([
+        {"about": "pictures", "values": ["all", "portraits", "none"]},
+        {"about": "hidden_memories", "values": ["in", "out"], "owners": [{"owner": "0002", "count": 12}]},
+    ]);
+    let mut call = |answers: &seogo::pack::person::Answers, _: Option<&str>| {
+        calls.push(answers.clone());
+        Ok(if answers.is_empty() { json!({"ok": false, "pictures": {"all": "3 GB", "portraits": "1 GB"}, "needs": needs}) } else { json!({"ok": true}) })
+    };
+    for (lang, says) in [("en", "12 memories (of 0002)"), ("ko", "(in, out)")] {
+        let (mut asked, mut answers) = (Vec::new(), vec!["out", "maybe", "none"]);
+        let mut ask = |q: &str| {
+            asked.push(q.to_string());
+            answers.pop().map(String::from)
+        };
+        let v = seogo::pack::person::few(lang, &mut ask, &mut |_| (), "both", &mut call).unwrap().unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(asked.len() == 3 && asked[1] == asked[2] && asked[2].contains(says) && asked[2].contains("0002"), "{asked:?}");
+    }
+    let want = [("hidden_memories", "out"), ("pictures", "none")].map(|(k, v)| (k.to_string(), v.to_string()));
+    assert_eq!(calls, [Default::default(), want.clone().into(), Default::default(), want.into()]);
+}

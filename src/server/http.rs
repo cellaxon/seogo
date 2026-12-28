@@ -411,11 +411,15 @@ pub(crate) struct CliCall {
     /// "stdio" for a stdio server, else the command line.
     #[serde(default)]
     client: String,
+    /// The rooms that the session of a stdio server has ([`crate::room_news`]).
+    #[serde(default)]
+    rooms: Vec<crate::room_news::Asked>,
 }
 
 /// `POST /call` (bearer token): run one tool as `seogo call` does in its own
 /// process, with the same permissions, and answer
-/// `{"seogo": version, "is_error": bool, "text": answer}`.
+/// `{"seogo": version, "is_error": bool, "text": answer}`, for a stdio server also what its rooms
+/// are now (`rooms`).
 async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -476,8 +480,18 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
         seogo.source = "cli";
     }
     // a task of its own: it goes on, and is logged, when the client is gone
+    let ws = seogo.ws.clone();
     match tokio::spawn(async move { call_in_process(seogo, &c.tool, Value::Object(c.args)).await }).await {
-        Ok(Ok((is_error, text))) => axum::Json(json!({"seogo": crate::util::version(), "is_error": is_error, "text": text})).into_response(),
+        Ok(Ok((is_error, text))) => {
+            let mut v = json!({"seogo": crate::util::version(), "is_error": is_error, "text": text});
+            if !is_error && !c.rooms.is_empty() {
+                let look = tokio::task::spawn_blocking(move || ws.shown().map(|s| crate::room_news::find(&s, &c.rooms)));
+                if let Ok(Ok(Some(found))) = tokio::time::timeout(crate::room_news::LIMIT, look).await {
+                    v["rooms"] = json!(found);
+                }
+            }
+            axum::Json(v).into_response()
+        }
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }

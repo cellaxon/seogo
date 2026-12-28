@@ -560,3 +560,98 @@ fn failed_and_slow_writes_come_from_the_call_log() {
     assert!(v["calls"].is_null(), "{v}");
     assert_eq!((&v["failures"], &v["slow"], why_unknown(&v, "calls")), (&Value::Null, &Value::Null, vec!["no_calls"]), "{v}");
 }
+
+/// The weekly look as a job runs it: how it ended, and its text.
+fn look(fx: &common::Fx, lang: &str) -> (i32, String) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {
+        c.env(k, fx.dir.path().join(d));
+    }
+    let args = ["summary", "--days", "7", "--needs-look", "--lang", lang];
+    let o = c.arg("--workspace").arg(fx.root()).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap().replace("\r\n", "\n"))
+}
+
+/// A folder in which nothing is left to do: what seogo wrote is committed and pushed.
+fn quiet_week() -> common::Fx {
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let (ok, said) = seogo(&fx, &["commit"]);
+    assert!(ok, "{said}");
+    git(fx.root(), &["push", "-q", "origin", "main"]);
+    fx
+}
+
+/// The exit code decides whether an agent is started, so nothing is 3 and everything else is 0.
+#[test]
+fn a_week_without_anything_starts_nobody() {
+    let fx = quiet_week();
+    assert_eq!(look(&fx, "en"), (3, "Nothing to look at.\n".into()));
+    // no server runs here: the folder is checked by the command itself
+    let list = fx.read("people.jsonl");
+    fx.write("people.jsonl", &format!("{list}{{ broken\n"));
+    let (code, said) = look(&fx, "en");
+    assert!(code == 0 && said.starts_with("To look at this week: ") && said.contains("found errors"), "{said}");
+    // the number is that of the list below it, also with the warnings that are named beside the error
+    let (_, v) = seogo(&fx, &["summary", "--days", "7", "--needs-look", "--format", "json"]);
+    let v: Value = serde_json::from_str(&v).unwrap();
+    assert!(codes(&v).contains(&"check_warnings") && codes(&v).len() > 1, "{v}");
+    assert_eq!(v["count"], codes(&v).len(), "{v}");
+    assert_eq!(said.lines().filter(|l| l.starts_with("- ")).count(), codes(&v).len(), "{said}");
+}
+
+#[test]
+fn what_waits_for_git_is_to_be_looked_at() {
+    let fx = quiet_week();
+    std::fs::write(fx.root().join("own.txt"), "x\n").unwrap();
+    git(fx.root(), &["add", "own.txt"]);
+    git(fx.root(), &["commit", "-q", "-m", "own"]);
+    let (code, said) = look(&fx, "en");
+    assert!(code == 0 && said.starts_with("To look at this week: 2\n- ") && said.contains("Say \"push it\"."), "{said}");
+    git(fx.root(), &["push", "-q", "origin", "main"]);
+    assert_eq!(look(&fx, "en").0, 3);
+    // written for less than a day, and for more
+    fx.write("wiki/new.md", "# New\n");
+    let wrote = |secs: u64| {
+        let sha = txn::sha256(b"# New\n");
+        audit(
+            fx.root(),
+            json!({"time": ago(secs), "txn": format!("t{secs}"), "actor": "Ada", "room": "HR", "tool": "wiki_page_create", "targets": ["wiki/new.md"], "files": [{"path": "wiki/new.md", "sha256": sha}]}),
+        );
+    };
+    wrote(3 * 86_400);
+    let (code, said) = look(&fx, "en");
+    assert!(code == 0 && said.contains("more than a day: 1") && said.contains("Say \"commit it\"."), "{said}");
+}
+
+/// Only how many, never a text. (`private.rs` has those that nobody else may know of.)
+#[test]
+fn memories_to_tidy_up_are_counted() {
+    let fx = quiet_week();
+    let m = tools::NewMemory { owner: "0001", text: "The lift is out of order.", source: "t", expires: Some("2026-01-01"), ..Default::default() };
+    let id = tools::memory_add(&fx.ws, m).unwrap()["item"]["id"].as_str().unwrap().to_string();
+    let (code, said) = look(&fx, "en");
+    assert!(code == 0 && said.contains("out of date 1, the same text twice 0. Say \"tidy up the memories\".") && !said.contains("lift"), "{said}");
+    // the same text again, from another computer
+    let last = if id.ends_with('0') { "1" } else { "0" };
+    let other = format!("{}{last}", &id[..id.len() - 1]);
+    let entry = fx.read(&format!("memories/0001/{id}.md"));
+    fx.write(&format!("memories/0001/{other}.md"), &entry.replace(&id, &other).replace("expires: 2026-01-01", "expires: 2999-01-01"));
+    let (code, said) = look(&fx, "ko");
+    assert!(code == 0 && said.lines().count() == 3 && said.contains("1"), "{said}");
+    let (_, said) = look(&fx, "en");
+    assert!(said.contains("out of date 1, the same text twice 1."), "{said}\n{entry}");
+}
+
+/// A check that does not work must not be as quiet as a week without anything.
+#[test]
+fn a_look_that_fails_is_not_quiet() {
+    let fx = quiet_week();
+    fx.write("seogo.toml", "= broken");
+    let (code, said) = look(&fx, "en");
+    assert!(code == 0 && said.contains("this is not known: the folder") && said.contains("seogo.toml cannot be used"), "{said}");
+    let gone = common::fixture();
+    std::fs::remove_dir_all(gone.root()).unwrap();
+    assert_eq!(look(&gone, "en").0, 0);
+}

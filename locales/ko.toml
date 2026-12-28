@@ -29,6 +29,7 @@ kept_out = "git에 넣지 않기로 했지만 제외하는 규칙이 없는 파�
 mirror_failed = "git에 없는 파일의 복사본(mirror)이 다 만들어지지 않았습니다. 마지막 실행 {time}: {detail}. 커밋과 푸시에는 영향이 없습니다. `seogo mirror`가 다시 하고 파일을 알려 줍니다."
 mirror_differ = "이 PC와 mirror의 내용이 다른 파일: {n}개. 어느 쪽도 덮어쓰지 않습니다. 어떤 파일인지는 `seogo mirror`가 알려 줍니다."
 not_committed = "하루 넘게 커밋되지 않은 파일: {n}개, 가장 오래된 것은 {time}부터."
+memory_tidy = "정리할 기억: 기한 지남 {expired}건, 똑같음 {duplicates}건."
 not_pushed = "아직 올리지 않아 이 PC에만 있는 커밋: {n}개."
 no_upstream = "커밋이 아무 데도 올라가지 않습니다. 원격 저장소는 있지만 지금 브랜치가 연결되어 있지 않습니다. git을 관리하는 사람에게 알려 주세요."
 detached = "커밋과 푸시를 할 수 없습니다. 지금 선택된 브랜치가 없습니다(detached HEAD). git을 관리하는 사람에게 알려 주세요."
@@ -140,6 +141,17 @@ commits = "커밋"
 skipped = "커밋에서 빠진 파일"
 uncommitted = "커밋되지 않은 파일"
 push = "푸시"
+check = "폴더 점검"
+folder = "폴더"
+
+# `seogo summary --needs-look`
+[look]
+week = "이번 주에 볼 것: {n}가지"
+some = "볼 것: {n}가지"
+nothing = "볼 것이 없습니다."
+ask_not_committed = "\"커밋해줘\"라고 하세요."
+ask_not_pushed = "\"푸시해줘\"라고 하세요."
+ask_memory_tidy = "\"기억 정리해줘\"라고 하세요."
 
 [unknown]
 no_audit_log = "이 PC에 쓰기 기록(감사 로그)이 없음"
@@ -530,6 +542,7 @@ give = "남에게 줄 이 꾸러미를 만들까요?"
 nothing = "아무것도 바꾸지 않았습니다."
 not_made = "아무것도 만들지 않았습니다."
 pictures = "등록된 파일이 큽니다({all}). 백업에 무엇을 넣을까요? all: 모두, portraits: 생김새를 보여 주는 것만({portraits}), none: 넣지 않음"
+hidden = "기억 {n}건(주인: {owners})은 git에서 빠져 있습니다. 모든 기억을 빼는 규칙 때문은 아닙니다. 이 백업에 넣을까요?"
 back = "{name}은(는) 그 뒤에 이 폴더를 떠났습니다. 다시 일하게 할까요? yes: 돌아옴, no: 빠진 것만 되살리고 떠난 채로 둠"
 both = "두 파일을 모두 만들까요?"
 folder = "이 폴더를 만들까요?"

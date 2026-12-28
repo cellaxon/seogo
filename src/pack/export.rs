@@ -18,6 +18,7 @@ use super::place::FROM;
 use super::{Aside, Shows, checksums, look, same_name};
 use crate::config::{CaseDef, Config, Settings};
 use crate::graph::Node;
+use crate::hidden::Hidden;
 use crate::memory::{ACTIVE, MemoryItem};
 use crate::names::{self, Place, Word, Words};
 use crate::perms::Caller;
@@ -80,6 +81,7 @@ pub fn export(ws: &Workspace, r: &Req) -> Result<Value, String> {
     let map = Map::of(&ws.root, &r.map)?;
     let memories = memories(ws)?;
     let mut d = Draft::of(ws, &s, r, &map, &memories)?;
+    d.left_out_by_git(&Hidden::of(&ws.root, &s.cfg, &memories));
     let to = target(ws, r, &d.m.id)?;
     if !d.needs.is_empty() {
         let mut out = d.json(&[]);
@@ -293,6 +295,8 @@ struct Draft {
     html: Vec<(usize, String)>,
     notes: Vec<String>,
     facts: Vec<Value>,
+    /// The memory that the line about the world is from.
+    line_from: Option<String>,
     people: Vec<Value>,
     rooms: Vec<Value>,
     pictures: Vec<Value>,
@@ -393,6 +397,16 @@ impl Draft {
         Ok(d)
     }
 
+    /// Facts that git leaves out, though not all memories: somebody may want them private.
+    fn left_out_by_git(&mut self, hidden: &Hidden) {
+        for f in self.facts.iter_mut().filter(|f| f["id"].as_str().is_some_and(|id| hidden.chosen(id))) {
+            f["git"] = json!("left out");
+        }
+        if let Some(id) = self.line_from.as_deref().filter(|id| hidden.chosen(id)) {
+            self.notes.push(format!("git leaves out the memory {id}, which the line about the world is from: --without fact:{id} takes it out here too"));
+        }
+    }
+
     fn world(&mut self, s: &Snapshot, r: &Req, map: &Map, sets: &Sets, without: &Without, memories: &[MemoryItem]) -> Result<(), String> {
         let cfg = &*s.cfg;
         self.world = map.world.clone().unwrap_or_else(|| "world".into());
@@ -421,6 +435,8 @@ impl Draft {
             facts.retain(|m| m.id != *id);
             if without.facts.contains(id) {
                 (w.kind, w.name, w.line) = Default::default();
+            } else {
+                self.line_from = Some(id.clone());
             }
         }
         // or its record in the settings says it

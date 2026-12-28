@@ -207,7 +207,7 @@ impl Workspace {
         let before = self.saver().and_then(|_| self.loaded());
         // the check and the reload look at each file once
         let start = Instant::now();
-        let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
+        let (r, looked) = inputs::look_once(|| self.refresh_beside_others(seen));
         self.looked.store(looked, Ordering::SeqCst);
         match &r {
             Ok((Ok(_), _)) => *lock(&self.failed) = None,
@@ -230,6 +230,22 @@ impl Workspace {
             s.look_outside(self, broken);
         }
         r
+    }
+
+    /// [`Workspace::refresh_looking`], once more when another process saved answered
+    /// writes meanwhile: they were laid over files that have them by now.
+    fn refresh_beside_others(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let mut out = self.refresh_looking(seen);
+        for _ in 0..5 {
+            self.look_at_log();
+            if inputs::expired() || self.log_turn.load(Ordering::SeqCst) == self.laid_turn.load(Ordering::SeqCst) {
+                break;
+            }
+            inputs::look_again();
+            let reloaded = matches!(out, Ok((_, true)));
+            out = self.refresh_looking(None).map(|(r, again)| (r, again || reloaded));
+        }
+        out
     }
 
     /// What of the last reload still counts, when that can be told from what
@@ -257,6 +273,7 @@ impl Workspace {
                 lock(&self.0.own).reload_from = None;
             }
         }
+        self.look_at_log();
         // after seogo's own write, reload even when mtime and size look the
         // same; a write after this point sets the flag again
         let forced = self.self_dirty.swap(false, Ordering::SeqCst);
@@ -269,7 +286,6 @@ impl Workspace {
             own.seq
         };
         let _end = End(self);
-        self.look_at_log();
         // from before the memory entries are read: one more by then only makes
         // the next reload read them again
         let waited = self.waiting_ops();
@@ -604,8 +620,10 @@ impl Workspace {
         }
         let Some((sig, now)) = lock(&self.cache).clone() else { return };
         let alone = memories.is_empty() && lock(&self.own).published + 1 == upto;
+        // (not in the condition: there it would stay locked for the whole block)
+        let good = lock(&self.good).clone();
         if now.is_err()
-            && let Some(s) = lock(&self.good).clone()
+            && let Some(s) = good
             && let Ok(s) = self.view(&s, &s.cfg, files.clone(), &memories)
         {
             // reads go on with the last good one: it has this write too
@@ -665,8 +683,9 @@ impl Workspace {
     }
 
     /// The transaction about to run adds the lines of these writes to a list.
-    pub(crate) fn saving_list(&self, path: &str, text: Vec<u8>, ops: std::collections::HashSet<String>) {
-        Arc::make_mut(&mut lock(&self.waiting)).saving(path, text, ops);
+    /// `hash`: of the text it has then.
+    pub(crate) fn saving_list(&self, path: &str, hash: String, ops: std::collections::HashSet<String>) {
+        Arc::make_mut(&mut lock(&self.waiting)).saving(path, hash, ops);
     }
 
     /// [`crate::util::read_text`], as everybody must see it.
@@ -711,7 +730,11 @@ impl Workspace {
 
     /// What the waiting writes change, for a load.
     pub(super) fn waiting_changes(&self) -> Changes {
-        let waiting = lock(&self.waiting).clone();
+        let waiting = {
+            let waiting = lock(&self.waiting);
+            self.laid_turn.store(self.log_turn.load(Ordering::SeqCst), Ordering::SeqCst);
+            waiting.clone()
+        };
         let now = |p| self.with_waiting(waiting.clone(), p);
         // a file that cannot be read: the load comes upon it itself
         waiting.paths().filter_map(|p| Some((self.root.join(p), now(p).ok()?))).collect()
@@ -745,21 +768,22 @@ impl Workspace {
     }
 
     /// Answered writes that another process has in its log, or left there, as
-    /// this process must see the files. One that has the log itself knows.
+    /// this process must see the files: without those that are in the files already
+    /// ([`crate::saver::not_in_files`]). One that has the log itself knows.
     pub(super) fn look_at_log(&self) {
         if self.own_log.load(Ordering::SeqCst) > 0 {
             return;
         }
         let read = match crate::accept_place::mark(&self.root) {
             Ok(None) if !self.borrowed.swap(false, Ordering::SeqCst) => return,
-            Ok(None) => Ok(Vec::new()),
+            Ok(None) => Ok(Waiting::default()),
             Ok(Some(m)) => {
                 self.borrowed.store(true, Ordering::SeqCst);
-                crate::accept_log::read(&m.log).map(|c| c.writes)
+                self.waits_in(&m.log)
             }
             Err(e) => Err(e),
         };
-        let writes = match read {
+        let new = match read {
             Ok(w) => w,
             Err(e) => {
                 static ONCE: std::sync::Once = std::sync::Once::new();
@@ -767,15 +791,18 @@ impl Workspace {
                 return;
             }
         };
-        let mut new = Waiting::default();
-        writes.into_iter().filter(|w| w.done.is_none()).for_each(|w| new.add(Arc::new(w.write)));
-        let ops = |w: &Waiting| w.writes().iter().map(|w| w.op.clone()).collect::<Vec<_>>();
         let mut now = lock(&self.waiting);
         // taken over while it was read: what was read is old
-        if self.own_log.load(Ordering::SeqCst) == 0 && ops(&now) != ops(&new) {
+        if self.own_log.load(Ordering::SeqCst) == 0 && !now.same(&new) {
             *now = Arc::new(new);
+            self.log_turn.fetch_add(1, Ordering::SeqCst);
             self.self_dirty.store(true, Ordering::SeqCst);
         }
+    }
+
+    fn waits_in(&self, log: &std::path::Path) -> Result<Waiting, String> {
+        let writes = crate::accept_log::read(log)?.writes.into_iter().filter(|w| w.done.is_none()).map(|w| w.write).collect();
+        crate::saver::not_in_files(&self.root, &self.config()?.write.audit_log, &mut lock(&self.noted), writes)
     }
 
     /// The log is this process's from now on: it adds the writes itself.

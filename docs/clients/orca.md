@@ -109,6 +109,11 @@ report: run `seogo --workspace <workspace> summary` and post its text to the own
 [`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed.
 With a remote, let the command be `sync --push --yes`: else the summary says every day that the commits are only on this computer.
 
+## Weekly look
+
+`seogo setup --weekly on` makes an automation that says in the Home Chat what somebody should look at, Mondays at 9:00 (`--weekly-at "fri 18:00"` for another time). It has a precheck: in a week with nothing no agent is started.
+`--weekly off` removes it ([what it looks at](scheduling.md#once-a-week-what-somebody-should-look-at)).
+
 ## Limits and fallbacks
 
 * The panel of personas needs Orca on the same computer; it isn't for a paired host.

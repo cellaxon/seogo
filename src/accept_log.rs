@@ -586,7 +586,7 @@ fn write(file: &mut File, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         fault::run("log_half");
         return Err(injected());
     }
-    file.write_all(bytes)?;
+    fault::write_all(file, path, bytes)?;
     if fault::hit_at("log_sync", path) { Err(injected()) } else { file.sync_data() }
 }
 

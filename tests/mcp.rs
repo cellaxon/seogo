@@ -1162,3 +1162,222 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     assert_eq!((&v["registered"], &v["first"]), (&json!(1), &json!(["old/3.png"])), "{v}");
     assert!(s.call("resource_register", with(json!({"catalog": "old", "path": "media"}))).unwrap_err().contains("give no path"));
 }
+
+// ------------------------------------------------------------------ a room that changed
+
+/// Changes of files are taken in at once, not when the server has been idle for a while.
+const AT_ONCE: [(&str, &str); 2] = [("SEOGO_IDLE_QUIET_MS", "50"), ("SEOGO_IDLE_MAX_DELAY_MS", "100")];
+
+fn start_quick(fx: &common::Fx) -> (running::Server, u16, String) {
+    let (srv, port) = running::serve_as(fx, "state", |c| c.envs(AT_ONCE).spawn().unwrap());
+    let token = seogo::client::read_token(&fx.ws.config().unwrap().server.token_file).unwrap();
+    (srv, port, token)
+}
+
+/// The team fixture with rules and a room card.
+fn with_card() -> common::Fx {
+    let fx = common::fixture();
+    fx.write("RULES.md", include_str!("fixtures/RULES.md"));
+    let team = fx.read("seogo.toml").replace("people = \"full\"\n", "");
+    fx.write("seogo.toml", &(team + include_str!("fixtures/bundles.toml")));
+    fx
+}
+
+/// The last rule is another one.
+fn new_rule(fx: &common::Fx, text: &str) {
+    let was = include_str!("fixtures/RULES.md");
+    let now = was.replacen("Speak one at a time.", text, 1);
+    assert_ne!(was, now);
+    fx.write("RULES.md", &now);
+}
+
+impl HttpSession {
+    /// The text of an answer, and whether it is an error.
+    fn tool(&mut self, name: &str, args: Value) -> (String, bool) {
+        let r = self.request("tools/call", json!({"name": name, "arguments": args}));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text: {r}"));
+        (text.to_string(), r["result"]["isError"] == true)
+    }
+    fn room(&mut self, have: &[&str]) -> String {
+        let (t, failed) = self.tool("context_bundle", json!({"name": "session", "id": "01", "have": have}));
+        assert!(!failed, "{t}");
+        t
+    }
+    /// What an answer says about the room.
+    fn hears(&mut self) -> Option<String> {
+        let (t, failed) = self.tool("node_get", json!({"id": "0001"}));
+        assert!(!failed, "{t}");
+        serde_json::from_str::<Value>(&t).unwrap()["room_changed"].as_str().map(String::from)
+    }
+}
+
+fn code(card: &str) -> String {
+    let at = card.find("room:").expect("a card with a code");
+    card[at..at + 13].to_string()
+}
+
+/// Ask in a session of its own until the server serves another text than this one.
+fn wait_changed(port: u16, path: &str, old: &str) -> String {
+    let mut other = HttpSession::start(port, path, "");
+    for _ in 0..600 {
+        let now = code(&other.room(&[]));
+        if now != old {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server did not see the new rules");
+}
+
+#[test]
+fn a_session_hears_once_that_its_room_changed() {
+    let fx = with_card();
+    let (_srv, port, token) = start_quick(&fx);
+    let path = format!("/mcp/{token}");
+    let [mut a, mut b, mut never] = [(); 3].map(|_| HttpSession::start(port, &path, ""));
+    let old = code(&a.room(&[]));
+    assert_eq!(code(&b.room(&[])), old);
+    let before = a.tool("node_get", json!({"id": "0001"}));
+    assert_eq!(a.tool("node_get", json!({"id": "0001"})), before);
+    assert_eq!((a.hears(), b.hears(), never.hears()), (None, None, None));
+
+    new_rule(&fx, "Three sentences.");
+    let new = wait_changed(port, &path, &old);
+    // an answer that failed says only why, and the next one has it
+    let (t, failed) = a.tool("node_get", json!({"id": "nobody-of-this-name"}));
+    assert!(failed && !t.contains("room_changed"), "{t}");
+    let said = a.hears().expect("the first answer after a change");
+    for s in ["context_bundle(name=\"session\", id=\"01\")", &old, "changed"] {
+        assert!(said.contains(s), "{s}: {said}");
+    }
+    assert!(!said.contains(&new), "{said}");
+    // from then on the same bytes as before
+    assert_eq!(a.tool("node_get", json!({"id": "0001"})), before);
+    // each session for itself, and one without a card never
+    assert!(b.hears().is_some_and(|t| t == said));
+    assert_eq!((b.hears(), never.hears()), (None, None));
+
+    // the new text, with the old code: it says so itself, and nothing is added
+    let t = a.room(&[&old]);
+    assert!(t.contains("changed since the text you have") && !t.contains("room_changed") && code(&t) == new, "{t}");
+    assert_eq!(a.hears(), None);
+    // changed again: `a` names the text it has now, `b` never read the second one
+    new_rule(&fx, "Two sentences.");
+    let third = wait_changed(port, &path, &new);
+    assert!(a.hears().is_some_and(|t| t.contains(&new)));
+    assert!(b.hears().is_some_and(|t| t.contains(&old)));
+    assert_eq!((a.hears(), b.hears()), (None, None));
+    // back to the text that `b` has: nothing to read again
+    fx.write("RULES.md", include_str!("fixtures/RULES.md"));
+    assert_eq!(wait_changed(port, &path, &third), old);
+    assert_eq!(b.hears(), None);
+    assert!(a.hears().is_some_and(|t| t.contains(&new)));
+}
+
+/// A card has no code when nobody is left to choose: the texts of all are there, or of the only one.
+/// These rooms hear it too.
+#[test]
+fn a_room_whose_card_has_no_code_hears_it_too() {
+    let everyone = || {
+        let fx = common::fixture();
+        fx.write("RULES.md", include_str!("fixtures/RULES.md"));
+        fx.write("seogo.toml", &(fx.read("seogo.toml") + include_str!("fixtures/bundles.toml")));
+        fx
+    };
+    let for_all = with_card();
+    for_all.write("rooms/01-dev.md", &format!("{}\n{}\n", for_all.read("rooms/01-dev.md"), seogo::everyone::MARK));
+    for (fx, id, more) in [(everyone(), "01", json!({})), (with_card(), "02", json!({})), (for_all, "01", json!({"for": "What does everyone think?"}))] {
+        let (_srv, port, token) = start_quick(&fx);
+        let path = format!("/mcp/{token}");
+        let [mut a, mut other] = [(); 2].map(|_| HttpSession::start(port, &path, ""));
+        let mut args = json!({"name": "session", "id": id});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (t, failed) = a.tool("context_bundle", args.clone());
+        assert!(!failed && t.starts_with("# Room card") && !t.contains("room:"), "{id} {more}: {t}");
+        assert_eq!(a.hears(), None, "{id} {more}");
+        for (n, rule) in ["Three sentences.", "Two sentences."].into_iter().enumerate() {
+            new_rule(&fx, rule);
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while !other.tool("context_bundle", args.clone()).0.contains(rule) {
+                assert!(std::time::Instant::now() < end, "the server did not see the new rules");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let said = a.hears().unwrap_or_else(|| panic!("{id} {more}: change {n} was not said"));
+            assert!(said.contains(&format!("context_bundle(name=\"session\", id=\"{id}\")")), "{said}");
+            assert_eq!(a.hears(), None, "{id} {more}");
+        }
+    }
+}
+
+/// A text for a person gets a last line, a part of a room does not count as the room, and a room
+/// that was asked for by its name is the same one.
+#[test]
+fn a_room_that_changed_is_told_in_texts_too() {
+    let fx = with_card();
+    let (_srv, port, token) = start_quick(&fx);
+    let path = format!("/mcp/{token}");
+    let [mut a, mut sizes] = [(); 2].map(|_| HttpSession::start(port, &path, ""));
+    let old = code(&a.room(&[]));
+    let (t, failed) = a.tool("context_bundle", json!({"name": "session", "id": "Dev"}));
+    assert!(!failed && code(&t) == old, "{t}");
+    let toc = json!({"name": "session", "id": "01", "offset": 1021});
+    let was = sizes.tool("context_bundle", toc.clone()).0;
+    assert!(!was.contains("room_changed"));
+    new_rule(&fx, "Three sentences.");
+    wait_changed(port, &path, &old);
+    let (t, failed) = a.tool("context_bundle", toc.clone());
+    let last = t.trim_end().lines().last().unwrap();
+    assert!(!failed && last.starts_with("<!-- seogo: room_changed: ") && last.ends_with(" -->") && last.contains(&old), "{t}");
+    assert_eq!(t.matches("room_changed").count(), 1, "one room, not two: {t}");
+    assert!(!a.tool("context_bundle", toc.clone()).0.contains("room_changed"));
+    assert!(!sizes.tool("context_bundle", toc).0.contains("room_changed"));
+}
+
+/// A program without sessions gets its answers as ever.
+#[test]
+fn a_call_without_a_session_is_answered_and_hears_nothing() {
+    let fx = with_card();
+    let (_srv, port, token) = start_quick(&fx);
+    let path = format!("/mcp/{token}");
+    let extra = "MCP-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n";
+    let post = |name: &str, args: Value| {
+        let s = HttpSession { port, path: path.clone(), extra: format!("{extra}Mcp-Name: {name}\r\n"), session: String::new(), next: 2 };
+        s.post(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "0"}, "io.modelcontextprotocol/clientCapabilities": {}}}}))
+    };
+    let (status, t) = post("context_bundle", json!({"name": "session", "id": "01"}));
+    assert!(status == 200 && t.contains("# Room card"), "{status} {t}");
+    let old = code(&t);
+    new_rule(&fx, "Three sentences.");
+    wait_changed(port, &path, &old);
+    let (status, t) = post("node_get", json!({"id": "0001"}));
+    assert!(status == 200 && t.contains("Ada") && !t.contains("room_changed"), "{status} {t}");
+}
+
+/// The same for a client that starts seogo itself, alone and with a server that answers for it.
+#[test]
+fn a_stdio_session_hears_that_its_room_changed() {
+    for served in [false, true] {
+        let fx = with_card();
+        let _srv = served.then(|| start_quick(&fx));
+        let mut s = Stdio1::start_env(&fx, &AT_ONCE);
+        let room = json!({"name": "session", "id": "01"});
+        let old = code(s.call("context_bundle", room.clone()).unwrap().as_str().unwrap());
+        assert!(s.call("node_get", json!({"id": "0001"})).unwrap().get("room_changed").is_none());
+        new_rule(&fx, "Three sentences.");
+        let mut heard = Vec::new();
+        for _ in 0..600 {
+            let v = s.call("node_get", json!({"id": "0001"})).unwrap();
+            if let Some(t) = v["room_changed"].as_str() {
+                heard.push(t.to_string());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(heard.len() == 1 && heard[0].contains(&old), "served={served}: {heard:?}");
+        for _ in 0..3 {
+            assert!(s.call("node_get", json!({"id": "0001"})).unwrap().get("room_changed").is_none(), "served={served}");
+        }
+        assert_ne!(code(s.call("context_bundle", room).unwrap().as_str().unwrap()), old);
+    }
+}

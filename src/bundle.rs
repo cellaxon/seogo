@@ -150,14 +150,7 @@ pub fn warn_bytes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Optio
 pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered, Fail> {
     let (t, cases) = chain(cfg, g, req.name, req.target)?;
     let (inner, outer) = cases.split_last().ok_or("a bundle without a case")?;
-    let mut rules = Rendered::default();
-    for case in outer {
-        let r = rules_text(g, case, t)?;
-        if !r.text.is_empty() {
-            rules.append(r);
-            rules.text.push('\n');
-        }
-    }
+    let mut rules = rules_around(g, outer, t)?;
     let r = render_case(cfg, g, t, inner, req, find(cfg, req.name)?, &rules.text)?;
     if r.has_room {
         rules = Rendered::default();
@@ -187,6 +180,42 @@ pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered,
         out.append(part);
     }
     Ok(out)
+}
+
+/// The rules of the bundles around the one that has the members.
+fn rules_around(g: &Graph, outer: &[&CaseDef], t: usize) -> Result<Rendered, String> {
+    let mut rules = Rendered::default();
+    for case in outer {
+        let r = rules_text(g, case, t)?;
+        if !r.text.is_empty() {
+            rules.append(r);
+            rules.text.push('\n');
+        }
+    }
+    Ok(rules)
+}
+
+/// The id of a room and the code of its text as it is now, without the texts of its people. None: it
+/// has no card, or cannot be made.
+pub(crate) fn room_code(cfg: &Config, g: &Graph, name: &str, target: &str) -> Option<(String, String)> {
+    let (t, cases) = chain(cfg, g, name, target).ok()?;
+    let (case, outer) = cases.split_last()?;
+    let rules = rules_around(g, outer, t).ok()?;
+    let (all, target_text) = checked(g, t, case).ok()?;
+    if !crate::persona::has_card(cfg, g, find(cfg, name).ok()?, &all) {
+        return None;
+    }
+    let people = crate::persona::people(cfg, g, case, t, &here(cfg, g, true, &all)).ok()?;
+    let room_text = crate::guide::without_offer(cfg, g, without_omitted(&target_text).0);
+    Some((g.nodes[t].id.clone(), code_of(g, case, &room_text, &rules.text, &people)))
+}
+
+/// `room:<8 hex>` of all in the text of a room but the texts of single people.
+fn code_of(g: &Graph, case: &CaseDef, room_text: &str, rules: &str, people: &str) -> String {
+    let lists: Vec<String> = case.pick_docs.iter().filter(|_| case.pick).map(|p| pick_doc(g, p)).collect();
+    let parts = [room_text, rules, people, &case.intro, &case.footer];
+    let all: Vec<&str> = parts.into_iter().chain(lists.iter().map(String::as_str)).collect();
+    format!("{HAVE_ROOM}:{}", &crate::agents::sha(&all.join("\0"))[..8])
 }
 
 /// The people of a bundle's target.
@@ -675,9 +704,8 @@ struct CaseText {
     has_room: bool,
 }
 
-/// `asked`: the bundle that was asked for (it may wrap the one of `case`).
-/// `rules`: the text of the rules around it.
-fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request, asked: &BundleDef, rules: &String) -> Result<CaseText, String> {
+/// The members of a target and its document, when they are as the case wants them.
+fn checked(g: &Graph, t: usize, case: &CaseDef) -> Result<(Vec<usize>, String), String> {
     let target = &g.nodes[t];
     let all = members(g, t, case)?;
     if !case.consistent_with.is_empty() {
@@ -705,6 +733,14 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
             return Err(format!("{}: member count line {want:?} not found", target.get_str("_path")));
         }
     }
+    Ok((all, target_text))
+}
+
+/// `asked`: the bundle that was asked for (it may wrap the one of `case`).
+/// `rules`: the text of the rules around it.
+fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request, asked: &BundleDef, rules: &str) -> Result<CaseText, String> {
+    let target = &g.nodes[t];
+    let (all, target_text) = checked(g, t, case)?;
     let card = crate::persona::has_card(cfg, g, asked, &all);
     if !card && !req.have.is_empty() {
         return Err("have needs a text with a Room card; this one has none, so ask for all of it".into());
@@ -714,12 +750,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let people = if card { crate::persona::people(cfg, g, case, t, &here)? } else { String::new() };
     let (room_text, omitted) = without_omitted(&target_text);
     let room_text = crate::guide::without_offer(cfg, g, room_text);
-    let room = {
-        let lists: Vec<String> = case.pick_docs.iter().filter(|_| case.pick).map(|p| pick_doc(g, p)).collect();
-        let parts = [&room_text, rules, &people, &case.intro, &case.footer];
-        let all: Vec<&str> = parts.into_iter().chain(&lists).map(String::as_str).collect();
-        format!("{HAVE_ROOM}:{}", &crate::agents::sha(&all.join("\0"))[..8])
-    };
+    let room = code_of(g, case, &room_text, rules, &people);
     let rooms: Vec<&String> = req.have.iter().filter(|h| is_room_code(h)).collect();
     let has_room = rooms.iter().any(|h| **h == room);
     let has = had(g, t, &all, req.have)?;

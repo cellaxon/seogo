@@ -30,6 +30,7 @@ mod draft;
 mod flush;
 mod lost;
 mod saving;
+mod switch;
 
 use crate::accept::{self, Gate};
 use crate::accept_log::{self, Accept, Contents, Entry, FileOp, Log, Refused};
@@ -43,13 +44,15 @@ pub use flush::{FLUSH, conflicts, conflicts_dir, doctor_items, flush_command, ho
 pub(crate) use flush::{Further, damaged_note, flush_here, for_agent, health, kept_targets, late_after};
 use flush::{in_parts, part};
 use lost::lost_by_power_failure;
+pub(crate) use lost::{Known, not_in_files};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+pub(crate) use switch::{set, step};
 
 /// More than this waiting is saved without waiting for a quiet time; if saving
 /// fails, nothing more is accepted.
@@ -70,6 +73,9 @@ const LAST_BATCH: Duration = Duration::from_secs(30);
 
 /// Failures are tried again after 1, 2, 4 ... seconds, at most this.
 const MOST_PAUSE: Duration = Duration::from_secs(60);
+
+/// The longest pause while somebody waits for the write ([`Saver::save_first`]).
+const SOON: Duration = Duration::from_secs(5);
 
 /// How often a file that another program has open is looked at.
 const LOOK: Duration = Duration::from_secs(1);
@@ -253,6 +259,8 @@ struct State {
     trouble: BTreeMap<String, Trouble>,
     /// Files someone else changed: what waits for them is saved soon.
     outside: BTreeMap<String, Outside>,
+    /// Files somebody waits for: what waits for them is saved before all else.
+    asked: BTreeSet<String>,
     /// The log may have writes this process does not know, until it is read again.
     unsure: bool,
     /// The last error of the log, until it works again.
@@ -404,7 +412,7 @@ impl Saver {
             let waiting = ws.waiting();
             for (path, ops) in saver.in_place(ws, &waiting, false).map(|s| lists_of(&waiting, &s)).unwrap_or_default() {
                 if let Ok(Some(text)) = txn::Plan::read(&ws.root, &path) {
-                    ws.saving_list(&path, text, ops);
+                    ws.saving_list(&path, txn::sha256(&text), ops);
                 }
             }
             ws.recheck();
@@ -733,6 +741,31 @@ impl Saver {
         r
     }
 
+    /// Have the writes of these files saved, before all others that wait, and wait for it.
+    /// The error says why they still wait at `until`.
+    pub(crate) fn save_first(&self, ws: &Workspace, is: impl Fn(&str) -> bool, until: Instant) -> Result<(), String> {
+        loop {
+            let waiting = ws.waiting();
+            let mine: Vec<&str> = waiting.paths().filter(|p| is(p)).collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            let mut s = self.state();
+            let ops: Vec<&String> = waiting.writes().iter().filter(|w| w.files.iter().any(|f| mine.contains(&f.path()))).map(|w| &w.op).collect();
+            let of = |op: &str| op.is_empty() || ops.iter().any(|o| *o == op);
+            if s.stopping || s.over || Instant::now() >= until {
+                let why = s.trouble.iter().filter(|(op, _)| of(op)).map(|(_, t)| t.error.replace(UNLOCK, "").replace(txn::UNBLOCK, "")).next();
+                return Err(why.unwrap_or_else(|| "the disk is slow".into()));
+            }
+            s.asked.extend(mine.iter().map(|p| p.to_string()));
+            // what went wrong before may be over: the pause after it can be longer than this waits
+            let soon = Instant::now() + SOON;
+            s.trouble.iter_mut().filter(|(op, _)| of(op)).for_each(|(_, t)| t.next = t.next.min(soon));
+            self.changed.notify_all();
+            drop(self.changed.wait_timeout(s, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+
     pub(crate) fn flush_until(&self, ws: &Workspace, patience: Duration, until: Option<Instant>) -> Value {
         self.flush_part(ws, patience, until, None, None)
     }
@@ -1044,6 +1077,45 @@ mod tests {
         accept("3").unwrap();
         s.state().trouble.clear();
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        s.stop(&ws, PATIENCE);
+    }
+
+    /// Whoever waits for a write has it tried again within seconds, however long the pause got; not all
+    /// the time while the trouble lasts, and the pause of other writes stays.
+    #[test]
+    fn a_write_that_is_waited_for_is_tried_every_few_seconds() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("w");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        crate::git::git(&root, &["init", "-q"]).unwrap();
+        let merge = root.join(".git/MERGE_HEAD");
+        std::fs::write(&merge, "0000000000000000000000000000000000000000\n").unwrap();
+        let ws = Arc::new(Workspace::open(&root, None).unwrap());
+        let long = Duration::from_secs(3600);
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: Some(d.path().join("log")) }, true).unwrap();
+        for op in ["1", "2"] {
+            let files = vec![FileOp::Put { path: format!("{op}.md"), before: None, after: op.into() }];
+            s.accept(s.number(), Accept { op: op.into(), at: util::now_rfc3339(), files, ..Default::default() }).unwrap();
+        }
+        let other = ws.waiting().writes().iter().find(|w| w.op == "2").unwrap().clone();
+        s.trouble(&[other], "of its own".into(), false);
+        (0..7).for_each(|_| _ = s.trouble(&[], "long ago".into(), true));
+        let far = {
+            let mut state = s.state();
+            state.trouble.values_mut().for_each(|t| t.next += long);
+            state.trouble["2"].next
+        };
+        let first = |secs| s.save_first(&ws, |p| p == "1.md", Instant::now() + Duration::from_secs(secs));
+        let e = first(12).unwrap_err();
+        assert!(e.contains("a merge is in progress"), "{e}");
+        let tries = s.state().trouble[""].tries - 7;
+        assert!((1..=3).contains(&tries), "{tries} tries in 12 s");
+        assert_eq!(s.state().trouble["2"].next, far);
+        std::fs::remove_file(&merge).unwrap();
+        first(60).unwrap();
+        assert!(root.join("1.md").exists() && !root.join("2.md").exists());
+        s.state().trouble.clear();
         s.stop(&ws, PATIENCE);
     }
 

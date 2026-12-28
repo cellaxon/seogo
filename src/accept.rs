@@ -248,6 +248,15 @@ pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, Fail> 
     Ok(held)
 }
 
+/// [`writer`] for an entry of a memory store that is a database: no answered write is
+/// about it, so it does not wait while those of this server are put into the files.
+pub(crate) fn writer_beside(ws: &Workspace, alone: bool) -> Result<writer::Beside, String> {
+    match look_until(0.95).filter(|_| !alone && ws.saver().is_some_and(|s| s.accepting())) {
+        Some(until) => Ok(writer::beside(&ws.root, until.saturating_duration_since(Instant::now())).map_err(refused)?),
+        None => Ok(writer::Beside::Writer { _held: writer(ws, alone)? }),
+    }
+}
+
 /// Have the answered writes that wait saved first, because this process is about
 /// to change files itself. Asked before the writer lock is taken; whoever has
 /// it on this thread has asked already.

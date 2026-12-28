@@ -22,6 +22,7 @@ mod tracking;
 
 use crate::config::Config;
 use crate::connect;
+use crate::saver;
 use crate::store::Workspace;
 pub use doctor::{call_log_item, doctor, doctor_connected, server_items, watch_report};
 use doctor::{is_there, lfs_hooked, server_schedule};
@@ -403,7 +404,11 @@ pub enum Go<'a> {
 
 /// `seogo setup` with the connections of this PC ([`connect`]) and the one `ask` wants.
 pub fn setup_connected(ws: &Workspace, go: Go, recheck: bool, ask: &connect::Ask, host: &connect::Host) -> Result<Value, String> {
-    let (cfg, setup) = read(ws)?;
+    let (cfg, setup) = match load(&ws.root)? {
+        // a setting of the server on this computer needs no plan for the folder
+        None if ask.only_server() => (ws.config()?, Setup::default()),
+        _ => read(ws)?,
+    };
     if let Some(why) = setup.min_seogo.as_deref().and_then(older_than) {
         return Err(why);
     }
@@ -457,8 +462,8 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     if let Some(c) = conn.filter(|c| c.plan.alone) {
         return Ok(answer(ws, c.plan.actions(ws, cfg, c.host, apply), apply, recheck, conn));
     }
-    if let Some(c) = conn.filter(|c| c.ask.only_receive()) {
-        return Ok(answer(ws, receive_action(ws, c.ask, apply)?.into_iter().collect(), apply, recheck, conn));
+    if let Some(c) = conn.filter(|c| c.ask.only_server()) {
+        return Ok(answer(ws, server_settings(ws, c.ask, apply)?, apply, recheck, conn));
     }
     let v = Vars::of(ws, cfg, setup);
     let mut actions: Vec<Value> = Vec::new();
@@ -513,7 +518,7 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
         act(&mut actions, apply, "PC name", now != n.trim(), detail, &mut || crate::pcs::set_name(&ws.root, n).map(|()| String::new()));
     }
     if let Some(c) = conn {
-        actions.extend(receive_action(ws, c.ask, apply)?);
+        actions.extend(server_settings(ws, c.ask, apply)?);
     }
     let taken = if setup.server.autostart { port_problem(ws, cfg) } else { None };
     // what starts the server now, once it is registered
@@ -582,13 +587,19 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
 }
 
 /// The actions as the answer of `seogo setup`, with the code of the plan.
-/// The step of `--receive`; None: it was not asked for.
-fn receive_action(ws: &Workspace, ask: &connect::Ask, apply: bool) -> Result<Option<Value>, String> {
-    let Some(value) = ask.receive.as_deref() else { return Ok(None) };
-    let (needed, detail) = crate::receive::step(ws, value)?;
+/// The steps of `--receive` and `--answer-first`, as far as they were asked for.
+fn server_settings(ws: &Workspace, ask: &connect::Ask, apply: bool) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    act(&mut out, apply, "receive", needed, detail, &mut || crate::receive::set(&ws.root, value));
-    Ok(out.pop())
+    // (both are looked at before one is done)
+    let receive = ask.receive.as_deref().map(|v| Ok::<_, String>((v, crate::receive::step(ws, v)?))).transpose()?;
+    let first = ask.answer_first.as_deref().map(|v| Ok::<_, String>((v, saver::step(ws, v)?))).transpose()?;
+    if let Some((value, (needed, detail))) = receive {
+        act(&mut out, apply, "receive", needed, detail, &mut || crate::receive::set(&ws.root, value));
+    }
+    if let Some((value, (needed, detail))) = first {
+        act(&mut out, apply, "answer first", needed, detail, &mut || saver::set(ws, value));
+    }
+    Ok(out)
 }
 
 fn answer(ws: &Workspace, actions: Vec<Value>, apply: bool, recheck: bool, conn: Option<Connect>) -> Value {

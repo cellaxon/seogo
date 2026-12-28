@@ -131,7 +131,7 @@ nor with one of another version or token (`refused`). `fixable` counts what
 - **It names nothing private.** What the check says about [private memory](../config.md#private-memory) is only counted (`private` beside `first`); `seogo check` on that computer shows
   it. Any other text that names a private owner or a file of theirs, such as the error of a sync, is `(private)`. The same holds for `.seogo/local/check-last.json`.
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
-  fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.
+  fields: pass over those you do not know. The exit code is 0 whenever there is a summary (with `--needs-look` see below); look at `attention` and `unknown` for problems.
 - What cannot be read is under "Not known" (`unknown`, see the table below). A value named there is `null`, or has only a part of what there is.
 - Some values are `null` and not in `unknown`, because it is known why, and a warning every day would help nobody: `commits` and
   `uncommitted` when `repository` is `false`; `push.upstream`, with the reason in `push.why` (`no_repository`, `no_remote`, `no_upstream`,
@@ -150,6 +150,44 @@ nor with one of another version or token (`refused`). `fixable` counts what
   a half minutes on a disk that is busy; what is missing then is under "Not known".
 - **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else English. The sentences are in `locales/`; a new
   language is one more file. Errors of git stay as they are.
+
+### Once a week: what somebody should look at
+
+```sh
+seogo --workspace /path/to/workspace summary --days 7 --needs-look
+```
+
+This says only what somebody should look at, in a few lines: what is not committed for a day or not pushed, commits and syncs that failed and did not work since, answered writes that wait or were
+kept aside, errors of the check, and how many memories are out of date or there twice. Without a server it checks the folder itself. The exit code is for the job that runs it:
+
+| Exit code | When |
+|---|---|
+| 0 | there is something to look at, **or it cannot be told**: a check that does not work is not to be as quiet as a good week |
+| 3 | nothing: one line says so |
+
+- Warnings of the check alone are no reason to look, as some are there on purpose. They are named beside something else, and counted with it.
+- What `seogo doctor` says about this computer (the server, its start at login, tokens) is not in it, nor are the lists of what was written.
+- It names no text of a memory. Those of [private owners](../config.md#private-memory) are left out, also in the number.
+- `--format json` has `needs_look`, `count`, `attention` and `unknown`.
+
+**In Orca** `seogo setup --weekly on` shows the plan for a connected bot, and the command that `next` names makes the job ([more](../config.md#connections)). The command above is its precheck: Orca starts an agent only when it ends with 0.
+A seogo that Orca does not find, or an older one, ends otherwise, and then nothing is said; `orca automations runs --id <id>` shows such a week as skipped.
+
+**In any other program** seogo makes nothing. Let its scheduler, or that of the system, run the command every week, and go on only when it ends with 0. With cron, Mondays at 9:
+
+```
+0 9 * * 1 seogo --workspace /path/to/workspace summary --days 7 --needs-look > "$HOME/seogo-week.md" && <what shows you the file, or starts your agent>
+```
+
+With the Task Scheduler of Windows, let a weekly task run a script like this:
+
+```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$text = seogo --workspace "<folder>" summary --days 7 --needs-look
+if ($LASTEXITCODE -ne 3) { $text | Set-Content -Encoding UTF8 "$HOME\seogo-week.md"; Invoke-Item "$HOME\seogo-week.md" }
+```
+
+### What is not known
 
 Each entry of `unknown` has `what`, `why` and `detail` (a sentence in English); some also have `time` or `count`.
 

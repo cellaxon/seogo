@@ -263,6 +263,9 @@ pub fn export(ws: &Workspace, to: &str, merge: bool, force: bool, dry_run: bool,
     } else if let Some(n) = r["left_out"].as_u64() {
         r["note"] = json!(format!("{n} private entr(ies) are not in it; --private-only copies those alone"));
     }
+    if !private_only && let Some(n) = crate::hidden::note(ws, &cfg) {
+        r["note"] = json!(r["note"].as_str().map_or(n.clone(), |had| format!("{had}. {n}")));
+    }
     Ok(r)
 }
 

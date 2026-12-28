@@ -182,6 +182,7 @@ impl Text {
                 if private > 0 { format!("{s} {}", self.n("check_private", private)) } else { s }
             }
             "mirror_failed" | "receive_refused" => self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]),
+            "memory_tidy" => self.say(&what, &["expired", "duplicates"].map(|k| (k, number(&a[k]).to_string()))),
             "chats_old_name" => self.say(&what, &[("n", number(&a["count"]).to_string()), ("commands", value_str(&a["detail"]))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
@@ -385,6 +386,29 @@ pub fn markdown(v: &Value, language: &str) -> String {
     if number(&v["fixable"]) > 0 {
         out.push(format!("\n{}", t.n("fixable", number(&v["fixable"]))));
     }
+    out.join("\n") + "\n"
+}
+
+/// What somebody should look at ([`super::to_look_at`]) as Markdown.
+pub fn to_look_at(v: &Value, language: &str) -> String {
+    let t = Text { sentences: sentences(language), utc_offset_hours: v["utc_offset_hours"].as_i64().unwrap_or(0) };
+    let (attention, unknown) = (list(&v["attention"]), list(&v["unknown"]));
+    if v["needs_look"] == false {
+        return t.say("look.nothing", &[]) + "\n";
+    }
+    let secs = |k: &str| v[k].as_str().and_then(util::rfc3339_secs).unwrap_or(0);
+    // (the end is a moment after now)
+    let week = (secs("to") - secs("from") + 3600) / 86_400 == 7;
+    let mut out = Vec::new();
+    match number(&v["count"]) {
+        0 => out.push(t.say("nothing_known", &[("list", t.not_known(unknown))])),
+        n => out.push(t.n(if week { "look.week" } else { "look.some" }, n)),
+    }
+    out.extend(attention.iter().map(|a| {
+        let ask = t.sentences.get(&format!("look.ask_{}", value_str(&a["code"])));
+        format!("- {}{}", t.look_at(a), ask.map(|s| format!(" {s}")).unwrap_or_default())
+    }));
+    out.extend(unknown.iter().map(|u| format!("- {} ({}): {}", t.say("not_known", &[]), t.word("source", &value_str(&u["what"])), t.why_unknown(u))));
     out.join("\n") + "\n"
 }
 

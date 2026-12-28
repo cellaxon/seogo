@@ -4,6 +4,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+- **For a computer whose disk is often slow: `seogo setup --apply --answer-first on`.** The server of this folder then answers a write when it is safe on this computer, and puts it into the files later. That has been there since 0.4.0, but only as a setting to be
+  written by hand. Restart the server after it. `off` saves what waits and takes it back at once, without a restart. The default stays as it is ([more](docs/config.md#answering-first)).
+- **A server whose folder could not be read for a moment while it saved a write did not answer that write, nor any after it, until it was restarted.** The write was in its file. This could happen since 0.4.0, on a slow disk most of all, with and without writes that are answered first.
+- With writes that are answered first:
+  - A command that read the folder while the server saved, or after it was killed in the middle, could see a new line of a list twice: `seogo check` then named a person as created twice, and a `seogo sync` at that moment pushed nothing. Each line is there once now.
+  - A write to a sqlite memory store was refused after 5 seconds (`not_accepted`) while other writes were being saved to a slow disk. It is answered now.
+  - A write to private memory is put before all others that wait, and waits up to 30 seconds instead of 5 (meanwhile saving is tried every few seconds, however long it did not work before), so that nobody has to send it again on a busy computer. Its text is still never in the log.
+- **`seogo backup` asks before it takes memories that look private.** When a rule in `.gitignore` keeps some memories out of git and not the others, or names an owner, it says whose and how many, and asks: `--hidden-memories in` or `out`. A folder without such a rule sees nothing new.
+  `seogo doctor` and `seogo export` say it too, and `seogo pack export` marks such facts about the world ([more](docs/config.md#backups)).
+  **A backup that runs by a schedule:** a question, also the one about large pictures, now ends with exit code 1 instead of 0, because nothing was made. Add `--hidden-memories in` (as it was until now) or `out`, and `--pictures`, to its command.
+- **An open room hears that its rules changed.** Until now it went on with the old ones until somebody asked it to read them again. The next answer of a seogo tool now says once that the rules or personas of the room are another text, and which call brings it
+  (`room_changed`). Nothing is stored for it. It does not reach a conversation that calls no tool, or one from before a restart of the server ([more](docs/config.md#who-speaks)).
+- **Once a week, what somebody should look at:** `seogo summary --days 7 --needs-look` says only that, in a few lines, and ends with 3 when there is nothing. It also counts memories that are out of date or there twice, and checks the folder itself when no server runs.
+  `seogo setup --weekly on` lets a connected bot in Orca say it every Monday; in a week with nothing no agent is started. There is none unless you ask for it ([more](docs/clients/scheduling.md#once-a-week-what-somebody-should-look-at)).
+- On Windows `seogo update` could refuse with "this runs inside a seogo server" although it did not: Windows gives the number of a process that ended to another one, and that was a server now and then. It also looks which of the two began first now.
 - `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
 
 ## 0.6.1 (2026-12-28)

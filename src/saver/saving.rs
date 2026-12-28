@@ -49,7 +49,8 @@ impl Saver {
         let pause = s.trouble.get("").map(ready).unwrap_or_default();
         let retry = s.trouble.iter().filter(|(k, _)| !k.is_empty()).map(|(_, t)| ready(t)).min();
         let outside = s.outside.values().map(|o| self.settling(o)).min();
-        let wait = retry.into_iter().chain(self.fresh(s)).chain(outside).min().unwrap_or_default().max(pause);
+        let asked = (!s.asked.is_empty()).then_some(Duration::ZERO);
+        let wait = retry.into_iter().chain(self.fresh(s)).chain(outside).chain(asked).min().unwrap_or_default().max(pause);
         // calls come and go without a word to this thread
         Some(if wait.is_zero() { wait } else { wait.clamp(Duration::from_millis(5), Duration::from_secs(1)) })
     }
@@ -115,18 +116,21 @@ impl Saver {
             self.look_outside(ws, false);
         }
         self.look_at_open(&ws.root);
-        let (outside, all) = {
+        let (outside, asked, all) = {
             let mut s = self.state();
+            let asked = std::mem::take(&mut s.asked);
             let now = Instant::now();
             let all = self.fresh(&s).is_some_and(|w| w.is_zero()) || s.trouble.iter().any(|(k, t)| !k.is_empty() && t.next <= now);
             let (due, later) = std::mem::take(&mut s.outside).into_iter().partition(|(_, o)| all || self.settling(o).is_zero());
             s.outside = later;
-            (due, all)
+            (due, asked, all)
         };
-        if !all && outside.is_empty() {
+        if !asked.is_empty() && !self.save_all(ws, Some(&asked)) || !all && outside.is_empty() {
+            // tried again after the pause
+            self.state().outside.extend(outside);
             return;
         }
-        if !self.save_all(ws, (!all).then_some(&outside)) {
+        if !self.save_all(ws, (!all).then(|| outside.keys().cloned().collect()).as_ref()) {
             // tried again after the pause
             let mut s = self.state();
             for (path, o) in outside {
@@ -137,7 +141,7 @@ impl Saver {
 
     /// Save what waits and may be tried now, or only what belongs to files that
     /// someone else changed (`only`). False: nothing can be saved now.
-    fn save_all(&self, ws: &Workspace, only: Option<&BTreeMap<String, Outside>>) -> bool {
+    fn save_all(&self, ws: &Workspace, only: Option<&BTreeSet<String>>) -> bool {
         let upto = self.state().shown;
         let waiting = ws.waiting();
         let groups = {
@@ -150,7 +154,7 @@ impl Saver {
             let (records, mut others): (Vec<Group>, Vec<Group>) = groups.into_iter().partition(|g| g.iter().any(|w| is_record(w)));
             let due = |g: &Group| {
                 s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now)
-                    && only.is_none_or(|only| g.iter().flat_map(|w| &w.files).any(|f| only.contains_key(f.path())))
+                    && only.is_none_or(|only| g.iter().flat_map(|w| &w.files).any(|f| only.contains(f.path())))
             };
             // a rule may be about several nodes (a team has one lead): what
             // was right with all of them need not be with some
@@ -180,7 +184,14 @@ impl Saver {
             files += g.iter().map(|w| w.files.len()).sum::<usize>();
             batches.last_mut().expect("there is one").push(g);
         }
+        let mut left = false;
         for batch in batches.into_iter().filter(|b| !b.is_empty()) {
+            writer::let_others(&ws.root);
+            if only.is_none() && !self.state().asked.is_empty() {
+                // somebody waits for one of the others: that is a round of its own
+                left = true;
+                break;
+            }
             let r = match self.save(ws, &batch, &saved) {
                 // find out which one it is, and save the others. Some may be in
                 // the files by now: they are not looked at again
@@ -213,7 +224,7 @@ impl Saver {
         {
             let mut s = self.state();
             s.trouble.remove("");
-            if only.is_none() {
+            if only.is_none() && !left {
                 s.tried = upto;
             }
         }
@@ -285,6 +296,9 @@ impl Saver {
     pub(super) fn enter(&self, ws: &Workspace, save: bool) -> Result<(writer::Held, Arc<crate::config::Config>), Failed> {
         let cfg = ws.config().map_err(Failed::All)?;
         let held = writer::hold(&ws.root, LOCK_WAIT).map_err(|e| Failed::All(e.text))?;
+        if save {
+            held.saves();
+        }
         // a git that was ended while it changed the files leaves only this: what is
         // saved now would be gone when a person takes that back. Most are there
         // for a moment
@@ -374,7 +388,7 @@ impl Saver {
             };
             for (path, of) in lists_of(&ws.waiting(), &done.iter().map(|w| w.op.clone()).collect()) {
                 if let Some((_, Some(t))) = plan.files.get(&path) {
-                    ws.saving_list(&path, t.clone(), of);
+                    ws.saving_list(&path, txn::sha256(t), of);
                 }
             }
             plan.plan().apply_noted(&ctx, true, entries, || Ok(())).map_err(Failed::These)?;

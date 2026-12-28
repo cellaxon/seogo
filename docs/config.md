@@ -432,6 +432,14 @@ Without `ids`, `for` and `pick` there are only basics.
   they come again and the card says so. `have=["0002"]` leaves out the texts of that persona; those have no code. A text without the
   room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
   use `have` after a summary.
+- **A room that is open hears that its rules changed.** When the document, the rules or the short lines about the personas of a room
+  are another text than this conversation got, the next answer of any seogo tool says so once: `room_changed`, a field of a JSON answer or a last line of a text. It names
+  the call that brings the new text. An answer that failed does not have it; the next one does. So it is also in the conversation that changed the rule itself, and when a
+  helper AI uses the connection of the conversation, the helper may be the one that hears it. It does not reach:
+  - a conversation that calls no tool;
+  - one that was open while the server was restarted. It has to connect again, and then knows nothing of before;
+  - a program that uses MCP without sessions (its version 2026-07-28);
+  - changes in the persona's own files (`PROFILE.md` and others): the code is not about those.
 - **A bundle without a card** (`layout = "plain"`, or members who are not personas) gives everybody's texts, whatever `for` says:
   nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.
@@ -786,11 +794,14 @@ seogo restore <backup> --into <new folder>      # everything, as a new folder
 seogo restore <backup> --people Sora            # Sora, into the folder you are in
 ```
 
-**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It asks nothing, because it is one new file on your computer. It works while the server runs, and nobody has to wait for large pictures.
+**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It is one new file on your computer, so it asks only when something is open (below). It works while the server runs, and nobody has to wait for large pictures.
 
 - In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this computer, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
+- **Memories that git leaves out.** When a rule in `.gitignore` keeps some memories out of git and not the others, somebody may want them private, so seogo asks before they are in a backup: `--hidden-memories in` or `out`. The question names the owners and how many, never a text.
+  A folder that keeps no memory in git at all (a rule such as `/memories/`) is not asked about, only told so in `notes`. A rule that names an owner (`/memories/0002/`) is, also when nobody else has memories yet. Nor is a folder without git asked about, or a file that git has although a rule names it. Owners with `memory = "private"` are not counted: they stay out anyway. `seogo doctor` says it too, `seogo export` in its `note`, and `seogo pack export` marks such a fact about the world with `"git": "left out"`.
+- **For a scheduled backup:** a question ends with exit code 1, `"ok": false` and `needs`, and nothing was made. Give the answers with the command: `seogo backup --pictures all --hidden-memories in`.
 - **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that, and names up to 20 of the files whose name is not the number of a memory: look there when a text of your own is missing). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
 - **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
 
@@ -1531,6 +1542,7 @@ empty config; an invalid one is a `check` error.
 
 `[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
 local config that has it: before [going back](compatibility.md#going-back-from-040-to-031) run `seogo flush --stop`, settle the conflicts and remove the table.
+`seogo setup --answer-first` changes `mode` without an editor ([below](#answering-first)).
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -1644,9 +1656,24 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 | `--tell-chats <number>` | After a [changed name](#changing-a-name): tell the open chats of its rooms to prepare the room again. The number is `id` in the answer of `node_rename`. **In each the agent answers once.** Whoever was told is noted, so the same command again goes only to those it missed. |
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
+| `--weekly on\|off` | A weekly job of the client that says in its main chat [what somebody should look at](clients/scheduling.md#once-a-week-what-somebody-should-look-at). In a week with nothing no agent is started, so it uses nothing. There is none unless you ask for it. |
+| `--weekly-at "mon 09:00"` | The day (`mon` to `sun`) and the time, by the clock of the client; goes with `--weekly on`. Default `mon 09:00`. |
 
 With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
 (`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
+
+### Answering first
+
+For a computer whose disk is often slow or busy: the HTTP server answers a write when it is safely in a log on this computer, and puts it into the files later
+([what that means](write-guarantees.md#writes-that-are-answered-first)).
+
+| command | meaning |
+|---|---|
+| `seogo setup --answer-first on` | Only shows what it means, and the code of the plan. |
+| `seogo setup --apply --answer-first on` | Writes `[accept] mode = "async"` into the [local config](#local-config) of this computer after a yes; all else in that file stays. It begins when the HTTP server is started again. |
+| `seogo setup --apply --answer-first off` | The default again: writes `mode = "sync"`, saves what waits (like `seogo flush --stop`), and a server that runs answers from then on when the files are written, without a restart. When something cannot be saved, the step has failed and `seogo flush --stop` says what is left. |
+
+Alone it does only this, and the folder needs no `.seogo/setup.toml` for it. `seogo doctor` says how many answered writes wait and how fast the log is. To see the files of what was answered now, run `seogo flush`.
 
 ### <a id="receiving-from-other-pcs"></a>Receiving from other computers
 
@@ -1708,8 +1735,12 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   another version. The record says what is so: after a change seogo reads the jobs again, and when one was not made, changed or removed, the step is
   `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
   text). When there are several, none is removed: the step is `failed` and names them.
+- **The weekly job** is noted in no file, because 0.6.1 does not read a record with a key it does not know. seogo finds it in the list of the client by its name,
+  `seogo weekly <number of the folder> <folder>`: leave the beginning of the name as it is. `--weekly on` again changes the same job, and leaves its time unless you name one; a job that somebody edited stays as it is. `--connect none` removes it.
+  A folder with the word `commit` or `sync` in its path gets none: 0.6.1 would take it for the daily job. The plan says so.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
-  it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
+  it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now. The weekly job of
+  a folder that is not there any more is only named, with `--weekly on` or `off`.
 - **The personas beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
   The choice is in `<folder>-<hash>.panel.toml` there, and 0.4.0 does not read it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this computer, never in the workspace. Nothing in a workspace

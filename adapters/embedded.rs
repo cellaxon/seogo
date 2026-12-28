@@ -24,6 +24,8 @@ pub struct Texts {
     pub renamed: &'static str,
     /// What the job of the daily commit does.
     pub nightly: &'static str,
+    /// What the weekly job does.
+    pub weekly: &'static str,
 }
 
 pub const ADAPTERS: &[Embedded] = &[Embedded {
@@ -36,6 +38,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             hello: include_str!("orca/hello.en.md"),
             renamed: include_str!("orca/renamed.en.md"),
             nightly: include_str!("orca/nightly.en.md"),
+            weekly: include_str!("orca/weekly.en.md"),
         },
         Texts {
             lang: "ko",
@@ -44,6 +47,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             hello: include_str!("orca/hello.ko.md"),
             renamed: include_str!("orca/renamed.ko.md"),
             nightly: include_str!("orca/nightly.ko.md"),
+            weekly: include_str!("orca/weekly.ko.md"),
         },
     ],
     panel: &[

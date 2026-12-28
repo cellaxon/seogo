@@ -6,7 +6,7 @@ use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 pub fn sha256(data: &[u8]) -> String {
@@ -1600,6 +1600,30 @@ pub mod fault {
             die_at(&point);
         });
     }
+    /// `SEOGO_TEST_HOLD` is `<step>@<file>`: a disk that stands still. Whoever gets to the
+    /// step waits there as long as the file is there; `<file>.at` says that it does.
+    fn hold(point: &str) {
+        static TOLD: std::sync::OnceLock<Option<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
+        let told = TOLD.get_or_init(|| std::env::var("SEOGO_TEST_HOLD").ok()?.split_once('@').map(|(p, f)| (p.into(), f.into())));
+        let Some((_, file)) = told.as_ref().filter(|(p, f)| p == point && f.exists()) else { return };
+        let _ = std::fs::write(file.with_extension("at"), "");
+        while file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    /// `SEOGO_TEST_FULL` is a file: a disk without room. As long as it is there, only half of what
+    /// is written below the folder it names gets there (without a name: of whatever is written).
+    pub(crate) fn write_all(f: &mut std::fs::File, path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        static TOLD: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let told = TOLD.get_or_init(|| std::env::var_os("SEOGO_TEST_FULL").map(Into::into));
+        let folder = told.as_ref().and_then(|t| std::fs::read_to_string(t).ok());
+        if folder.is_some_and(|d| d.is_empty() || path.components().any(|c| c.as_os_str() == d.as_str())) {
+            f.write_all(&data[..data.len() / 2])?;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        f.write_all(data)
+    }
     /// `SEOGO_TEST_SLOW`: every flush to disk takes this many milliseconds longer.
     pub(crate) fn slow() {
         static BY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -1661,6 +1685,7 @@ pub mod fault {
         if dies_at(point) {
             end_now();
         }
+        hold(point);
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
             v.iter().position(|(p, _)| *p == point).map(|i| v.remove(i).1)
@@ -1692,6 +1717,10 @@ pub mod fault {
 pub(crate) mod fault {
     #[inline(always)]
     pub(crate) fn slow() {}
+    #[inline(always)]
+    pub(crate) fn write_all(f: &mut std::fs::File, _path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+        std::io::Write::write_all(f, data)
+    }
     #[inline(always)]
     pub(crate) fn number(_name: &str) -> Option<u64> {
         None
@@ -2086,6 +2115,30 @@ pub(crate) fn not_undone(root: &Path) -> Vec<String> {
     .collect()
 }
 
+/// Transactions that are not over, of whatever process, by number: the hash of what each
+/// file says once it is in place (None: it is gone).
+pub(crate) fn under_way(root: &Path) -> std::collections::HashMap<String, Vec<(String, Option<String>)>> {
+    let dirs = std::fs::read_dir(txn_root(root)).into_iter().flatten().flatten().filter(|e| !is_mark(e));
+    dirs.filter_map(|e| {
+        let file = e.path().join("journal.json");
+        // it may be replaced just now
+        let until = std::time::Instant::now() + BUSY_LOCKED;
+        let text = match while_busy(&file, until, || read_regular(&file)) {
+            Ok(t) => t,
+            // begun, or over: the audit log says which
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => Vec::new(),
+        };
+        let name = e.file_name().to_string_lossy().into_owned();
+        match serde_json::from_slice::<Journal>(&text) {
+            Ok(j) if j.state == "committed" => None,
+            Ok(j) => Some((name, j.files.into_iter().map(|f| (f.path, f.after)).collect())),
+            Err(_) => Some((name, Vec::new())),
+        }
+    })
+    .collect()
+}
+
 /// Finish transactions a crash left behind: staging ones are dropped,
 /// committing ones are rolled back, committed ones only lose their journal
 /// folder. A rollback that did not finish is tried again. While only files that
@@ -2432,7 +2485,7 @@ fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool)
     };
     let start = if whole().map_err(|e| format!("audit: {e}"))? { "" } else { "\n" };
     // in one piece: other processes append too
-    f.write_all(format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
+    fault::write_all(&mut f, &path, format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
     if lasting {
         crate::calllog::disk_sync(|| f.sync_all()).and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
     }

@@ -191,7 +191,9 @@ impl Workspace {
     fn load_once(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> (Result<Arc<Snapshot>, String>, Arc<Inputs>) {
         let last = lock(&self.inputs).clone();
         let (touched, memories) = reuse.map_or((None, None), |r| (Some(r.touched), r.memories));
-        self.build(cfg, inputs::From::Disk(last, self.waiting_changes(), touched), || {
+        crate::txn::fault::run("load_begin");
+        let waiting = self.waiting_changes();
+        self.build(cfg, inputs::From::Disk(last, waiting, touched), || {
             crate::calllog::phase("load.memory", || {
                 if let Some((all, dir)) = memories
                     && inputs::keep(&dir)
