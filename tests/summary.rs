@@ -786,3 +786,27 @@ fn a_folder_with_only_a_database_misses_no_log() {
     let v: Value = serde_json::from_str(&v).unwrap();
     assert!(why_unknown(&v, "audit").is_empty() && why_unknown(&v, "uncommitted").is_empty(), "{v}");
 }
+
+/// Without `--lang` and `SEOGO_LANG` the texts are in the language of the folder, as those of init and setup.
+#[test]
+fn doctor_and_summary_speak_the_language_of_the_folder() {
+    let pc = Pc::new();
+    pc.made("en", "en", "markdown");
+    let ko = pc.made("ko", "ko", "markdown");
+    let hangul = |s: &str| s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    for args in [&["doctor", "--format", "text"][..], &["doctor", "--fix"], &["summary"], &["summary", "--needs-look"]] {
+        let said = |name: &str, more: &[&str]| pc.run(&[&["--workspace", name], args, more].concat()).1;
+        assert!(hangul(&said("ko", &[])) && !hangul(&said("ko", &["--lang", "en"])), "{args:?}: {}", said("ko", &[]));
+        assert!(!hangul(&said("en", &[])) && hangul(&said("en", &["--lang", "ko"])), "{args:?}: {}", said("en", &[]));
+        let set = |lang: &str| {
+            let mut c = common::seogo();
+            let o = c.env("SEOGO_LANG", lang).arg("--workspace").arg(&ko).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+            hangul(&String::from_utf8_lossy(&o.stdout))
+        };
+        assert!(!set("en") && set("ko_KR.UTF-8"), "{args:?}");
+    }
+    // a program reads the same whatever the language is
+    let json = pc.run(&["--workspace", "ko", "doctor"]).1;
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["check"] == "server token"), "{v}");
+}

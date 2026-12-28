@@ -268,7 +268,7 @@ enum Cmd {
         /// 3 when there is nothing. Without a server it checks the folder itself.
         #[arg(long)]
         needs_look: bool,
-        /// Language of the text (default: $SEOGO_LANG, else en).
+        /// Language of the text (default: $SEOGO_LANG, else the one of the folder).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
         lang: Option<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
@@ -367,7 +367,7 @@ enum Cmd {
         /// `text` says it in plain words: what can be fixed, what a person should look at, and how much is good. Default: json, with --fix text.
         #[arg(long, value_parser = ["json", "text"])]
         format: Option<String>,
-        /// Language of the text (default: $SEOGO_LANG, else en).
+        /// Language of the text (default: $SEOGO_LANG, else the one of the folder).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
         lang: Option<String>,
         /// Show what seogo can fix by itself, ask, and do it. It deletes nothing and does not push.
@@ -1000,6 +1000,14 @@ fn at_a_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
+/// The language of a text about a folder: what was asked for (`--lang`, `SEOGO_LANG`), else as
+/// `seogo init` and `seogo setup` find it out: that of the folder, or of this computer when it cannot be read.
+fn read_in(lang: Option<String>, ws: Option<&Workspace>) -> String {
+    let set = || std::env::var("SEOGO_LANG").ok().filter(|l| !l.is_empty());
+    let found = || ws.map(seogo::connect::language_here).or_else(seogo::pc::language);
+    lang.or_else(set).or_else(found).unwrap_or_else(|| "en".into())
+}
+
 /// The language of a question at the terminal.
 fn spoken() -> String {
     let set = std::env::var("SEOGO_LANG").ok().or_else(seogo::pc::language);
@@ -1478,8 +1486,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 if format == "json" {
                     print(&v);
                 } else {
-                    let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
-                    print!("{}", summary::text::to_look_at(&v, summary::text::language(lang.as_deref())));
+                    let lang = read_in(lang, workspace().ok().as_ref());
+                    print!("{}", summary::text::to_look_at(&v, summary::text::language(Some(&lang))));
                 }
                 return Ok(if v["needs_look"] == false { 3 } else { 0 });
             }
@@ -1489,8 +1497,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             if format == "json" {
                 print(&v);
             } else {
-                let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
-                print!("{}", summary::text::markdown(&v, summary::text::language(lang.as_deref())));
+                let lang = read_in(lang, Some(&ws));
+                print!("{}", summary::text::markdown(&v, summary::text::language(Some(&lang))));
             }
             Ok(0)
         }
@@ -1569,8 +1577,8 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Doctor { fix: true, plan: code, format, lang } => {
             use seogo::mend;
             let ws = workspace()?;
-            let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
-            let show = |v: &serde_json::Value| if format.as_deref() == Some("json") { print(v) } else { print!("{}", mend::fix_text(v, lang.as_deref())) };
+            let lang = read_in(lang, Some(&ws));
+            let show = |v: &serde_json::Value| if format.as_deref() == Some("json") { print(v) } else { print!("{}", mend::fix_text(v, Some(&lang))) };
             let code = match code {
                 Some(c) => c,
                 None => {
@@ -1578,7 +1586,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                     show(&plan);
                     let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
                     match plan["plan"].as_str().filter(|_| person) {
-                        Some(c) if confirm("do this?", "")? => c.to_string(),
+                        Some(c) if confirm(&seogo::setup_text::question(Some(&lang)), "")? => c.to_string(),
                         _ => return Ok(0),
                     }
                 }
@@ -1595,10 +1603,11 @@ fn run(cli: Cli) -> Result<i32, String> {
                 })
                 .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "code": "config", "status": "error", "detail": e}]}));
             if format.as_deref() == Some("text") {
-                let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                let ws = workspace();
+                let lang = read_in(lang, ws.as_ref().ok());
                 // what it cannot find out is in the items
-                let plan = workspace().and_then(|ws| seogo::mend::plan(&ws)).unwrap_or_default();
-                print!("{}", seogo::mend::text(&v, &plan, lang.as_deref()));
+                let plan = ws.and_then(|ws| seogo::mend::plan(&ws)).unwrap_or_default();
+                print!("{}", seogo::mend::text(&v, &plan, Some(&lang)));
             } else {
                 print(&v);
             }
