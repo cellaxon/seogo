@@ -63,6 +63,12 @@ tempfile = "3.27.0"
 # the integration tests build seogo with failure injection
 seogo = { path = ".", features = ["fault-injection"] }
 
+# line numbers in a backtrace, and nothing for a debugger: the whole of it is 14 GB for the
+# test programs of Windows, and half the time of building them. (For a debugger:
+# CARGO_PROFILE_DEV_DEBUG=2.)
+[profile.dev]
+debug = "line-tables-only"
+
 # the tests of `seogo update` hash whole programs
 [profile.dev.package.sha2]
 opt-level = 3
