@@ -66,10 +66,19 @@ First go through [docs/release-checklist.md](docs/release-checklist.md#1-before-
 2. Push only `main` and the release tag by name (`git push origin main`, `git push origin
    v<version>`). Never `--all`, `--mirror` or `--tags`: local review branches and tool
    checkpoint refs must not leave the machine.
+   The release workflow builds the programs and runs all that CI checks on the commit of the
+   tag, at the same time; it publishes when both are done. So nobody has to wait for the CI
+   run of `main` before the tag.
+   When a machine did not come or one job failed, `gh run rerun <run> --failed` does only that
+   job and what comes after it.
 3. After the release workflow finishes, follow the README install steps on a clean Windows,
    macOS and Linux machine once (`install.sh` / `install.ps1`, `seogo --version`,
    `seogo init`, `seogo check`) and verify one artifact with
    `gh attestation verify <file> --repo cellaxon/seogo`.
+
+A pull request that changes `release.yml` or `scripts/package.sh` builds the archives of all
+targets and publishes nothing; so does the workflow when it is started by hand
+(`gh workflow run release.yml --ref <branch>`). `gh run download <run>` gets them.
 
 ## License
 
