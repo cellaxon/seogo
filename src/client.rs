@@ -2,6 +2,7 @@
 //! fetch used by `seogo bundle` (falls back to reading files directly), and
 //! tool calls handed to the running server ([`call`]).
 
+use crate::room_news::{Asked, Found};
 use crate::server::Running;
 use crate::store::Workspace;
 use serde::Deserialize;
@@ -256,6 +257,23 @@ pub const MAX_WAIT: u64 = 86_400;
 /// token ([`proof`]); the token and the request go only to that server, on the
 /// same connection.
 pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller, wait: Duration) -> Result<Reach, String> {
+    call_about(ws, tool, args, from, wait, &[]).map(|(r, _)| r)
+}
+
+/// [`call`], and what the server says of these rooms ([`crate::room_news`]); an older one says nothing.
+pub(crate) fn call_about(
+    ws: &Workspace,
+    tool: &str,
+    args: &Map<String, Value>,
+    from: Caller,
+    wait: Duration,
+    rooms: &[Asked],
+) -> Result<(Reach, Vec<Found>), String> {
+    let mut found = Vec::new();
+    send(ws, tool, args, from, wait, rooms, &mut found).map(|r| (r, found))
+}
+
+fn send(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller, wait: Duration, rooms: &[Asked], found: &mut Vec<Found>) -> Result<Reach, String> {
     let until = Instant::now() + wait;
     let hint = |command: &'static str, stdio: &'static str| if from == Caller::Stdio { stdio } else { command };
     let restart = hint(RESTART, "restart the HTTP server of this workspace, so that it has the current version and token, then send the request again");
@@ -285,7 +303,10 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller,
     }
     let source = if from == Caller::MemoryAdd { "cli" } else { "" };
     let client = if from == Caller::Stdio { "stdio" } else { "cli" };
-    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source, "client": client});
+    let mut body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source, "client": client});
+    if !rooms.is_empty() {
+        body["rooms"] = json!(rooms);
+    }
     let body = body.to_string();
     if body.len() > crate::server::MAX_BODY {
         let why = format!("the request is {} bytes; the server takes at most {}", body.len(), crate::server::MAX_BODY);
@@ -301,11 +322,14 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller,
     };
     Ok(match status {
         200 => match serde_json::from_str::<Value>(&body) {
-            Ok(v) if v["text"].is_string() => Reach::Answer {
-                version: v["seogo"].as_str().unwrap_or("?").into(),
-                is_error: v["is_error"] == true,
-                text: v["text"].as_str().unwrap_or_default().into(),
-            },
+            Ok(mut v) if v["text"].is_string() => {
+                *found = serde_json::from_value(v["rooms"].take()).unwrap_or_default();
+                Reach::Answer {
+                    version: v["seogo"].as_str().unwrap_or("?").into(),
+                    is_error: v["is_error"] == true,
+                    text: v["text"].as_str().unwrap_or_default().into(),
+                }
+            }
             _ => Reach::Silent { sent: true, why: "the answer could not be read".into() },
         },
         412 => Reach::Refused {

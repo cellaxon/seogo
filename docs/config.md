@@ -432,6 +432,14 @@ Without `ids`, `for` and `pick` there are only basics.
   they come again and the card says so. `have=["0002"]` leaves out the texts of that person; those have no code. A text without the
   room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
   use `have` after a summary.
+- **A room that is open hears that its rules changed.** When the document, the rules or the short lines about the personas of a room
+  are another text than this conversation got, the next answer of any seogo tool says so once: `room_changed`, a field of a JSON answer or a last line of a text. It names
+  the call that brings the new text. An answer that failed does not have it; the next one does. So it is also in the conversation that changed the rule itself, and when a
+  helper AI uses the connection of the conversation, the helper may be the one that hears it. It does not reach:
+  - a conversation that calls no tool;
+  - one that was open while the server was restarted. It has to connect again, and then knows nothing of before;
+  - a program that uses MCP without sessions (its version 2026-07-28);
+  - changes in the persona's own files (`PROFILE.md` and others): the code is not about those.
 - **A bundle without a card** (`layout = "plain"`, or members who are not people) gives everybody's texts, whatever `for` says:
   nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.

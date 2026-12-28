@@ -59,6 +59,8 @@ pub struct Seogo {
     accept: std::time::Duration,
     /// Set in a stdio server that hands its calls to the HTTP server.
     forward: Option<Arc<Forward>>,
+    /// The rooms that this session got ([`crate::room_news`]).
+    rooms: crate::room_news::News,
 }
 
 /// How a stdio server hands calls to the HTTP server of its workspace. It looks
@@ -81,7 +83,7 @@ impl Forward {
 /// What came of handing a call on.
 enum Handed {
     /// The HTTP server answered (and logged the call).
-    Answer(rmcp::model::CallToolResponse),
+    Answer(rmcp::model::CallToolResponse, Vec<crate::room_news::Found>),
     /// It did not: the error for a write.
     Failed(rmcp::model::CallToolResponse),
     /// This server runs the call itself.
@@ -95,7 +97,18 @@ impl Seogo {
 
     /// `hooks`: commands from the per-PC local config (never from the repository).
     pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
-        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", client: None, source: "mcp", accept: crate::accept::LIMIT, forward: None }
+        Seogo {
+            ws,
+            hooks,
+            tool_router: Self::tool_router(),
+            log: None,
+            via: "stdio",
+            client: None,
+            source: "mcp",
+            accept: crate::accept::LIMIT,
+            forward: None,
+            rooms: Default::default(),
+        }
     }
 
     /// Log every tool call to `log` (servers and `seogo call` do; tests choose).
@@ -1085,9 +1098,14 @@ impl Seogo {
         #[cfg(debug_assertions)]
         let wait = std::env::var("SEOGO_TEST_FORWARD_SECS").ok().and_then(|s| s.parse().ok()).map_or(wait, std::time::Duration::from_secs);
         let (ws, name, sent_args) = (self.ws.clone(), tool.clone(), args.clone());
-        let reach = tokio::task::spawn_blocking(move || client::call(&ws, &name, &sent_args, client::Caller::Stdio, wait)).await;
+        let rooms = self.rooms.rooms(crate::room_news::asked(request));
+        let reach = tokio::task::spawn_blocking(move || client::call_about(&ws, &name, &sent_args, client::Caller::Stdio, wait, &rooms)).await;
         let failed = |text: String| Handed::Failed(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(text)]).into());
-        match reach.unwrap_or_else(|e| Ok(Reach::Silent { sent: true, why: e.to_string() })) {
+        let (reach, found) = match reach.unwrap_or_else(|e| Ok((Reach::Silent { sent: true, why: e.to_string() }, Vec::new()))) {
+            Ok((r, found)) => (Ok(r), found),
+            Err(e) => (Err(e), Vec::new()),
+        };
+        match reach {
             Ok(Reach::NoServer) => {
                 silent(None);
                 Handed::Here
@@ -1102,7 +1120,7 @@ impl Seogo {
                     text = v.to_string();
                 }
                 let content = vec![rmcp::model::ContentBlock::text(text)];
-                Handed::Answer(if is_error { rmcp::model::CallToolResult::error(content) } else { rmcp::model::CallToolResult::success(content) }.into())
+                Handed::Answer(if is_error { rmcp::model::CallToolResult::error(content) } else { rmcp::model::CallToolResult::success(content) }.into(), found)
             }
             Ok(Reach::Refused { why, hint, .. }) if writes => failed(client::refused(&why, hint)),
             Ok(Reach::Silent { sent, why }) if writes => {
@@ -1317,20 +1335,22 @@ impl Seogo {
             Err(e) => Ok(tool_error(&format!("{name}: {e}"))),
         }
     }
-}
 
-#[tool_handler(router = self.tool_router)]
-impl ServerHandler for Seogo {
     /// Run the tool ([`Seogo::run_tool`]) and log the call when logging is on.
-    async fn call_tool(
+    /// `found`: what the server says of the rooms of this session, when that one ran it.
+    async fn call_and_log(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        found: &mut Option<Vec<crate::room_news::Found>>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let start = std::time::Instant::now();
         let ts = crate::util::now_rfc3339();
         let failed = match self.hand_on(&request).await {
-            Handed::Answer(r) => return Ok(r),
+            Handed::Answer(r, of_rooms) => {
+                *found = Some(of_rooms);
+                return Ok(r);
+            }
             Handed::Failed(r) => Some(r),
             Handed::Here => None,
         };
@@ -1406,6 +1426,20 @@ impl ServerHandler for Seogo {
         // file work stays off the async threads
         log.write_later(entry);
         r
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Seogo {
+    /// A call of an MCP client: its answer, and whether a room it has is another one now.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let (asked, mut found) = (crate::room_news::asked(&request), None);
+        let r = self.call_and_log(request, context, &mut found).await?;
+        Ok(self.rooms.with(&self.ws, self.forward.is_some(), asked, found, r).await)
     }
 
     async fn list_tools(

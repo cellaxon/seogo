@@ -63,6 +63,7 @@ pub mod rename;
 pub mod requests;
 pub mod resolve;
 pub mod resources;
+mod room_news;
 pub mod runs;
 pub mod saver;
 pub mod schedule;
