@@ -988,11 +988,14 @@ fn a_panic_while_saving_loses_nothing_and_is_said() {
         wait_for("the failure", || {
             let r = s.flush(&ws, Duration::from_secs(1));
             assert!(r["ok"] == false, "{point}: {r}");
-            r["error"].as_str().unwrap().contains("made up at")
+            r["error"].as_str().unwrap().contains("internal error in seogo")
         });
         assert!(s.warning().is_some_and(|w| w.contains("internal error in seogo") && w.contains("They are safe")), "{point}: {:?}", s.warning());
         let v = s.status(root);
-        assert!(v["state"] == "failing" && v["last_error"].as_str().unwrap().contains(point), "{v}");
+        assert!(v["state"] == "failing" && v["last_error"].as_str().unwrap().contains("internal error in seogo"), "{v}");
+        // what a panic says may have some of the text of a write in it
+        let said = format!("{:?} {v} {}", s.warning(), s.flush(&ws, Duration::from_millis(100)));
+        assert!(!said.contains("made up") && !said.contains(".rs"), "{said}");
         // the log still takes others
         s.accept(s.number(), write("3", vec![put("3.md", None, "3")])).unwrap();
         on.store(false, Ordering::SeqCst);
@@ -1034,6 +1037,191 @@ fn a_panic_while_accepting_is_not_the_end_of_accepting() {
         assert_eq!((text(root, "1.md").is_some(), text(root, "2.md").is_some(), text(root, "3.md").is_some()), (true, counts, true), "{point}");
         s.stop(&ws, PATIENCE);
         assert!(accept_place::mark(root).unwrap().is_none(), "{point}");
+    }
+}
+
+/// Runs `f` on the thread that accepts, once, before the write is in the log.
+fn there(f: impl Fn() + Send + 'static) -> Option<saver::Rest> {
+    let done = AtomicBool::new(false);
+    Some(Box::new(move |_: &str| {
+        // (it is asked for each file that changed)
+        if !done.swap(true, Ordering::SeqCst) {
+            f();
+        }
+        false
+    }))
+}
+
+/// The log of answered writes has one owner, also while it is read again after an error: another process
+/// that took it then would save the writes and take the mark away, and what is accepted next would be
+/// where nobody looks for it.
+#[test]
+fn nobody_else_gets_the_log_while_it_is_read_again() {
+    common::isolate_state();
+    for point in ["log_synced", "log_sync", "log_undo"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("1", vec![put("1.md", None, "1"), line("1")])).unwrap();
+        let bad = there(move || match point {
+            "log_synced" => fault::on(point, || panic!("made up")),
+            "log_sync" => fault::set(point),
+            _ => ["log_sync", point].into_iter().for_each(fault::set),
+        });
+        let r = s.accept_with(0, write("2", vec![put("2.md", None, "2"), line("2")]), bad);
+        assert_eq!(matches!(r, Err(No::Unknown(_))), point != "log_sync", "{point}: {r:?}");
+        let lock = std::fs::OpenOptions::new().write(true).open(s.mark.log.join("owner.lock")).unwrap();
+        for _ in 0..30 {
+            assert!(lock.try_lock().is_err(), "{point}: the log is free");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(lock);
+        // another process
+        let r = saver::settle(&open(root), Duration::from_millis(200));
+        assert!(r.is_err(), "{point}: {r:?}");
+        wait_for("the log", || s.accept(s.number(), write("3", vec![put("3.md", None, "3"), line("3")])).is_ok());
+        assert!(accept_place::mark(root).unwrap().is_some(), "{point}: nobody would look for it");
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        let all = if point == "log_sync" { "1\n3\n" } else { "1\n2\n3\n" };
+        assert_eq!(text(root, LIST).unwrap(), all, "{point}");
+        s.stop(&ws, PATIENCE);
+        assert!(accept_place::mark(root).unwrap().is_none(), "{point}");
+    }
+}
+
+/// Whoever wants everything saved is not told so while nobody knows what is in the log.
+#[test]
+fn all_is_saved_only_when_the_log_was_read_again() {
+    common::isolate_state();
+    for stop in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        let r = s.accept_with(0, write("2", vec![put("2.md", None, "2")]), there(|| fault::on("log_synced", || panic!("made up"))));
+        assert!(matches!(r, Err(No::Unknown(_))), "{r:?}");
+        let r = if stop { saver::flush_command(&ws, true, false).unwrap() } else { saver::settle(&ws, PATIENCE).unwrap().expect("something may wait") };
+        assert!(r["ok"] == true && r["saved"] == 1 && r["left"] == 0, "{r}");
+        assert_eq!((text(root, "2.md").is_some(), accept_place::mark(root).unwrap().is_none()), (true, stop));
+        s.stop(&ws, PATIENCE);
+    }
+}
+
+/// Nor when reading it again was over so fast that whoever waits did not see it.
+#[test]
+fn a_write_that_was_unknown_for_a_moment_is_saved_too() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let ((at, held), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let hold = std::sync::Mutex::new(Some((at, wait)));
+    let bad = there(move || {
+        let (at, wait) = hold.lock().unwrap().take().unwrap();
+        fault::on("log_synced", move || {
+            at.send(()).unwrap();
+            let _ = wait.recv();
+            panic!("made up")
+        });
+    });
+    let (saver, ws) = (&s, &ws);
+    // (`go` ends with this, so that a failure does not wait for ever)
+    std::thread::scope(move |t| {
+        let sent = t.spawn(move || saver.accept_with(0, write("2", vec![put("2.md", None, "2")]), bad));
+        held.recv().unwrap();
+        let stop = t.spawn(move || saver::flush_command(ws, true, false).unwrap());
+        wait_for("the end of accepting", || !saver.accepting());
+        // the next one has the log read again at once
+        let next = t.spawn(move || saver.accept(saver.number(), write("3", vec![put("3.md", None, "3")])));
+        std::thread::sleep(Duration::from_millis(200));
+        go.send(()).unwrap();
+        assert!(matches!(sent.join().unwrap(), Err(No::Unknown(_))));
+        assert!(next.join().unwrap().is_err());
+        let r = stop.join().unwrap();
+        assert!(r["ok"] == true && r["saved"] == 1 && text(root, "2.md").is_some(), "{r}");
+    });
+    assert!(accept_place::mark(root).unwrap().is_none());
+    s.stop(ws, PATIENCE);
+}
+
+/// A log that cannot be read again for some time is tried less and less often, for each try writes what it
+/// found once more; whoever asks for a flush has it tried at once. Until then nobody hears that all is saved.
+#[test]
+fn a_log_that_cannot_be_read_again_does_not_grow_and_is_said() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let on = Arc::new(AtomicBool::new(true));
+    let bug = on.clone();
+    let begun = Instant::now();
+    let bad = there(move || {
+        breaks("log_again", bug.clone());
+        fault::on("log_synced", || panic!("made up"));
+    });
+    let r = s.accept_with(0, write("2", vec![put("2.md", None, "2")]), bad);
+    assert!(matches!(r, Err(No::Unknown(_))), "{r:?}");
+    let written = || {
+        let all = std::fs::read_dir(&s.mark.log).unwrap().filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok()).collect::<String>();
+        all.matches("\"kind\":\"accept\",\"op\":\"2\"").count()
+    };
+    std::thread::sleep(Duration::from_millis(4500));
+    let n = written();
+    let most = 1 + [1, 2, 4, 8, 16, 32].iter().filter(|t| begun.elapsed() >= Duration::from_secs(**t)).count();
+    assert!((2..=most).contains(&n), "{n} times, {most} at most");
+    for r in [s.flush(&ws, Duration::from_millis(300)), saver::settle(&ws, Duration::from_millis(300)).unwrap().expect("something may wait")] {
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("internal error in seogo")), "{r}");
+    }
+    on.store(false, Ordering::SeqCst);
+    let begun = Instant::now();
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == true && text(root, "2.md").is_some() && begun.elapsed() < Duration::from_secs(6), "{:?} {r}", begun.elapsed());
+    assert_eq!((s.warning(), &s.status(root)["state"]), (None, &json!("ok")));
+    s.stop(&ws, PATIENCE);
+    assert!(accept_place::mark(root).unwrap().is_none());
+}
+
+/// A write is done when its files and the log say so, whatever comes of what is done after it.
+#[test]
+fn a_panic_after_a_write_was_saved_is_no_failure_of_it() {
+    common::isolate_state();
+    for aside in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+        // (on the thread that saves)
+        s.when_saved("1", || {
+            fault::on("save_aside", || panic!("made up"));
+            panic!("made up")
+        });
+        let r = s.flush(&ws, PATIENCE);
+        assert!(r["ok"] == true && r["left"] == 0, "{r}");
+        s.accept(s.number(), write("2", vec![put("2.md", None, "2")])).unwrap();
+        if aside {
+            std::fs::write(root.join("2.md"), "of somebody else").unwrap();
+        } else {
+            s.when_saved("2", || {
+                fault::on("save_noted", || panic!("made up"));
+                panic!("made up")
+            });
+        }
+        let r = s.flush(&ws, PATIENCE);
+        assert!(r["ok"] == true && r["left"] == 0 && r["conflicts"] == u64::from(aside), "{r}");
+        s.stop(&ws, PATIENCE);
+        // (its threads are gone: nothing is noted any more)
+        assert_eq!((s.warning(), &s.status(root)["state"]), (None, &json!(if aside { "conflict" } else { "ok" })));
+        assert_eq!(text(root, "2.md").unwrap(), if aside { "of somebody else" } else { "2" });
     }
 }
 

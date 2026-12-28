@@ -15,7 +15,7 @@ No format changes, no new setting, and 0.6.2 reads every folder.
 ### Everything
 
 - **Enter at a question of `seogo init` no longer drops what was chosen before.** Whoever chose a bot and then pressed Enter at the question for the language ended without a connection, and nothing said so. Enter now takes the
-  usual answer, which is shown: the language of the folder, the first room. A question also takes the word of an answer in place of its number, a name for the panel can be typed at once, and what is not taken is told why.
+  usual answer, which is shown: the language of the folder, the first room. A question also takes the word of an answer in place of its number, and what is not taken is told why.
   A line says that seogo waits for the server, and "Next:" and the notes at the end are in the language of the rest.
 - **On Windows the installer downloads much faster.** Windows PowerShell draws a progress bar that makes the download many times slower; the script leaves it out. The window that ran it keeps its own setting.
 - **The weekly look is quiet in a folder in which nobody wrote yet,** new or just cloned: `seogo summary --needs-look` ends with 3 there, and no agent starts. A log that is lost or cannot be read is still something to look at
@@ -23,8 +23,10 @@ No format changes, no new setting, and 0.6.2 reads every folder.
 - **`seogo doctor` and `seogo summary` speak the language of the folder,** as `seogo init` and `seogo setup` do. `--lang` and `SEOGO_LANG` come first, as before.
 - With writes that are answered first:
   - An error inside seogo (a bug) could end the thread that saves, without a word: what was answered was safe in the log, but got into the files only after a restart. Now it is tried again, all other writes are saved, and the
-    answers of the next writes, the state of the server and `seogo doctor` say what is wrong. `seogo doctor` also says when the running server cannot save for another reason.
+    answers of the next writes, the state of the server and `seogo doctor` say that there was one. `seogo doctor` also says when the running server cannot save for another reason.
   - `seogo flush --stop` and `seogo setup --apply --answer-first off` could say that nothing waits while a write was just being accepted. They wait for it.
+  - After an error the log of these writes is read again. For that moment another command could take it, and a write that was answered next could stay in the log unseen when the server then started without this setting; and
+    `seogo flush` could say that all is saved. Now the server keeps the log, and `seogo flush` waits, or says that it is not known.
   - A command that read a list (`file_read`) in the moment the server saved it could show a new line twice. A write that waited in vain says how long it did, and gives up in its own time.
 - **`seogo sync` starts fewer git commands** (about a fifth less): it asks only once where the repository is.
 - `seogo doctor`, `export` and `pack export` say it when git cannot tell which memories it leaves out. They were silent.

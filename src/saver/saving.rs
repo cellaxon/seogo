@@ -244,6 +244,10 @@ impl Saver {
     fn troubled(&self, group: &[Arc<Accept>], path: String, error: String, git: bool, open: bool) -> bool {
         let now = Instant::now();
         let mut s = self.state();
+        if s.queue.is_empty() {
+            // it came after the last one was saved: nothing is held up
+            return false;
+        }
         let key = group.first().map(|w| w.op.clone()).unwrap_or_default();
         let t = s.trouble.entry(key).or_insert(Trouble {
             tries: 0,
@@ -509,9 +513,14 @@ impl Saver {
         self.to.send(Msg::Note { entry, reply }).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?.map_err(Failed::All)?;
         ws.saved(&ops);
+        // the writes are done, whatever comes of this and of what waits for them below: an error in it
+        // is on stderr
         if aside {
-            ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
-            tell(ws, done);
+            let _ = caught(|| {
+                fault::run("save_aside");
+                ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
+                tell(ws, done);
+            });
         }
         let mut s = self.state();
         s.aside += if aside { ops.len() } else { 0 };
@@ -525,9 +534,13 @@ impl Saver {
             keep
         });
         s.bytes -= gone;
+        if s.queue.is_empty() {
+            // also what was in the way of all: the last one got past it
+            s.trouble.clear();
+        }
         let then: Vec<_> = ops.iter().filter_map(|o| s.then.remove(*o)).filter(|_| !aside).collect();
         drop(s);
-        then.into_iter().for_each(|f| f());
+        then.into_iter().for_each(|f| _ = caught(f));
         self.changed.notify_all();
         Ok(())
     }

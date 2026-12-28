@@ -64,6 +64,9 @@ pub(super) fn part() -> Duration {
     SAID_AFTER
 }
 
+/// [`Further::upto`] while it is not known which writes the log has, or may soon not be: all of them.
+pub(super) const UNSURE: u64 = u64::MAX;
+
 /// A flush that goes on after its first part, which does not begin to count again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Further {
@@ -169,7 +172,8 @@ pub fn settle(ws: &Workspace, patience: Duration) -> Result<Option<Value>, Strin
 
 fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<Value>, String> {
     if let Some(s) = ws.saver() {
-        return Ok((stop || !s.state().queue.is_empty()).then(|| flush_here(ws, patience, stop, None)));
+        let waits = |s: &super::State| s.unsure || !s.queue.is_empty();
+        return Ok((stop || waits(&s.state())).then(|| flush_here(ws, patience, stop, None)));
     }
     let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
     let wait = if patience < PATIENCE { patience } else { FLUSH_WAIT };
@@ -270,7 +274,7 @@ pub(crate) fn flush_here(ws: &Workspace, patience: Duration, stop: bool, part_of
     }
     if stop
         && r["ok"] == true
-        && let Err(e) = s.unmark(ws)
+        && let Err(e) = s.unmark(ws).and_then(|gone| if gone { Ok(()) } else { Err("the log of answered writes is still in use; run this again".into()) })
     {
         (r["ok"], r["error"]) = (json!(false), json!(e));
     }

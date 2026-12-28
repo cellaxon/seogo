@@ -42,7 +42,7 @@ use crate::{requests, util, writer};
 use draft::{Text, lists_of};
 pub use flush::{FLUSH, conflicts, conflicts_dir, doctor_items, flush_command, holds_back_push, settle};
 pub(crate) use flush::{Further, damaged_note, flush_here, for_agent, health, kept_targets, late_after, log_folder};
-use flush::{in_parts, part};
+use flush::{UNSURE, in_parts, part};
 use lost::lost_by_power_failure;
 pub(crate) use lost::{Known, not_in_files};
 use serde_json::{Value, json};
@@ -178,6 +178,8 @@ enum Msg {
     },
     /// A round of saving is over.
     Sweep,
+    /// Try now to read the log again, if that has to be done.
+    Look,
     Stop,
 }
 
@@ -270,6 +272,8 @@ struct State {
     asked: BTreeSet<String>,
     /// The log may have writes this process does not know, until it is read again.
     unsure: bool,
+    /// How often it was read again.
+    reread: u64,
     /// The last error of the log, until it works again.
     log_error: Option<String>,
 }
@@ -597,23 +601,42 @@ impl Saver {
     }
 
     fn accept_loop(&self, ws: &Workspace, log: Log, inbox: &Receiver<Msg>) {
+        // until this thread ends nobody else takes the log, also not while it is read again
+        let owner = log.owner();
         let mut log = Some(log);
+        // how often reading it again failed, and when it did last
+        let (mut fails, mut last) = (0, Instant::now());
         loop {
-            let first = match inbox.recv_timeout(if log.is_none() { Duration::from_secs(1) } else { Duration::from_secs(3600) }) {
+            let wait = match log {
+                Some(_) => Duration::from_secs(3600),
+                None => pause(fails).saturating_sub(last.elapsed()),
+            };
+            let first = match inbox.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let mut stop = matches!(first, Some(Msg::Stop));
-            let r = caught(|| self.turn(ws, &mut log, first, inbox, &mut stop));
+            // the first time at once when somebody writes; then each try writes what it found once more
+            let again = log.is_none() && (fails == 0 || matches!(first, Some(Msg::Look)) || last.elapsed() >= pause(fails));
+            let r = caught(|| {
+                if again {
+                    log = self.reopen(ws, &owner);
+                }
+                self.turn(ws, &mut log, first, inbox, &mut stop);
+            });
             if let Err(e) = r {
                 // whoever sent one of these hears that the outcome is not known. The log is
                 // read again, which finds out
-                {
-                    let mut s = self.state();
-                    s.shown = s.given;
-                }
                 self.failed(&mut log, Refused::Unknown(e));
+                let mut s = self.state();
+                s.shown = s.given;
+            }
+            match log {
+                Some(_) => fails = 0,
+                None if again => (fails, last) = (fails + 1, Instant::now()),
+                None if fails == 0 => last = Instant::now(),
+                None => {}
             }
             if stop {
                 return;
@@ -623,9 +646,6 @@ impl Saver {
 
     /// What came in, in one go.
     fn turn(&self, ws: &Workspace, log: &mut Option<Log>, first: Option<Msg>, inbox: &Receiver<Msg>, stop: &mut bool) {
-        if log.is_none() {
-            *log = self.reopen(ws);
-        }
         let mut writes = Vec::new();
         for m in first.into_iter().chain(inbox.try_iter()) {
             match m {
@@ -643,6 +663,7 @@ impl Saver {
                         eprintln!("seogo: accept log: {e}");
                     }
                 }
+                Msg::Look => {}
                 Msg::Stop => *stop = true,
             }
         }
@@ -726,22 +747,27 @@ impl Saver {
     /// opened again, which finds out.
     fn failed(&self, log: &mut Option<Log>, e: Refused) -> String {
         let (Refused::Clean(text) | Refused::Unknown(text)) = &e;
+        let mut s = self.state();
         if matches!(e, Refused::Unknown(_)) {
             *log = None;
-            self.state().unsure = true;
+            s.unsure = true;
+        } else if s.unsure && s.log_error.is_some() {
+            // it is closed, and why is known already
+            return text.clone();
         }
-        self.state().log_error = Some(text.clone());
+        s.log_error = Some(text.clone());
         text.clone()
     }
 
-    fn reopen(&self, ws: &Workspace) -> Option<Log> {
-        let (mut log, contents) = Log::open(&self.mark.log, &ws.root, true, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
+    fn reopen(&self, ws: &Workspace, owner: &Arc<txn::Locked>) -> Option<Log> {
+        let (mut log, contents) = Log::open_again(&self.mark.log, &ws.root, owner).map_err(|e| self.state().log_error = Some(e)).ok()?;
         let known: HashSet<String> = self.state().queue.values().map(|i| i.write.op.clone()).collect();
         let new: Vec<Accept> = contents.writes.into_iter().filter(|w| w.done.is_none() && !known.contains(&w.write.op)).map(|w| w.write).collect();
         if let Err(Refused::Clean(e) | Refused::Unknown(e)) = log.again(&new) {
             self.state().log_error = Some(e);
             return None;
         }
+        fault::run("log_again");
         let mut s = self.state();
         // whoever sent these was told that the outcome is not known: it is now
         for w in new {
@@ -750,7 +776,9 @@ impl Saver {
             let seq = add(&mut s, n, Arc::new(w), ws);
             let _ = self.index.send(seq);
         }
-        (s.log_error, s.unsure) = (None, false);
+        (s.log_error, s.unsure, s.reread) = (None, false, s.reread + 1);
+        drop(s);
+        self.changed.notify_all();
         Some(log)
     }
 }
@@ -799,31 +827,38 @@ impl Saver {
         let ago = |d: Option<Duration>| d.and_then(|d| part.checked_sub(d)).unwrap_or(part);
         let (begun, mut wrote) = (ago(goes_on.map(|f| f.begun)), ago(goes_on.map(|f| f.wrote)));
         let mut s = self.state();
-        let upto = goes_on.map_or(s.given, |f| f.upto);
+        // while the log has to be read again nobody knows which writes wait: then all that it has
+        let mut upto = goes_on.map(|f| f.upto).filter(|n| *n != UNSURE).unwrap_or(s.given);
+        let (mut unsure, mut reread) = (s.unsure, s.reread);
         s.now = s.now.max(upto.min(s.given));
         if goes_on.is_none() {
             // whoever asks may have removed the reason of a failure: it is tried now.
             // What failed before does not count for this one, but still for the others
             s.trouble.values_mut().for_each(|t| (t.tries, t.next) = (0, begun));
+            if unsure {
+                let _ = self.to.send(Msg::Look);
+            }
         }
         self.changed.notify_all();
         // also one that has its place and is just on its way into the log
-        let left = |s: &State| s.queue.range(..=upto).count() + upto.min(s.given).saturating_sub(s.shown) as usize;
-        let all = left(&s);
+        // (while the log has to be read again it is not known of those whether they count)
+        let on_way = |s: &State, upto: u64| if s.unsure { 0 } else { upto.min(s.given).saturating_sub(s.shown) as usize };
+        let left = |s: &State, upto: u64| s.queue.range(..=upto).count() + on_way(s, upto);
+        let mut all = left(&s, upto);
         let mut now = all;
         let mut going = false;
         let before = goes_on.map_or(s.aside, |f| f.aside.min(s.aside));
         // how long something is in the way for this flush, not for one before it
         let lasts = |t: &Trouble| t.since.max(begun).elapsed();
         // what is in the way of all writes, or of one that this is about
-        let mine = |s: &State, op: &str| op.is_empty() || s.queue.range(..=upto).any(|(_, i)| i.write.op == op);
+        let mine = |s: &State, upto: u64, op: &str| op.is_empty() || s.queue.range(..=upto).any(|(_, i)| i.write.op == op);
         let still = |s: &State, wrote: Instant| {
             // files do not count when saving fails again and again, or this would never end
             let fails = s.trouble.get("").is_some_and(|t| t.failures(begun) >= FAILURES);
             let last = if fails { wrote } else { wrote.max(*lock(&self.synced)) };
             last.max(begun).elapsed() < patience
         };
-        while now > 0 && !s.stopping && !s.over && still(&s, wrote) && until.is_none_or(|u| Instant::now() < u) {
+        while (now > 0 || unsure) && !s.stopping && !s.over && still(&s, wrote) && until.is_none_or(|u| Instant::now() < u) {
             if most.is_some_and(|m| part.elapsed() >= m) {
                 going = true;
                 break;
@@ -841,29 +876,48 @@ impl Saver {
             } else if s.tried >= upto {
                 // everything left of this flush has failed again and again, for 7 s at
                 // least: others that begin have it tried more often
-                let mut of = s.trouble.iter().filter(|(op, _)| mine(&s, op)).peekable();
+                let mut of = s.trouble.iter().filter(|(op, _)| mine(&s, upto, op)).peekable();
                 if of.peek().is_some() && of.all(|(_, t)| lasts(t) > Duration::from_secs(7) && (t.open || t.failures(begun) >= 4)) {
                     break;
                 }
             }
+            let coming = on_way(&s, upto);
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
-            let n = left(&s);
+            if !unsure && (s.unsure || s.reread != reread) {
+                (all, now) = (all.saturating_sub(coming), now.saturating_sub(coming));
+            }
+            // (it can be over before this looks)
+            if s.reread != reread {
+                reread = s.reread;
+                let before = left(&s, upto);
+                upto = s.given;
+                s.now = s.now.max(upto);
+                let new = left(&s, upto) - before;
+                (all, now, wrote) = (all + new, now + new, Instant::now());
+                self.changed.notify_all();
+            }
+            unsure = s.unsure;
+            let n = left(&s, upto);
             if n < now {
                 (now, wrote) = (n, Instant::now());
             }
         }
-        going &= now > 0;
-        let failed: Vec<Value> = s.trouble.iter().filter(|(op, _)| mine(&s, op)).map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
+        going &= now > 0 || unsure;
+        let failed: Vec<Value> =
+            s.trouble.iter().filter(|(op, _)| mine(&s, upto, op)).map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
         let (aside, kept) = (s.aside, s.aside - before);
+        let all_later = unsure || on_way(&s, upto) > 0;
+        let unknown = unsure.then(|| s.log_error.clone().unwrap_or_default());
         drop(s);
-        let mut out = json!({"ok": now == 0, "saved": all - now, "left": now});
+        let mut out = json!({"ok": now == 0 && !unsure, "saved": all - now, "left": now});
         if kept > 0 {
             // they are done, but not in the files
             out["saved"] = json!((all - now).saturating_sub(kept));
             out["set_aside"] = json!(kept);
         }
         if going {
-            (out["going"], out["upto"], out["wrote_ms"], out["aside"]) = (json!(true), json!(upto), json!(wrote.elapsed().as_millis() as u64), json!(aside));
+            (out["going"], out["upto"], out["wrote_ms"], out["aside"]) =
+                (json!(true), json!(if all_later { UNSURE } else { upto }), json!(wrote.elapsed().as_millis() as u64), json!(aside));
             return out;
         }
         out["conflicts"] = json!(conflicts(&ws.root).len());
@@ -871,6 +925,9 @@ impl Saver {
             let why = failed.first().map_or("it takes too long".into(), |f| util::value_str(&f["error"]));
             out["failed"] = json!(failed);
             out["error"] = json!(format!("{now} answered write(s) are not in the files yet: {why}. They are safe in {}", util::display_path(&self.mark.log)));
+        } else if let Some(why) = unknown {
+            let log = util::display_path(&self.mark.log);
+            out["error"] = json!(format!("it is not known whether an answered write waits in {log}, which has to be read again after an error: {why}"));
         }
         out
     }
@@ -918,15 +975,15 @@ impl Saver {
         self.changed.notify_all();
     }
 
-    /// Take the mark away when nothing is accepted any more and nothing waits.
-    fn unmark(&self, ws: &Workspace) -> Result<(), String> {
+    /// Take the mark away when nothing is accepted any more and nothing waits. False: it stays.
+    fn unmark(&self, ws: &Workspace) -> Result<bool, String> {
         let held = writer::hold(&ws.root, LOCK_WAIT)?;
         let s = self.state();
         // one that is on its way into the log has a number and is not shown yet
         if s.accepting || !s.queue.is_empty() || s.given != s.shown || s.unsure {
-            return Ok(());
+            return Ok(false);
         }
-        accept_place::clear_mark(&ws.root, &held)
+        accept_place::clear_mark(&ws.root, &held).map(|_| true)
     }
 
     /// Accept nothing more; the writes that wait are still saved.
@@ -990,13 +1047,15 @@ fn append(log: &mut Option<Log>, entries: &[Entry]) -> Result<(), Refused> {
     log.as_mut().map_or_else(|| Err(Refused::Clean("the log of accepted writes is closed".into())), |l| l.append(entries))
 }
 
-/// A panic is a bug, but the threads go on after it: nobody else saves what was answered. Where it
-/// was is in the log of the server by then.
+/// How long to wait before the log is read again after an error; `fails`: how often that failed.
+fn pause(fails: u32) -> Duration {
+    Duration::from_secs((1 << fails.saturating_sub(1).min(6)).min(60))
+}
+
+/// A panic is a bug, but the threads go on after it: nobody else saves what was answered. Its text is
+/// on stderr by then, and in no answer: it may have some of what was written in it.
 fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| {
-        let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|t| t.to_string()));
-        format!("{BROKEN} ({}). Its log says where. Restart the server when this does not pass", what.as_deref().unwrap_or("a panic"))
-    })
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| format!("{BROKEN}. Restart the server when this does not pass"))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
