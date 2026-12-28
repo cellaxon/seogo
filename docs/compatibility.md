@@ -174,6 +174,10 @@ answers `invalid_argument` (unknown field).
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
 
+### Going back to 0.6.2
+
+`seogo update --back`, or install 0.6.2 and restart the servers. The formats are the same, and nothing has to be undone.
+
 ### Going back from 0.6.2 to 0.6.1
 
 In this order, with 0.6.2 still installed for the first two:

@@ -2,6 +2,35 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+The first steps lose nothing on the way, a new folder is quiet, and answered writes go on after an error inside seogo.
+No format changes, no new setting, and 0.6.2 reads every folder.
+
+### Changes to make
+
+- **A script that looks for the sentence of an error or of `seogo doctor`** has to look for "computer" where it said "PC". The names of the checks (`PC name`, `other PCs`), JSON keys, options and error codes stay.
+- **A script that reads the text of `seogo doctor --format text` or `seogo summary`** gets it in the language of the folder now, unless it says `--lang` or sets `SEOGO_LANG`. JSON stays as it is.
+
+### Everything
+
+- **Enter at a question of `seogo init` no longer drops what was chosen before.** Whoever chose a bot and then pressed Enter at the question for the language ended without a connection, and nothing said so. Enter now takes the
+  usual answer, which is shown: the language of the folder, the first room. A question also takes the word of an answer in place of its number, a name for the panel can be typed at once, and what is not taken is told why.
+  A line says that seogo waits for the server, and "Next:" and the notes at the end are in the language of the rest.
+- **On Windows the installer downloads much faster.** Windows PowerShell draws a progress bar that makes the download many times slower; the script leaves it out. The window that ran it keeps its own setting.
+- **The weekly look is quiet in a folder in which nobody wrote yet,** new or just cloned: `seogo summary --needs-look` ends with 3 there, and no agent starts. A log that is lost or cannot be read is still something to look at
+  ([more](docs/clients/scheduling.md#once-a-week-what-somebody-should-look-at)). The plan of `seogo setup --weekly on` now says first on which day, when and where, and with which commands to stop or move it.
+- **`seogo doctor` and `seogo summary` speak the language of the folder,** as `seogo init` and `seogo setup` do. `--lang` and `SEOGO_LANG` come first, as before.
+- With writes that are answered first:
+  - An error inside seogo (a bug) could end the thread that saves, without a word: what was answered was safe in the log, but got into the files only after a restart. Now it is tried again, all other writes are saved, and the
+    answers of the next writes, the state of the server and `seogo doctor` say what is wrong. `seogo doctor` also says when the running server cannot save for another reason.
+  - `seogo flush --stop` and `seogo setup --apply --answer-first off` could say that nothing waits while a write was just being accepted. They wait for it.
+  - A command that read a list (`file_read`) in the moment the server saved it could show a new line twice. A write that waited in vain says how long it did, and gives up in its own time.
+- **`seogo sync` starts fewer git commands** (about a fifth less): it asks only once where the repository is.
+- `seogo doctor`, `export` and `pack export` say it when git cannot tell which memories it leaves out. They were silent.
+- A session of `seogo serve --direct` hears that its rules changed also when nothing watches the files.
+- The errors, the details of `seogo doctor` and the comments in the `seogo.toml` of a new folder use the words of 0.6.2: "personas" and "computer".
+
 ## 0.6.2 (2026-12-28)
 
 Writes that are answered first hold on a slow disk and can be turned on with one command, a backup asks about memories that look private, an open room hears of changed rules, and a weekly look if you want one.
