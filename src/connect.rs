@@ -313,7 +313,7 @@ pub fn home() -> PathBuf {
 /// taken for the client. The answer is its standard output.
 pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, Fail> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this PC")))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this computer")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
     let out = util::run_command(cmd, timeout).map_err(|e| Fail::of_program(prog, &e))?;
@@ -674,7 +674,7 @@ impl Plan {
                 let mut again_in = None;
                 let (status, detail) = match act {
                     // what is not noted could not be found again
-                    _ if !kept => ("skipped", "the choice could not be kept on this PC".into()),
+                    _ if !kept => ("skipped", "the choice could not be kept on this computer".into()),
                     Act::Open(_) if !opens => {
                         ("skipped", "not tried, as the one before was not opened. The same command again goes on, and leaves out what is open".into())
                     }
@@ -732,7 +732,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             write_record(&ws.root, r)
         }
         Act::Forget(done) => {
-            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            let mut r = record(&ws.root)?.ok_or("the choice of this computer is gone")?;
             r.connections.retain(|c| failed.contains(&of(c)) || !done.contains(&of(c)));
             r.none = r.connections.is_empty();
             let said = write_record(&ws.root, &r)?;
@@ -880,7 +880,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         [] if ask.weekly.is_some() && ask.connect.is_none() => {
             return Err("nothing is connected on this computer yet; add --connect <client>=<name>. For a program that seogo cannot connect, or without one, let the scheduler of the system run `seogo summary --days 7 --needs-look` (docs/clients/scheduling.md)".into());
         }
-        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
+        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this computer yet; add --connect <client>=<name>".into()),
         _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
         _ => None,
     };
@@ -949,7 +949,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     let (client, target) = wish.split_once('=').ok_or_else(|| format!("--connect takes {} or none", known()))?;
     let a = all.iter().find(|a| a.client == client).ok_or_else(|| format!("no adapter {client:?}; --connect takes {}", known()))?;
     if !is_here(host, a) {
-        return Err(format!("{} is not on this PC ({} is missing)", a.title, a.present));
+        return Err(format!("{} is not on this computer ({} is missing)", a.title, a.present));
     }
     let names = targets(a, host)?;
     if !names.iter().any(|n| n == target) {
@@ -994,7 +994,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     }
     let first = out.steps.len();
     let detail = format!(
-        "remember {} {target:?} on this PC. From then on the texts of this folder, also those that come with a later `git pull`, tell this {} how to act: connect only a folder you trust",
+        "remember {} {target:?} on this computer. From then on the texts of this folder, also those that come with a later `git pull`, tell this {} how to act: connect only a folder you trust",
         a.title, a.target
     );
     keep(&mut out, &old, new, detail);
@@ -1576,7 +1576,7 @@ fn daily(
             None if was.is_some() => out.say(step, "ok", "the job is not there any more"),
             None => {}
             Some(j) if was.is_none() && !off => {
-                out.say(step, "info", format!("the job {:?} is there, but not noted on this PC; `seogo setup --nightly off` removes it", j.name));
+                out.say(step, "info", format!("the job {:?} is there, but not noted on this computer; `seogo setup --nightly off` removes it", j.name));
             }
             Some(j) if ours => {
                 let cmd = job_command(&a.nightly.remove, &[("id", &j.id)]);
@@ -1647,11 +1647,11 @@ fn carry_out_job(ws: &Workspace, host: &Host, s: &JobStep) -> Result<String, Str
     };
     if s.note {
         let write = || {
-            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            let mut r = record(&ws.root)?.ok_or("the choice of this computer is gone")?;
             r.connections.iter_mut().filter(|c| of(c) == of(&s.c)).for_each(|c| c.nightly = now.clone());
             write_record(&ws.root, &r)
         };
-        write().map_err(|e| format!("done, but it could not be noted on this PC: {e}"))?;
+        write().map_err(|e| format!("done, but it could not be noted on this computer: {e}"))?;
     }
     Ok("done; the list shows it".into())
 }
@@ -2397,7 +2397,7 @@ pub(crate) fn job_of_settings(argv: &[String], host: &Host) -> Option<Value> {
     let sha = |t: &str| text_sha(&t.replace('\\', "/"));
     (sha(&util::value_str(&j[&n.text])) != sha(text)).then(|| {
         let detail = format!(
-            "the job {name:?} of {} does not do what .seogo/setup.toml says: the settings are older, or somebody edited the job. Both were left as they are, and a new PC gets the one of the settings. Put the text that is right into the other one",
+            "the job {name:?} of {} does not do what .seogo/setup.toml says: the settings are older, or somebody edited the job. Both were left as they are, and a new computer gets the one of the settings. Put the text that is right into the other one",
             a.title
         );
         json!({"check": "schedule text", "code": "schedule_text", "status": "warn", "detail": detail})

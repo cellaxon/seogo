@@ -146,7 +146,7 @@ impl Wrong<'_> {
         }
         if !self.ignored.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = false are excluded from git, so other PCs do not get them: {}. Look at the rules in .seogo/setup.toml and .gitignore (`git check-ignore -v <file>` names the line)",
+                "{} file(s) with local_only = false are excluded from git, so other computers do not get them: {}. Look at the rules in .seogo/setup.toml and .gitignore (`git check-ignore -v <file>` names the line)",
                 self.ignored.len(),
                 some(&self.ignored)
             ));
@@ -158,7 +158,7 @@ impl Wrong<'_> {
         let mut out = Vec::new();
         if !self.tracked.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs keep theirs when they get it with `seogo sync`; `git pull` deletes them there); older commits still have it. That is for a person to decide",
+                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this computer (other computers keep theirs when they get it with `seogo sync`; `git pull` deletes them there); older commits still have it. That is for a person to decide",
                 self.tracked.len(),
                 some(&self.tracked)
             ));
@@ -170,14 +170,14 @@ impl Wrong<'_> {
         let (taken, left): (Vec<&str>, Vec<&str>) = absent.iter().partition(|p| crate::commit::takes(cfg, p));
         if !taken.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = false are not in git yet, so they are on this PC only: {}. The next `seogo commit` takes those that are still what was registered",
+                "{} file(s) with local_only = false are not in git yet, so they are on this computer only: {}. The next `seogo commit` takes those that are still what was registered",
                 taken.len(),
                 some(&taken)
             ));
         }
         if !left.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = false are not in git, so they are on this PC only: {}. `[commit] paths` in seogo.toml does not list them, so `seogo commit` leaves them out",
+                "{} file(s) with local_only = false are not in git, so they are on this computer only: {}. `[commit] paths` in seogo.toml does not list them, so `seogo commit` leaves them out",
                 left.len(),
                 some(&left)
             ));

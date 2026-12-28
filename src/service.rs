@@ -238,7 +238,7 @@ pub fn port_taken(ws: &Workspace, port: u16) -> Option<String> {
     std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
     let who = folder_on(port).filter(|f| *f != util::display_path(&ws.root));
     Some(format!(
-        "port {port} is used by {}. The port is the same on every PC of this folder, so seogo does not change it by itself. Stop that program, or choose another port: `port` in seogo.toml and in {}, then `seogo setup --apply` on every PC",
+        "port {port} is used by {}. The port is the same on every computer of this folder, so seogo does not change it by itself. Stop that program, or choose another port: `port` in seogo.toml and in {}, then `seogo setup --apply` on every computer",
         who.map_or("another program".into(), |f| format!("the seogo server of {f}")),
         crate::setup::SETUP_FILE
     ))

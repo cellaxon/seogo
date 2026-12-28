@@ -584,7 +584,7 @@ pub(crate) const CHANGED: &str = "changed while it was read; call again";
 
 /// Size and time of a regular file.
 pub(crate) fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
-    let m = std::fs::symlink_metadata(p).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "not on this PC".to_string() } else { e.to_string() })?;
+    let m = std::fs::symlink_metadata(p).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "not on this computer".to_string() } else { e.to_string() })?;
     if !m.is_file() {
         return Err("not a regular file".into());
     }

@@ -325,7 +325,7 @@ fn the_mirror_has_a_private_entry_only_when_allowed() {
     let old = fx.read(&format!("memories/{OWNER}/{id}.md"));
     // doctor says once that there is no copy
     let doctor = |fx: &common::Fx| run(fx, &["doctor"], "").1.to_string();
-    assert!(doctor(&fx).contains("private memory is on this PC only") && !doctor(&fx).contains("private memory is on this PC only"));
+    assert!(doctor(&fx).contains("private memory is on this computer only") && !doctor(&fx).contains("private memory is on this computer only"));
     let m = cli(&fx, &["mirror"]);
     assert_eq!((&m["private"]["allowed"], files_with(&nas, MARK).len()), (&json!(false), 0), "{m}");
     cli(&fx, &["mirror", "--private", "yes"]);

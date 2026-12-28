@@ -465,7 +465,7 @@ impl Conflict {
     /// One line for a person.
     pub fn describe(&self) -> String {
         format!(
-            "memory {} (owner {}) was changed on this PC and in git; kept the later version (from the {}), the other one is archived as {}",
+            "memory {} (owner {}) was changed on this computer and in git; kept the later version (from the {}), the other one is archived as {}",
             self.id,
             self.owner,
             if self.kept == "file" { "exported file" } else { "database" },

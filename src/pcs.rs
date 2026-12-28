@@ -227,7 +227,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() || name_ok(name.trim()) {
         return Ok(());
     }
-    Err(format!("the name of a PC has at most {MAX_NAME} letters, digits, spaces, - and _"))
+    Err(format!("the name of a computer has at most {MAX_NAME} letters, digits, spaces, - and _"))
 }
 
 /// The name this PC goes by here.
@@ -263,7 +263,7 @@ fn version(ws: &Workspace) -> String {
 /// The second is a warning ([`crate::commit::behind`]).
 pub(crate) fn note(ws: &Workspace) -> Result<Option<(Value, Option<String>)>, String> {
     let root = &ws.root;
-    let Some(dir) = folder(root) else { return Err(".seogo/pcs is a link or not a folder; this PC is not written down there".into()) };
+    let Some(dir) = folder(root) else { return Err(".seogo/pcs is a link or not a folder; this computer is not written down there".into()) };
     if ignored(root) {
         return Ok(None);
     }
@@ -278,11 +278,11 @@ pub(crate) fn note(ws: &Workspace) -> Result<Option<(Value, Option<String>)>, St
     me.name.iter().for_each(|n| drop(t.insert("name".into(), n.clone().into())));
     t.insert("seogo".into(), seogo.clone().into());
     t.insert("since".into(), util::today(0).into());
-    let text = format!("# A PC that works with this folder; `seogo sync` writes it. See docs/config.md.\n{t}");
+    let text = format!("# A computer that works with this folder; `seogo sync` writes it. See docs/config.md.\n{t}");
     let before = std::fs::read(&file).ok();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
     util::replace_file(&file, text.as_bytes())?;
-    let done = crate::commit::commit_paths(root, &[(rel.clone(), Some(text.into_bytes()))], &format!("seogo: this PC has seogo {seogo}\n"));
+    let done = crate::commit::commit_paths(root, &[(rel.clone(), Some(text.into_bytes()))], &format!("seogo: this computer has seogo {seogo}\n"));
     match done {
         Ok(c) => match c.held {
             Some(why) => Err(why),
@@ -320,11 +320,11 @@ pub(crate) fn doctor_item(root: &Path, min: Option<&str>) -> Option<(&'static st
     let others: Vec<Pc> = all(root).into_iter().filter(|p| Some(&p.id) != own.as_ref()).collect();
     if others.is_empty() {
         return (shared(root) && ignored(root))
-            .then(|| ("info", "git ignores .seogo/pcs, so nobody sees which seogo the other PCs of this folder have".to_string()));
+            .then(|| ("info", "git ignores .seogo/pcs, so nobody sees which seogo the other computers of this folder have".to_string()));
     }
     let today = util::today(0);
     let names = |v: Vec<&Pc>| v.iter().take(20).map(|p| shown(p, &today)).collect::<Vec<_>>().join("; ");
-    const LIMITS: &str = "PCs with 0.4.0 or older, and those that send nothing with `seogo sync`, are not in this list";
+    const LIMITS: &str = "computers with 0.4.0 or older, and those that send nothing with `seogo sync`, are not in this list";
     let old: Vec<&Pc> = others.iter().filter(|p| min.zip(p.seogo.as_deref()).is_some_and(|(m, v)| !crate::setup::version_at_least(v, m))).collect();
     if !old.is_empty() {
         let min = min.unwrap_or_default();

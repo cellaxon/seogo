@@ -878,7 +878,7 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
     let since = since_commit(ws, &cfg)?;
     let log = &cfg.write.audit_log;
     let note = if !ws.root.join(log).is_file() {
-        Some(format!("there is no audit log ({log}) on this PC, so changes seogo made before are not counted; `git status` shows every change"))
+        Some(format!("there is no audit log ({log}) on this computer, so changes seogo made before are not counted; `git status` shows every change"))
     } else if !since.notes.is_empty() {
         Some(format!(
             "the audit log ({log}) was replaced since the last `seogo commit`, so changes seogo made before may not be counted; `git status` shows every change"
@@ -1179,7 +1179,7 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
     let own = include.iter().map(|(p, _)| p).find(|p| !takes(cfg, p) && *p != ".gitignore").map(|p| {
         let why = if crate::moves::is_file(p) {
-            "the other PCs learn there which folders have another name".into()
+            "the other computers learn there which folders have another name".into()
         } else {
             format!("{} changed who keeps this workspace", crate::keeper::TOOL)
         };

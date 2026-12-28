@@ -214,7 +214,7 @@ impl Workspace {
             if let Some(f) = f
                 && util::is_inside(&self.root, Path::new(&crate::perms::expand(f)))
             {
-                return Err(format!("{key} ({f}) is inside the workspace; put it outside (the default is this PC's seogo config folder)"));
+                return Err(format!("{key} ({f}) is inside the workspace; put it outside (the default is this computer's seogo config folder)"));
             }
         }
         let cfg = Arc::new(cfg);

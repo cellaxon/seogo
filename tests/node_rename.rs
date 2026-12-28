@@ -492,14 +492,14 @@ fn another_pc_moves_what_git_does_not_have() {
     remember(&b, "me", &format!("{YUN}\u{C740} \u{BC24}\u{C5D0} \u{C6B4}\u{B2E4}."));
     drop(b);
     let v = go(&w.a.ws, &yun(), None).unwrap();
-    assert!(v["notice"].as_str().unwrap().contains("let every PC sync"), "{v:#}");
+    assert!(v["notice"].as_str().unwrap().contains("let every computer sync"), "{v:#}");
     done(&w.a.ws, &yun());
     sync(w.a.root());
     let v = sync(&w.b);
     let said = v.to_string();
     assert!(said.contains("went to the folder with the new name") && said.contains("people/0002-yun-haram -> "), "{v:#}");
     // what only that PC remembers is changed there, by a word of its own
-    assert!(v.to_string().contains("1 memories that only this PC has"), "{v:#}");
+    assert!(v.to_string().contains("1 memories that only this computer has"), "{v:#}");
     let b = open(&w.b);
     let mut r = Req { changes: vec![Change { id: "0002".into(), ..Default::default() }], scope: Some("memory".into()), ..Default::default() };
     let v = go(&b, &r, None).unwrap();
@@ -1019,7 +1019,7 @@ fn a_folder_that_somebody_else_has_is_not_taken() {
     done(&w.a.ws, &yun());
     let mut second = Req { changes: vec![change("0004", YUN, Some("yun-haram"), json!({bada: HARAM, "No Bada": "Yun Haram"}))], ..Default::default() };
     let e = go(&w.a.ws, &second, None).unwrap_err();
-    assert!(e.contains("Let every PC sync first") && e.contains("person 0002"), "{e}");
+    assert!(e.contains("Let every computer sync first") && e.contains("person 0002"), "{e}");
     // it did now, and the user says so
     both_have_all(&w, &photos);
     second.old_pcs = true;

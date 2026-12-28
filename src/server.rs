@@ -859,7 +859,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this computer) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {

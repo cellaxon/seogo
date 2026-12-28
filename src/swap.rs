@@ -124,7 +124,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
     // (on Linux too: another PC of theirs may take capitals for the same)
     let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?).to_lowercase();
     if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path.to_lowercase())) {
-        return there(format!("{} is in the folder that seogo keeps for this PC alone; take it out on the PC that made it", c.path));
+        return there(format!("{} is in the folder that seogo keeps for this computer alone; take it out on the computer that made it", c.path));
     }
     for c in changes {
         for (mode, _) in c.old.iter().chain(&c.new) {
@@ -135,7 +135,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
             }
         }
         if let Err(e) = txn::plain_path(&c.path) {
-            return there(format!("{e}; give it another name on the PC that made it"));
+            return there(format!("{e}; give it another name on the computer that made it"));
         }
         if let Err(e) = txn::safe_path(top, &c.path) {
             return unfit(e);
@@ -145,7 +145,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
     if cfg!(windows)
         && let Some((c, why)) = changes.iter().filter(|c| c.new.is_some()).find_map(|c| Some((c, c.path.split('/').find_map(txn::not_on_windows)?)))
     {
-        return there(format!("{:?} cannot be on Windows ({why}); give it another name on the PC that made it", c.path));
+        return there(format!("{:?} cannot be on Windows ({why}); give it another name on the computer that made it", c.path));
     }
     let names = |which: fn(&Change) -> bool| changes.iter().filter(|c| which(c)).map(|c| c.path.as_str()).collect::<HashSet<&str>>();
     let (added, deleted) = (names(|c| c.old.is_none()), names(|c| c.new.is_none()));
@@ -510,7 +510,7 @@ pub fn go_on(root: &Path, wait: Duration) -> Option<String> {
 }
 
 /// How the text of [`waiting`] begins.
-pub(crate) const RECEIVING: &str = "this folder is just being put at a newer commit of another PC";
+pub(crate) const RECEIVING: &str = "this folder is just being put at a newer commit of another computer";
 
 /// For `check`, the summary and `doctor`: that this did not end. (While it runs it
 /// takes a moment, and whoever has the lock does it.)

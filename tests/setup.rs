@@ -263,10 +263,10 @@ fn doctor_reports_committed_excluded_files_and_missing_resources() {
     assert_eq!(doc["ok"], false, "{doc}");
     let text = doc.to_string();
     assert!(text.contains("excluded by the rules but committed") && text.contains("media/a.jpg"), "{text}");
-    assert!(text.contains("missing on this PC: r-1 media/gone.jpg"), "{text}");
+    assert!(text.contains("missing on this computer: r-1 media/gone.jpg"), "{text}");
     let r = seogo::write::resource_get(&fx.ws, "r-1").unwrap();
     assert_eq!(r["exists"], false);
-    assert!(r["note"].as_str().unwrap().contains("missing on this PC"));
+    assert!(r["note"].as_str().unwrap().contains("missing on this computer"));
     let g = seogo::tools::get(&fx.ws, "r-1", Some("resource"), &[], &[]).unwrap();
     assert_eq!(g["present"], false, "{g}");
 }

@@ -204,7 +204,7 @@ fn a_check_is_of_a_picture_that_was_there() {
         (json!({"id": "r-1", "text": "a", "add": "b"}), "not both"),
         (json!({"ids": ["r-1", "r-2"], "add": "b"}), "one file at a time"),
         (json!({"ids": ["r-1", "r-2"], "text": "b", "checked": true}), "one file at a time"),
-        (json!({"id": "r-2", "text": "b", "checked": true}), "not on this PC"),
+        (json!({"id": "r-2", "text": "b", "checked": true}), "not on this computer"),
         (json!({"id": "r-3", "text": "b", "checked": true}), "is no picture"),
     ] {
         let e = refused(&fx, args.clone());

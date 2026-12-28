@@ -229,7 +229,7 @@ fn instead(n: &Node) -> String {
 /// sound as if the picture were safe.
 fn say_gone(n: &Node) -> String {
     format!(
-        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this PC, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the PC that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, {}",
+        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this computer, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the computer that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, {}",
         n.id,
         n.get_str("path"),
         instead(n)
@@ -244,7 +244,7 @@ fn say_known(ws: &Workspace, n: &Node) -> Result<Value, String> {
     if n.get_str("status") == "active" {
         if let There::Other(why) = there {
             return Err(format!(
-                "NOT kept: this picture is registered already as {} ({path}), but {why}. Nothing was written. Tell the user, and that the original must not be deleted. When the file there is to stay as it is, keep the original too; when it is damaged, get the right one from another PC or a backup, or {}",
+                "NOT kept: this picture is registered already as {} ({path}), but {why}. Nothing was written. Tell the user, and that the original must not be deleted. When the file there is to stay as it is, keep the original too; when it is damaged, get the right one from another computer or a backup, or {}",
                 n.id,
                 instead(n)
             ));
@@ -254,7 +254,7 @@ fn say_known(ws: &Workspace, n: &Node) -> Result<Value, String> {
     one["reason"] = json!(n.get_str("reason"));
     let gone = match there {
         There::It => String::new(),
-        There::Nothing => ". Its file is NOT on this PC, so the original must not be deleted".into(),
+        There::Nothing => ". Its file is NOT on this computer, so the original must not be deleted".into(),
         There::Other(why) => format!(". But {why}, so the original must not be deleted"),
     };
     let note = format!(
@@ -541,7 +541,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                             let preview = preview.as_deref().filter(|p| p.put(ws, &mut plan).is_ok_and(|r| r.is_ok()));
                             let mut v = json!({
                                 "source": p.source, "ok": true, "id": n.id, "path": copy.to, "absolute_path": util::slash_path(&ws.root.join(&copy.to)), "restored": true,
-                                "note": "this was registered already, but its file was not on this PC: it is back at its place now. Nothing new was registered, and the description is the one from before"
+                                "note": "this was registered already, but its file was not on this computer: it is back at its place now. Nothing new was registered, and the description is the one from before"
                             });
                             match preview {
                                 Some(p) => v[parts::PREVIEW] = shown(ws, p),

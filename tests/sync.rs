@@ -142,7 +142,7 @@ fn event_lines_appended_on_both_pcs_merge_and_a_duplicate_id_fails_check() {
     let rb = sync::sync(&wb, false).unwrap();
     assert_eq!(rb["ok"], false, "{rb}");
     let errs = rb["new_errors"].to_string();
-    assert!(errs.contains("0005 is created again") && errs.contains("two PCs"), "{errs}");
+    assert!(errs.contains("0005 is created again") && errs.contains("two computers"), "{errs}");
     assert!(rb["message"].as_str().unwrap().contains("nothing was pushed"), "{rb}");
     // B is back where it was: its own 0005 and every read tool work
     assert_eq!(rb["rolled_back"], true, "{rb}");

@@ -608,7 +608,7 @@ impl Settled {
         }
         if !self.kept.is_empty() {
             out.push(format!(
-                "a change of a name (.seogo/moves) speaks of {} folder(s) or file(s) that seogo left where they are: nothing here says that they are of whoever it is about, or they are protected. Ask the user to look at them. When two PCs gave somebody different names they may be theirs, and a person moves them to the folder with the name of now; else somebody wrote a wrong record: {}",
+                "a change of a name (.seogo/moves) speaks of {} folder(s) or file(s) that seogo left where they are: nothing here says that they are of whoever it is about, or they are protected. Ask the user to look at them. When two computers gave somebody different names they may be theirs, and a person moves them to the folder with the name of now; else somebody wrote a wrong record: {}",
                 self.kept.len(),
                 some(&self.kept)
             ));
@@ -1038,7 +1038,7 @@ pub(crate) fn others(root: &Path, left: bool, anyway: bool) -> Result<Option<Val
     let old: Vec<String> = all.iter().filter(|p| p.seogo.as_deref().is_none_or(|v| !crate::setup::version_at_least(v, "0.5.0"))).map(name).collect();
     if left && !anyway && !old.is_empty() {
         return Err(format!(
-            "these PCs have a seogo older than 0.5.0: {}. It does not move the files that git does not have, and could receive nothing any more. Upgrade it there first and let it sync, or call again with old_pcs = true",
+            "these computers have a seogo older than 0.5.0: {}. It does not move the files that git does not have, and could receive nothing any more. Upgrade it there first and let it sync, or call again with old_pcs = true",
             old.join(", ")
         ));
     }
@@ -1050,9 +1050,9 @@ pub(crate) fn unseen(root: &Path) -> Option<String> {
     let remote = git::git(root, &["remote"]).is_ok_and(|r| !r.trim().is_empty());
     let mut out = Vec::new();
     if remote {
-        out.push("Before this, let every PC sync, this one too: what was changed there in the old folders can clash. A PC with seogo 0.4.0 or older is in no list and does not move the files that git does not have: ask the user whether all of them are upgraded");
+        out.push("Before this, let every computer sync, this one too: what was changed there in the old folders can clash. A computer with seogo 0.4.0 or older is in no list and does not move the files that git does not have: ask the user whether all of them are upgraded");
         if git::git(root, &["check-ignore", "-q", ".seogo/moves/00000000000000000000000000.json"]).is_ok() {
-            out.push("git ignores .seogo/moves, so other PCs do not learn which folders to move; take that rule out of .gitignore");
+            out.push("git ignores .seogo/moves, so other computers do not learn which folders to move; take that rule out of .gitignore");
         }
     }
     (!out.is_empty()).then(|| out.join(". "))
@@ -1109,7 +1109,7 @@ fn said(ws: &crate::store::Workspace, s: &Settled) -> Vec<String> {
     let who: Vec<&str> = s.new.iter().filter_map(|n| Some(n.split_once(':')?.1)).collect();
     let more = (memories > 0).then(|| {
         format!(
-            "{memories} memories that only this PC has may still have an old name: node_rename with scope = \"memory\" and the ids {} shows them (`seogo rename <id> --memory`)",
+            "{memories} memories that only this computer has may still have an old name: node_rename with scope = \"memory\" and the ids {} shows them (`seogo rename <id> --memory`)",
             who.join(", ")
         )
     });

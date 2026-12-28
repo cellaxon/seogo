@@ -657,7 +657,7 @@ impl Draft {
                     continue;
                 }
                 let Some(file) = crate::faces::file(&ws.root, &path) else {
-                    say(format!("its file is not on this PC ({path})"));
+                    say(format!("its file is not on this computer ({path})"));
                     continue;
                 };
                 let copy = aside.0.join(&x.id);

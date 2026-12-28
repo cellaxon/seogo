@@ -75,7 +75,7 @@ pub fn new(r: &Req) -> Result<Value, String> {
     let mut out = json!({
         "ok": true, "folder": util::display_path(&into), "people": import::all(&d.placed.people), "rooms": import::all(&d.placed.rooms),
         "pictures": d.placed.pictures.len(), "memories": kept,
-        "next": "tell the user who is in the new folder. In it, `seogo setup` shows what it would do on this PC: show that too, and ask before `seogo setup --apply`",
+        "next": "tell the user who is in the new folder. In it, `seogo setup` shows what it would do on this computer: show that too, and ask before `seogo setup --apply`",
     });
     d.more(&mut out);
     Ok(out)

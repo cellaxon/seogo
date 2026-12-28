@@ -67,7 +67,7 @@ pub(super) fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             Ok((out.code.unwrap_or(-1), crate::calllog::scrub(text.trim(), secrets)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Kind::NotInstalled.with(format!("{prog}: not installed on this PC"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Kind::NotInstalled.with(format!("{prog}: not installed on this computer"))),
         Err(e) => Err(Fail::of_program(prog, &e)),
     }
 }

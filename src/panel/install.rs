@@ -305,7 +305,7 @@ pub(crate) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
     } else {
         let names: Vec<&String> = write.iter().map(|(n, _)| n).collect();
         let shown = json!({"files": names});
-        let detail = format!("remember the panel {:?} on this PC and write its files to {}", new.name, util::display_path(&dir));
+        let detail = format!("remember the panel {:?} on this computer and write its files to {}", new.name, util::display_path(&dir));
         out.would(step(&new), detail, shown, connect::Act::Panel(PanelAct::Put(new.clone(), write.clone())));
     }
     if !edited.is_empty() {

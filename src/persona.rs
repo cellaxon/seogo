@@ -420,7 +420,7 @@ pub fn keeper_problem(cfg: &Config, g: &Graph) -> Option<(&'static str, String)>
         None => Some((
             "info",
             format!(
-                "nobody is chosen to answer questions about this workspace and to change it for the user; put `keeper = \"<id>\"` in `[persona]`{}, or let an agent with the right to do so call workspace_keeper. First every PC of this workspace needs a newer seogo than 0.3.1, which refuses the setting",
+                "nobody is chosen to answer questions about this workspace and to change it for the user; put `keeper = \"<id>\"` in `[persona]`{}, or let an agent with the right to do so call workspace_keeper. First every computer of this workspace needs a newer seogo than 0.3.1, which refuses the setting",
                 if shown { String::new() } else { format!(" and {case}") }
             ),
         )),

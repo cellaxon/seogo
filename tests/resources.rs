@@ -167,7 +167,7 @@ fn a_choice_counts_when_the_clock_is_behind() {
     assert_eq!(now(), ["r-2"]);
     let v = change(&fx, &["r-1".into()], json!({}), Some("active")).unwrap();
     assert_eq!((now(), &v["archived"]), (vec!["r-1".to_string()], &json!(["r-2"])), "{v}");
-    assert!(v["note"].as_str().unwrap().contains("not on this PC"), "{v}");
+    assert!(v["note"].as_str().unwrap().contains("not on this computer"), "{v}");
     // the same on a PC that got the lines in another order
     let mut lines: Vec<String> = fx.read(REGISTRY).lines().map(String::from).collect();
     lines.reverse();
@@ -684,7 +684,7 @@ fn a_list_of_something_else_is_taken_over() {
     assert_eq!(v["first"], json!(["media/3.png"]), "{v}");
     let v = many(&fx, None, From::Catalog("old"), json!({}), LONG, false).unwrap();
     assert_eq!((&v["registered"], &v["first"]), (&json!(3), &json!(["media/1.png", "media/2.png", "media/3.png"])), "{v}");
-    assert_eq!((why(&v, "outside the workspace"), why(&v, "not on this PC"), why(&v, "its owner is not")), (1, 1, 1), "{v}");
+    assert_eq!((why(&v, "outside the workspace"), why(&v, "not on this computer"), why(&v, "its owner is not")), (1, 1, 1), "{v}");
     let v = ask(&fx, json!({"kind": "photo", "where": {"scene": "sea"}})).unwrap();
     assert_eq!(
         (names(&v), &v["resources"][0]["best"], &v["resources"][1]["owner"]),

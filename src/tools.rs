@@ -193,7 +193,7 @@ fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
         v["present"] = json!(here);
         v["absolute_path"] = json!(crate::util::slash_path(&path));
         if !here {
-            v["note"] = json!("missing on this PC");
+            v["note"] = json!("missing on this computer");
         } else if ws.waiting().has(&rel) {
             v["note"] = json!(crate::write::NOT_YET);
         }
@@ -916,7 +916,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         match crate::calllog::phase("check.git_check_ignore", || git(&["check-ignore", "-q", "--no-index", ".seogo/local/probe"])) {
             Ok(o) if o.code == Some(0) => {}
             Ok(o) if o.code == Some(1) => {
-                warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into())
+                warnings.push("add `/.seogo/local/` to .gitignore: it holds per-computer locks, journals, approvals and the audit log".into())
             }
             Ok(o) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {}", String::from_utf8_lossy(&o.stderr).trim())),
             Err(e) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {e}")),

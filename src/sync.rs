@@ -248,7 +248,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer:
             report["new_errors"] = json!(errors);
             report["check"] = json!({"ok": false, "errors": errors});
             return Ok(Pulled::No(format!(
-                "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is still at {head} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them"
+                "the changes from {up} together with this computer's commits do not pass check (see new_errors). This computer is still at {head} and nothing was pushed. For an id created on two computers, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the computer that made them"
             )));
         }
         Ok(Got::Unfit(u)) => return not(format!("{}. seogo does not do that{}. Then sync again", u.why, crate::receive::by_hand(&u))),
@@ -596,7 +596,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
                 behind.into_iter().for_each(|w| warn(&mut report, w));
             }
             Ok(None) => {}
-            Err(e) => warn(&mut report, format!("which seogo this PC has was not written down for the others: {e}")),
+            Err(e) => warn(&mut report, format!("which seogo this computer has was not written down for the others: {e}")),
         }
     }
     // this commit is checked, and only this one may be pushed
@@ -624,7 +624,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         stop(
             report,
             format!(
-                "the merged workspace does not pass check; fix the errors (for an id created on two PCs, give one a new id), commit, and sync again. Nothing was pushed: {}",
+                "the merged workspace does not pass check; fix the errors (for an id created on two computers, give one a new id), commit, and sync again. Nothing was pushed: {}",
                 errors.join("; ")
             ),
         )
@@ -854,7 +854,7 @@ fn note_push(report: &mut Value, pushed: Result<Value, String>) {
         Err(e) => {
             report["ok"] = json!(false);
             report["push"] = json!({"pushed": false, "error": crate::runs::plain_addresses(&e)});
-            report["message"] = json!("the push failed (see push.error); the commits stay on this PC. When the remote has new commits, sync again");
+            report["message"] = json!("the push failed (see push.error); the commits stay on this computer. When the remote has new commits, sync again");
         }
     }
 }

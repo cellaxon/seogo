@@ -61,7 +61,7 @@ pub fn no_settings(root: &Path, file: &Path, error: String) -> String {
     let line = error.split_once("at line ").map(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>()).unwrap_or_default();
     let at = if line.is_empty() { String::new() } else { format!(" (line {line})") };
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this PC to see what is wrong")
+    format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this computer to see what is wrong")
 }
 
 /// Only what somebody should look at (`--needs-look`): `attention` and `unknown` as in the summary,
@@ -133,7 +133,7 @@ fn collect_with(ws: &Workspace, (from, to): Period, for_look: bool) -> Result<Va
     let no_log = !root.join(log).is_file();
     let never = no_log && !unknown.or("audit", before::wrote(ws, &cfg).map(Some)).unwrap_or(true);
     if no_log && !never && !unknown.has("audit") {
-        unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this PC"));
+        unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this computer"));
     }
     // before the audit log: a write that is saved meanwhile is in one of them
     let (waiting, answered) = unknown.or("waiting", waiting(root, now));
@@ -453,7 +453,7 @@ fn noted_since(cfg: &Config, runs: &[Run], entries: &[Value], from: i64, unknown
     if entries.iter().filter_map(at).any(|t| first.is_none_or(|first| t < first)) {
         match first.map(|t| util::rfc3339(t * 1000)) {
             None => {
-                unknown.add("runs", "no_runs", "no commit or sync was noted on this PC yet".into());
+                unknown.add("runs", "no_runs", "no commit or sync was noted on this computer yet".into());
             }
             Some(t) => unknown.add("runs", "noted_since", format!("commits and syncs are noted since {t}"))["time"] = json!(t),
         }

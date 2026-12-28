@@ -1754,7 +1754,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     add_timed_events(ws, &mut plan, &rc.registry, &text, &lines(&events).join("\n"))?;
     let gone: Vec<String> = nodes.iter().map(|n| n.get_str("path")).filter(|p| c.status.is_some() && !ws.is_file(p)).collect();
     if let Some(first) = gone.first() {
-        plan.says.insert("note".into(), json!(format!("{} of the files are not on this PC, e.g. {first}", gone.len())));
+        plan.says.insert("note".into(), json!(format!("{} of the files are not on this computer, e.g. {first}", gone.len())));
     }
     if !before.is_empty() {
         plan.says.insert("archived".into(), json!(before));
@@ -1874,7 +1874,7 @@ fn resource_json(ws: &Workspace, n: &Node, pictures: &pictures::Pictures, verify
         v["note"] = json!(NOT_YET);
     }
     if !here {
-        v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
+        v["note"] = json!("missing on this computer (excluded from git or not synced yet; see `seogo doctor`)");
     }
     pictures.tell(n, &mut v, here);
     if verify {

@@ -1826,7 +1826,7 @@ fn setup_this_pc(
         && pending
         && (yes || {
             eprintln!("{}", say.of(&plan, None));
-            confirm(&seogo::setup_text::question(Some(&say.lang)), "show the plan to the person who owns this PC, then pass --plan with its code")?
+            confirm(&seogo::setup_text::question(Some(&say.lang)), "show the plan to the person who owns this computer, then pass --plan with its code")?
         });
     if go && (!yes || !say.json) {
         eprintln!("\n{}", seogo::setup_text::begins(&plan, Some(&say.lang)));

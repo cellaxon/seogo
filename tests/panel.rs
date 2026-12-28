@@ -811,7 +811,7 @@ fn a_panel_goes_without_its_client() {
     *fx.client.broken.borrow_mut() = Some(("plugin", "cli exited 1: not running"));
     let v = fx.setup(Go::Apply, &named("none")).unwrap();
     assert!(steps(&v).contains(&("panel People", "failed")) && fx.folder().exists(), "{v}");
-    *fx.client.broken.borrow_mut() = Some(("plugin", "cli: not installed on this PC"));
+    *fx.client.broken.borrow_mut() = Some(("plugin", "cli: not installed on this computer"));
     let v = fx.setup(Go::Apply, &named("none")).unwrap();
     assert!(steps(&v).contains(&("panel People", "done")) && !fx.folder().exists(), "{v}");
     assert!(install::record(&fx.ws.root).unwrap().unwrap().none);

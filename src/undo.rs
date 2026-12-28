@@ -178,7 +178,7 @@ fn read_head(p: &Path) -> Option<Record> {
 
 fn no_record(id: &str) -> String {
     format!(
-        "cannot undo {id}: not found among the writes of this PC. Either it changed nothing, or it is older than {KEEP_DAYS} days, or it was made on another PC or by hand, or its record was removed to save space or lost in a power failure, or it changed the keeper (call {} with the one before); nothing was changed. {TOOL} without `id` lists the writes of this room",
+        "cannot undo {id}: not found among the writes of this computer. Either it changed nothing, or it is older than {KEEP_DAYS} days, or it was made on another computer or by hand, or its record was removed to save space or lost in a power failure, or it changed the keeper (call {} with the one before); nothing was changed. {TOOL} without `id` lists the writes of this room",
         crate::keeper::TOOL
     )
 }
@@ -846,7 +846,7 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
         let mut v = json!({"count": writes.len(), "writes": writes, "next": format!("nothing was changed. {TOOL} with `id` undoes one of them; each number is the request_id of that write")});
         if writes_none {
             v["note"] = json!(format!(
-                "no write of this room is on record on this PC for the last {KEEP_DAYS} days. seogo has no older texts: tell the user, and ask for the right text"
+                "no write of this room is on record on this computer for the last {KEEP_DAYS} days. seogo has no older texts: tell the user, and ask for the right text"
             ));
         } else if again {
             v["note"] = json!(LATER);

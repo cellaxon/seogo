@@ -38,7 +38,7 @@ const NAMED: usize = 3;
 
 /// How private memory gets out of git. In two commits, another PC would get the one
 /// without the other: its sync goes back, and it commits new entries of that owner.
-const TAKE_OUT: &str = "`git rm --cached <file>` takes a file out of git and keeps it on this PC. Commit that together with the change of seogo.toml that says `memory = \"private\"`, in one commit: with only one of the two, the sync of another PC fails or its new entries go into git. Let the other PCs sync before, and get the commit with `seogo sync` there: a plain `git pull` deletes the files";
+const TAKE_OUT: &str = "`git rm --cached <file>` takes a file out of git and keeps it on this computer. Commit that together with the change of seogo.toml that says `memory = \"private\"`, in one commit: with only one of the two, the sync of another computer fails or its new entries go into git. Let the other computers sync before, and get the commit with `seogo sync` there: a plain `git pull` deletes the files";
 
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -500,7 +500,7 @@ fn still_closed(root: &Path, cfg: &Config) -> Option<String> {
     let files: Vec<String> = names.iter().map(|n| format!("{base}/{n}/.gitignore")).collect();
     (!files.is_empty()).then(|| {
         format!(
-            "{} keeps memory out of git, but its owner is not private (any more), so other PCs and git do not get these entries. To have them in git, delete the file; to keep them here, say memory = \"private\" in the record of the owner",
+            "{} keeps memory out of git, but its owner is not private (any more), so other computers and git do not get these entries. To have them in git, delete the file; to keep them here, say memory = \"private\" in the record of the owner",
             some(&files)
         )
     })
@@ -520,7 +520,7 @@ pub(crate) fn not_here(ws: &Workspace, cfg: &Config) -> Option<String> {
     }
     let store = cfg.memory.as_ref().map(|m| format!("{}:{}", m.backend, m.path))?;
     Some(format!(
-        "there is none on this PC, and git does not bring it. If another PC has some: run `seogo export --private-only --to markdown:<folder>` there, carry the folder here, and run `seogo migrate --from markdown:<folder> --to {store} --merge`"
+        "there is none on this computer, and git does not bring it. If another computer has some: run `seogo export --private-only --to markdown:<folder>` there, carry the folder here, and run `seogo migrate --from markdown:<folder> --to {store} --merge`"
     ))
 }
 
@@ -559,7 +559,7 @@ pub(crate) fn refuse_unkept(cfg: &Config, n: &crate::graph::Node) -> Result<(), 
 const GONE: &str = "purged";
 
 /// What a person has to know of entries that only another store has in its list.
-pub(crate) const STILL_HERE: &str = "these were deleted for good on another PC and are still here; memory_forget with purge deletes them here too";
+pub(crate) const STILL_HERE: &str = "these were deleted for good on another computer and are still here; memory_forget with purge deletes them here too";
 
 /// [`gone`] of the store at `store`.
 pub(crate) fn gone_in(kind: &str, store: &Path) -> Result<HashSet<String>, String> {
@@ -590,7 +590,7 @@ fn note_here(ids: &[String], notes: &mut Vec<String>) {
     let dir = of_this_pc();
     let done = txn::lock_file(&dir.join("purged.lock"), txn::LOCK_TIMEOUT).map_err(|e| e.to_string()).and_then(|_lock| note_gone(&dir, ids));
     if let Err(e) = done {
-        notes.push(format!("this PC could not write down the number for its other folders ({e}): an older backup could bring it back into another folder"));
+        notes.push(format!("this computer could not write down the number for its other folders ({e}): an older backup could bring it back into another folder"));
     }
 }
 
@@ -651,7 +651,7 @@ fn family(all: &[MemoryItem], id: &str) -> Vec<MemoryItem> {
 }
 
 /// What a deletion cannot reach.
-const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat in which it was said, other backups of this folder, and copies on other PCs";
+const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat in which it was said, other backups of this folder, and copies on other computers";
 
 /// `memory_forget` with `purge`: delete an entry of a private owner, its older texts
 /// and every copy seogo made. Without the right code it only says what would go.
@@ -867,7 +867,7 @@ pub fn allow_mirror(ws: &Workspace, yes: bool) -> Result<Value, String> {
     if cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite") {
         return Err("the entries are in a database, which the mirror does not copy; `seogo export --private-only --to markdown:<folder>` makes a copy".into());
     }
-    let dir = crate::setup::mirror_dir(&ws.root)?.ok_or("this PC has no mirror folder: set [mirror] path in the local settings first")?;
+    let dir = crate::setup::mirror_dir(&ws.root)?.ok_or("this computer has no mirror folder: set [mirror] path in the local settings first")?;
     let folder = util::display_path(&dir);
     util::replace_file(&file, json!({"folder": folder, "since": util::now_rfc3339()}).to_string().as_bytes())?;
     Ok(
@@ -974,7 +974,7 @@ pub(crate) fn mirror(ws: &Workspace, dir: &Path, dry_run: bool) -> Result<Option
     }
     let mut v = json!({"allowed": allowed, "to_mirror": up, "from_mirror": down, "deleted_there": deleted});
     if !allowed {
-        v["note"] = json!("private memory is not copied; `seogo mirror --private yes` allows it for this PC and this folder");
+        v["note"] = json!("private memory is not copied; `seogo mirror --private yes` allows it for this computer and this folder");
     }
     if there_only > 0 {
         v["old_copies"] = json!(format!("{there_only} private file(s) are in the mirror from before; seogo does not bring them up to date"));
@@ -1003,7 +1003,7 @@ pub(crate) fn no_copy(ws: &Workspace, cfg: &Config) -> Option<String> {
         return None;
     }
     let _ = std::fs::write(&told, b"");
-    Some("private memory is on this PC only: git does not have it, and `git clean -fdx` or a broken disk takes it away. A copy: `seogo mirror --private yes` (needs a mirror folder), or `seogo export --private-only --to markdown:<folder>`. This is said once".into())
+    Some("private memory is on this computer only: git does not have it, and `git clean -fdx` or a broken disk takes it away. A copy: `seogo mirror --private yes` (needs a mirror folder), or `seogo export --private-only --to markdown:<folder>`. This is said once".into())
 }
 
 #[cfg(test)]

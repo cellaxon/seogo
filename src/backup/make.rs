@@ -357,7 +357,7 @@ impl Taken {
             t.notes.push(format!("{left_by_choice} registered file(s) are not in it, as you chose (--pictures {pictures})"));
         }
         if !t.list.missing.is_empty() {
-            t.notes.push(format!("{} registered file(s) are not on this PC, so they are not in the backup", t.list.missing.len()));
+            t.notes.push(format!("{} registered file(s) are not on this computer, so they are not in the backup", t.list.missing.len()));
         }
         let config = config_of(ws);
         for (rel, registered) in all {
