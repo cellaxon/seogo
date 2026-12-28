@@ -167,6 +167,26 @@ fn writes() -> Vec<(&'static str, Value, &'static str)> {
     ]
 }
 
+/// Whether an answered write is in the audit log more than once. A save that was taken back does not count.
+fn saved_twice(audit: &str) -> bool {
+    let mut ops: Vec<String> = running::stayed(audit).iter().filter_map(|e| e["op"].as_str().map(String::from)).collect();
+    let all = ops.len();
+    ops.sort();
+    ops.dedup();
+    ops.len() < all
+}
+
+#[test]
+fn a_save_that_was_taken_back_is_not_one_of_two() {
+    let first = r#"{"op":"a","txn":"1","tool":"memory_add"}"#;
+    let again = r#"{"op":"a","txn":"2","tool":"memory_add"}"#;
+    let back = r#"{"txn":"1","rolled_back":true,"complete":true}"#;
+    assert!(!saved_twice(&[first, back, again].join("\n")));
+    assert!(saved_twice(&[first, again].join("\n")));
+    // a third one is one too many, whichever was taken back
+    assert!(saved_twice(&[first, back, again, &again.replace("\"2\"", "\"3\"")].join("\n")));
+}
+
 /// Every write is in the files once, and so is its audit entry.
 fn once(pc: &Pc, sqlite: bool) {
     let files = ledger::files(pc.w.fx.root());
@@ -175,11 +195,7 @@ fn once(pc: &Pc, sqlite: bool) {
         let n: usize = files.iter().filter(|(p, _)| !p.ends_with("log.md") && !p.contains(".seogo/")).map(|(_, t)| t.matches(word).count()).sum();
         assert_eq!(n, 1, "{tool} {word}: {files:?}");
     }
-    let mut ops: Vec<String> = audit.lines().filter_map(|l| serde_json::from_str::<Value>(l).unwrap()["op"].as_str().map(String::from)).collect();
-    let all = ops.len();
-    ops.sort();
-    ops.dedup();
-    assert_eq!(ops.len(), all, "an answered write was saved twice: {audit}");
+    assert!(!saved_twice(&audit), "an answered write was saved twice: {audit}");
     for (owner, word) in [("0001", "Quartz tea"), ("0002", "Granite tea")] {
         let v = pc.ok("memory_list", json!({"id": owner}));
         assert_eq!(v["items"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains(word)).count(), 1, "{v}");

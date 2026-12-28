@@ -117,8 +117,7 @@ fn both_ways_of_answering_leave_the_same_files() {
         let mut m: Vec<_> = on_disk(&fx).into_iter().map(|m| (m.text, m.status, m.tags, m.owner, m.source.split(':').next().unwrap().to_string())).collect();
         m.sort();
         let t = fx.read(".seogo/local/audit.jsonl");
-        let entries: Vec<Value> =
-            t.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v["tool"].as_str().unwrap().starts_with("memory_")).collect();
+        let entries: Vec<Value> = stayed(&t).into_iter().filter(|v| v["tool"].as_str().unwrap().starts_with("memory_")).collect();
         let seen: Vec<_> =
             entries.iter().map(|e| (e["tool"].clone(), e["targets"].clone(), e["actor"].clone(), e["files"].as_array().unwrap().len())).collect();
         (m, seen, answer)

@@ -156,10 +156,19 @@ pub fn page(fx: &super::common::Fx, title: &str) -> Value {
     hr(fx, json!({"title": title, "text": "Some words.\n"}))
 }
 
+/// The entries of an audit log without the writes that were taken back: a save that did not work,
+/// or was cut off, has a line too, and is made again under another `txn`.
+pub fn stayed(log: &str) -> Vec<Value> {
+    let mut all: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let back: Vec<Value> = all.iter().filter(|e| e["rolled_back"] == true).map(|e| e["txn"].clone()).collect();
+    all.retain(|e| e["rolled_back"] != true && (e["txn"].is_null() || !back.contains(&e["txn"])));
+    all
+}
+
 /// Audit entries of one tool.
 pub fn audited(fx: &super::common::Fx, tool: &str) -> usize {
     let t = std::fs::read_to_string(fx.root().join(".seogo/local/audit.jsonl")).unwrap_or_default();
-    t.lines().filter(|l| serde_json::from_str::<Value>(l).unwrap()["tool"] == tool).count()
+    stayed(&t).iter().filter(|e| e["tool"] == tool).count()
 }
 
 /// The call log lines of one tool, by the time the calls started. A server writes
