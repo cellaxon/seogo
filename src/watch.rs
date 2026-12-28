@@ -159,7 +159,8 @@ impl IdleJob for Watch {
     }
 
     fn waiting(&self) -> Waiting {
-        if !self.active() {
+        // without its workspace nothing can be applied: the scheduler would try without a pause
+        if !self.active() || self.ws.strong_count() == 0 {
             return Waiting::default();
         }
         let first = self.pending.lock().unwrap_or_else(|e| e.into_inner()).first;

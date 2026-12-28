@@ -78,6 +78,21 @@ fn a_busy_server_applies_after_the_longest_delay() {
     assert!(t.elapsed() >= Duration::from_millis(2_000), "{:?}", t.elapsed());
 }
 
+/// What waited when the workspace went is nobody's any more: the scheduler does not
+/// go round and round for it.
+#[test]
+fn nothing_waits_for_a_workspace_that_is_gone() {
+    use seogo::idle::IdleJob as _;
+    let (_fx, ws, w) = watched(settings(3_600_000, 3_600_000));
+    w.simulate_overflow();
+    assert!(w.waiting().count > 0);
+    let gone = Arc::downgrade(&ws);
+    drop(ws);
+    // (its thread may have it for a moment)
+    wait_for("the workspace is gone", Duration::from_secs(60), || gone.strong_count() == 0);
+    assert!(w.pending() > 0 && w.waiting().count == 0, "{}", w.status());
+}
+
 #[test]
 fn reads_do_not_wait_for_a_reload() {
     let (fx, ws, w) = watched(settings(100, 20_000));
