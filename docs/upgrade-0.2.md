@@ -1,6 +1,6 @@
 # Upgrading to 0.2
 
-How to replace running 0.1.x HTTP servers with 0.2 on a PC, what the rooms
+How to replace running 0.1.x HTTP servers with 0.2 on a computer, what the rooms
 notice, how to check the result and how to go back. What changed is in
 [CHANGELOG.md](../CHANGELOG.md#020-2026-12-22) (0.2.1:
 [here](../CHANGELOG.md#021-2026-12-22)); the version rules are in
@@ -25,7 +25,7 @@ the scheduled task changes.
   Do not delete lock files.
 - After the restart `/health` shows `priority` (`normal`) on Windows. Reloads
   after an outside change read only the changed files.
-- Add `[[wiki.areas]]` only when every PC that uses the workspace runs 0.2.1,
+- Add `[[wiki.areas]]` only when every computer that uses the workspace runs 0.2.1,
   with `min_seogo = "0.2.1"` in the same commit.
 - To go back, remove those settings, install `v0.2.0` the same way and
   restart the servers.
@@ -43,16 +43,16 @@ the scheduled task changes.
   background (at the latest about 30 s after they happen while calls keep
   coming); until then an answer says `snapshot_stale`. Writes and
   `workspace_check` still see the files as they are.
-- **New per-PC files**, outside the workspace: the call log in
+- **New per-computer files**, outside the workspace: the call log in
   `%APPDATA%\seogo\logs` (one JSON line per tool call: tool, time, size,
   argument names with sizes; never values, tokens or texts). It is kept for
   14 days and 50 MB.
 - **New tools and commands**: `workspace_ping`, `seogo log-incident`,
   `seogo memory pending`, `seogo doctor` items `call log`, `watch`,
   `pending memory`, `commit skipped`, `incidents`, `AGENTS.md`.
-- **Optional settings** (`[idle]` per PC, `memory.sqlite_sync`, `[agents]`):
+- **Optional settings** (`[idle]` per computer, `memory.sqlite_sync`, `[agents]`):
   the defaults need no change. Do not add `memory.sqlite_sync` or `[agents]`
-  to a shared workspace before every PC that uses it runs 0.2.0 (0.1.1
+  to a shared workspace before every computer that uses it runs 0.2.0 (0.1.1
   refuses unknown keys); raise `min_seogo` to `"0.2.0"` in the same commit.
 - Building from source needs Rust 1.100 or newer.
 
@@ -172,7 +172,7 @@ $t = (seogo --workspace $ws token) -replace '.*/mcp/', ''
      that opens the store, writes them and ends because its input is
      closed); `seogo --workspace $ws doctor` then shows none left. A
      markdown memory store has nothing to do here.
-4. Install 0.1.1 (once per PC) and start the server again:
+4. Install 0.1.1 (once per computer) and start the server again:
 
    ```powershell
    $env:SEOGO_VERSION = 'v0.1.1'
