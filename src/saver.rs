@@ -74,6 +74,9 @@ const LAST_BATCH: Duration = Duration::from_secs(30);
 /// Failures are tried again after 1, 2, 4 ... seconds, at most this.
 const MOST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The longest pause while somebody waits for the write ([`Saver::save_first`]).
+const SOON: Duration = Duration::from_secs(5);
+
 /// How often a file that another program has open is looked at.
 const LOOK: Duration = Duration::from_secs(1);
 /// How long a flush without a limit of its own waits for git's lock to go away.
@@ -755,6 +758,9 @@ impl Saver {
                 return Err(why.unwrap_or_else(|| "the disk is slow".into()));
             }
             s.asked.extend(mine.iter().map(|p| p.to_string()));
+            // what went wrong before may be over: the pause after it can be longer than this waits
+            let soon = Instant::now() + SOON;
+            s.trouble.iter_mut().filter(|(op, _)| of(op)).for_each(|(_, t)| t.next = t.next.min(soon));
             self.changed.notify_all();
             drop(self.changed.wait_timeout(s, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()));
         }
@@ -1071,6 +1077,45 @@ mod tests {
         accept("3").unwrap();
         s.state().trouble.clear();
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        s.stop(&ws, PATIENCE);
+    }
+
+    /// Whoever waits for a write has it tried again within seconds, however long the pause got; not all
+    /// the time while the trouble lasts, and the pause of other writes stays.
+    #[test]
+    fn a_write_that_is_waited_for_is_tried_every_few_seconds() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("w");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        crate::git::git(&root, &["init", "-q"]).unwrap();
+        let merge = root.join(".git/MERGE_HEAD");
+        std::fs::write(&merge, "0000000000000000000000000000000000000000\n").unwrap();
+        let ws = Arc::new(Workspace::open(&root, None).unwrap());
+        let long = Duration::from_secs(3600);
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: Some(d.path().join("log")) }, true).unwrap();
+        for op in ["1", "2"] {
+            let files = vec![FileOp::Put { path: format!("{op}.md"), before: None, after: op.into() }];
+            s.accept(s.number(), Accept { op: op.into(), at: util::now_rfc3339(), files, ..Default::default() }).unwrap();
+        }
+        let other = ws.waiting().writes().iter().find(|w| w.op == "2").unwrap().clone();
+        s.trouble(&[other], "of its own".into(), false);
+        (0..7).for_each(|_| _ = s.trouble(&[], "long ago".into(), true));
+        let far = {
+            let mut state = s.state();
+            state.trouble.values_mut().for_each(|t| t.next += long);
+            state.trouble["2"].next
+        };
+        let first = |secs| s.save_first(&ws, |p| p == "1.md", Instant::now() + Duration::from_secs(secs));
+        let e = first(12).unwrap_err();
+        assert!(e.contains("a merge is in progress"), "{e}");
+        let tries = s.state().trouble[""].tries - 7;
+        assert!((1..=3).contains(&tries), "{tries} tries in 12 s");
+        assert_eq!(s.state().trouble["2"].next, far);
+        std::fs::remove_file(&merge).unwrap();
+        first(60).unwrap();
+        assert!(root.join("1.md").exists() && !root.join("2.md").exists());
+        s.state().trouble.clear();
         s.stop(&ws, PATIENCE);
     }
 

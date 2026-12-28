@@ -142,7 +142,7 @@ fn remember_one(folder: &Path, w: &crate::accept_log::Accept) -> Result<(), Stri
     let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
     let both = format!("{first}\n{}\n", json!({"answer": w.answer.to_string()}));
     clear(&mut f)
-        .and_then(|()| f.write_all(both.as_bytes()))
+        .and_then(|()| txn::fault::write_all(&mut f, &path, both.as_bytes()))
         .and_then(|()| crate::calllog::disk_sync(|| f.sync_all()))
         .map_err(|e| format!("{}: {e}", util::display_path(&path)))
 }

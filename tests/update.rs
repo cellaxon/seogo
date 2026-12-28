@@ -545,6 +545,64 @@ fn no_write_is_lost_or_made_twice() {
     }
 }
 
+/// Answers wait in the log when the update begins. They are saved before the server is ended; when
+/// that cannot be, it runs on with all of them; and those of a server that was killed are saved by the
+/// new version.
+#[test]
+fn what_waits_in_the_log_is_there_after_an_update() {
+    let pc = Pc::new(&["saved", "held", "killed"]);
+    let git = |root: &Path| {
+        let o = Command::new("git").args(["init", "-q"]).current_dir(root).stdin(Stdio::null()).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        root.join(".git/MERGE_HEAD")
+    };
+    let page = |name: &str, n: usize| pc.root(name).join(format!("wiki/pages/page{n}.md"));
+    for (name, (fx, root)) in ["saved", "held", "killed"].iter().zip(&pc.all) {
+        let file = local_config(&pc, root);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "[accept]\nmode = \"async\"\n").unwrap();
+        kill(pc.pid(root).unwrap());
+        pc.start(root);
+        pc.answers(name);
+        let token = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "HR").unwrap();
+        for n in 0..3 {
+            let args = json!({"title": format!("page{n}"), "text": "Some words.\n", "room": "HR", "room_token": token, "actor": "t"}).to_string();
+            let (code, v, e) = pc.seogo(name, &["call", "wiki_page_create", "--json", &args, "--request-id", &format!("0123456789abcdef-{n}")]);
+            assert!(code == 0 && v["status"] == "accepted", "{v} {e}");
+        }
+        assert!((0..3).all(|n| !page(name, n).exists()), "{name}");
+    }
+    let merge = git(&pc.root("held"));
+    std::fs::write(&merge, "0000000000000000000000000000000000000000\n").unwrap();
+    kill(pc.pid(&pc.root("killed")).unwrap());
+
+    let before = pc.answers("held");
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert!(code == 1 && v["error"].as_str().unwrap().contains("a merge is in progress"), "{v} {e}");
+    assert_eq!(pc.answers("held"), before);
+    assert!((0..3).all(|n| !page("held", n).exists()));
+    std::fs::remove_file(merge).unwrap();
+    let (code, v, e) = pc.update(&["--yes"]);
+    assert_eq!(code, 0, "{v} {e}");
+    if pc.seogo("killed", &["status"]).1["pid"].is_null() {
+        pc.start(&pc.root("killed"));
+    }
+    pc.all_on(NEW, &["saved", "held", "killed"]);
+    for name in ["saved", "held", "killed"] {
+        let (code, v, e) = pc.seogo(name, &["flush"]);
+        assert_eq!(code, 0, "{v} {e}");
+        let index = std::fs::read_to_string(pc.root(name).join("wiki/index.md")).unwrap();
+        for n in 0..3 {
+            assert!(
+                page(name, n).is_file() && index.matches(&format!("page{n}.md")).count() <= 1 && index.contains(&format!("page{n}")),
+                "{name} {n}: {index}"
+            );
+        }
+        let audit = std::fs::read_to_string(pc.root(name).join(".seogo/local/audit.jsonl")).unwrap();
+        assert_eq!(audit.lines().filter(|l| l.contains("wiki_page_create") && l.contains("\"op\"")).count(), 3, "{name}: {audit}");
+    }
+}
+
 fn local_config(pc: &Pc, root: &Path) -> PathBuf {
     let (_, v, e) = pc.seogo(&root.file_name().unwrap().to_string_lossy(), &["check"]);
     PathBuf::from(v["local_config"].as_str().unwrap_or_else(|| panic!("{v} {e}")))

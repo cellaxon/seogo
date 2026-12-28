@@ -6,7 +6,7 @@ use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 pub fn sha256(data: &[u8]) -> String {
@@ -1611,6 +1611,19 @@ pub mod fault {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+    /// `SEOGO_TEST_FULL` is a file: a disk without room. As long as it is there, only half of what
+    /// is written below the folder it names gets there (without a name: of whatever is written).
+    pub(crate) fn write_all(f: &mut std::fs::File, path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        static TOLD: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let told = TOLD.get_or_init(|| std::env::var_os("SEOGO_TEST_FULL").map(Into::into));
+        let folder = told.as_ref().and_then(|t| std::fs::read_to_string(t).ok());
+        if folder.is_some_and(|d| d.is_empty() || path.components().any(|c| c.as_os_str() == d.as_str())) {
+            f.write_all(&data[..data.len() / 2])?;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        f.write_all(data)
+    }
     /// `SEOGO_TEST_SLOW`: every flush to disk takes this many milliseconds longer.
     pub(crate) fn slow() {
         static BY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -1704,6 +1717,10 @@ pub mod fault {
 pub(crate) mod fault {
     #[inline(always)]
     pub(crate) fn slow() {}
+    #[inline(always)]
+    pub(crate) fn write_all(f: &mut std::fs::File, _path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+        std::io::Write::write_all(f, data)
+    }
     #[inline(always)]
     pub(crate) fn number(_name: &str) -> Option<u64> {
         None
@@ -2468,7 +2485,7 @@ fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool)
     };
     let start = if whole().map_err(|e| format!("audit: {e}"))? { "" } else { "\n" };
     // in one piece: other processes append too
-    f.write_all(format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
+    fault::write_all(&mut f, &path, format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
     if lasting {
         crate::calllog::disk_sync(|| f.sync_all()).and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
     }

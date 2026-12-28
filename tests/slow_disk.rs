@@ -11,8 +11,9 @@ mod running;
 mod writers;
 
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use writers::{Got, World};
 
@@ -24,14 +25,23 @@ const PRIVATE: &str = ", memory = \"private\"";
 
 struct Pc {
     w: World,
-    _server: running::Server,
+    server: Mutex<running::Server>,
     port: u32,
     hold: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl Pc {
-    /// A server that is held at `step` of the next save.
+    /// A server that is held at `step` of the next save, and saves only when it is asked to.
     fn new(mode: &str, step: &str, sqlite: bool) -> Pc {
+        let never = "3600000";
+        Pc::with(sqlite, &[("SEOGO_ACCEPT_MODE", mode), ("SEOGO_ACCEPT_QUIET_MS", never), ("SEOGO_ACCEPT_MAX_DELAY_MS", never)], |hold| {
+            ("SEOGO_TEST_HOLD", format!("{step}@{}", hold.display()))
+        })
+    }
+
+    /// `fault`: what goes wrong as long as the file it is given is there.
+    fn with(sqlite: bool, env: &[(&str, &str)], fault: impl Fn(&Path) -> (&'static str, String)) -> Pc {
         let w = World::new(None);
         let mut cfg = w.fx.read("seogo.toml");
         // the lists of people in the documents of the rooms are not what this is about
@@ -49,12 +59,27 @@ impl Pc {
         let hold = w.fx.dir.path().join("hold");
         std::fs::write(&hold, "").unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (name, what) = fault(&hold);
+        let env: Vec<_> = env.iter().copied().chain([(name, what.as_str())]).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let server = Mutex::new(Pc::serve(&w, port, &env));
+        Pc { w, server, port: port.into(), hold, env }
+    }
+
+    fn serve(w: &World, port: u16, env: &[(String, String)]) -> running::Server {
         let mut c = w.command();
-        c.env("SEOGO_ACCEPT_MODE", mode).env("SEOGO_ACCEPT_QUIET_MS", "3600000").env("SEOGO_ACCEPT_MAX_DELAY_MS", "3600000");
-        c.env("SEOGO_TEST_HOLD", format!("{step}@{}", hold.display()));
+        c.envs(env.iter().map(|(k, v)| (k, v)));
         let mut server = running::Server(c.args(["serve", "--http", "--port", &port.to_string()]).spawn().unwrap());
         assert!(w.ready(&mut server.0, port));
-        Pc { w, _server: server, port: port.into(), hold }
+        server
+    }
+
+    /// End the server as a power failure does, and do something before the next one starts.
+    fn killed(&self, meanwhile: impl FnOnce()) {
+        let mut s = self.server.lock().unwrap();
+        s.0.kill().unwrap();
+        s.0.wait().unwrap();
+        meanwhile();
+        *s = Pc::serve(&self.w, self.port as u16, &self.env);
     }
 
     fn call(&self, tool: &str, args: &Value) -> (Result<Value, Value>, Duration) {
@@ -311,5 +336,101 @@ fn a_private_entry_waits_for_the_disk() {
     std::thread::scope(|t| {
         t.spawn(|| private_waits(false));
         t.spawn(|| private_waits(true));
+    });
+}
+
+/// Git was in the middle of a merge, so the pause between two tries got long. A private entry that
+/// is written after that does not wait for the rest of the pause.
+#[test]
+fn a_private_entry_does_not_wait_for_a_merge_that_is_over() {
+    let at_once = [("SEOGO_ACCEPT_MODE", "async"), ("SEOGO_ACCEPT_QUIET_MS", "0"), ("SEOGO_ACCEPT_MAX_DELAY_MS", "0")];
+    let pc = Pc::with(false, &at_once, |_| ("SEOGO_TEST_NOTHING", String::new()));
+    let root = pc.w.fx.root();
+    let o = std::process::Command::new("git").args(["init", "-q"]).current_dir(root).stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let merge = root.join(".git/MERGE_HEAD");
+    std::fs::write(&merge, "0000000000000000000000000000000000000000\n").unwrap();
+    let private = pc.w.fx.read("seogo.toml");
+    pc.w.fx.write("seogo.toml", &private.replacen(PRIVATE, "", 1));
+    let v = pc.ok("memory_add", pc.write("", 0, json!({"id": "me", "text": "The Zanzibar matter."})));
+    assert_eq!(v["status"], "accepted", "{v}");
+    // tried after 0, 1, 3, 7 and 15 seconds, and then after 31
+    std::thread::sleep(Duration::from_millis(16_500));
+    std::fs::remove_file(&merge).unwrap();
+    pc.w.fx.write("seogo.toml", &private);
+    let (v, took) = pc.call("memory_update", &pc.write("", 1, json!({"id": v["item"]["id"], "text": "The Zanzibar matter is settled."})));
+    assert_eq!(v.unwrap()["status"], "saved");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// `folder`: where there is no room (empty: nowhere). The first writes are answered before that.
+fn no_room(folder: &str, killed: bool) {
+    let never = "3600000";
+    let env = [("SEOGO_ACCEPT_MODE", "async"), ("SEOGO_ACCEPT_QUIET_MS", never), ("SEOGO_ACCEPT_MAX_DELAY_MS", never)];
+    let pc = Pc::with(false, &env, |file| {
+        std::fs::remove_file(file).unwrap();
+        ("SEOGO_TEST_FULL", file.display().to_string())
+    });
+    let all = writes();
+    let send = |n: usize| pc.call(all[n].0, &pc.write(all[n].0, n, all[n].1.clone())).0;
+    let before = 3;
+    for n in 0..before {
+        assert_eq!(send(n).unwrap()["status"], "accepted");
+    }
+    std::fs::write(&pc.hold, folder).unwrap();
+    // the log is in the state folder: without room there nothing is answered as written
+    let logs = folder == "ws";
+    for n in before..all.len() {
+        match send(n) {
+            Ok(v) => assert!(logs && v["status"] == "accepted", "{folder}: {v}"),
+            Err(e) => assert!(!logs && e["error"]["code"] == "not_accepted" && e.to_string().contains("accept_log_full"), "{folder}: {e}"),
+        }
+    }
+    std::thread::scope(|t| {
+        let flush = t.spawn(|| pc.w.by_call(pc.port, "workspace_flush", &json!({"actor": "t"})));
+        // saving was tried more than once, and does not work
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let h = seogo::client::get(pc.port as u16, &format!("/health/{}", pc.w.token), Duration::from_secs(2), Duration::from_secs(5)).unwrap().1;
+            let h: Value = serde_json::from_str(&h).unwrap();
+            if h["writes"]["state"] == "failing" && h["writes"]["waiting"].as_u64() > Some(0) && !h["writes"]["last_error"].is_null() {
+                break;
+            }
+            assert!(Instant::now() < end, "{folder}: {h}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // everybody reads, also what was answered and is not in the files
+        pc.reads_only();
+        assert_eq!(pc.ok("node_get", json!({"id": "0005"}))["fields"]["name"], "eve");
+        let room = || std::fs::remove_file(&pc.hold).unwrap();
+        if killed {
+            pc.killed(room)
+        } else {
+            room();
+        }
+        let r = flush.join().unwrap();
+        assert!(killed || matches!(&r, Got::Answer(v) if v["ok"] == true), "{folder}: it goes on when there is room");
+    });
+    for n in 0..all.len() {
+        let v = send(n).unwrap();
+        assert_eq!(v["repeated"] == true, n < before || logs, "{folder} {n}: {v}");
+    }
+    let v = pc.ok("workspace_flush", json!({"actor": "t"}));
+    assert!(v["ok"] == true && v["left"] == 0 && v["set_aside"].as_u64().unwrap_or(0) == 0, "{folder}: {v}");
+    once(&pc, false);
+    pc.check();
+}
+
+/// The disk is full, that of the folder, that of the log, or both are one. What was answered is there
+/// once when there is room again, also when the server is killed meanwhile; what could not be noted
+/// was not answered as written.
+#[test]
+fn a_full_disk_loses_nothing_that_was_answered() {
+    std::thread::scope(|t| {
+        for folder in ["", "ws", "state"] {
+            for killed in [false, true] {
+                t.spawn(move || no_room(folder, killed));
+            }
+        }
     });
 }

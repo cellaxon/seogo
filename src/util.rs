@@ -507,9 +507,8 @@ pub fn random_hex() -> String {
 /// link at `path` is never opened), write it through that handle and flush
 /// it to disk. On failure the new file is removed again.
 pub fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    let r = f.write_all(data).and_then(|_| crate::calllog::disk_sync(|| f.sync_all()));
+    let r = crate::txn::fault::write_all(&mut f, path, data).and_then(|_| crate::calllog::disk_sync(|| f.sync_all()));
     if r.is_err() {
         drop(f);
         let _ = std::fs::remove_file(path);
