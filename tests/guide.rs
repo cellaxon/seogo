@@ -596,7 +596,7 @@ fn pictures_are_the_same_before_and_after_they_are_saved() {
         Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({"ok": true}), ..Default::default() };
     saver.accept(saver.number(), w).unwrap();
     let before = see();
-    assert!(before.0.contains("- Portrait: everybody has one\n") && !before.0.contains("not on this computer"), "{}", before.0);
+    assert!(before.0.contains("- Portrait: everybody has one\n") && !before.0.contains("not on this PC"), "{}", before.0);
     assert!(before.1.is_empty() && before.2.len() == 1 && before.2[0].contains("kind = \\\"photo") && !before.2[0].contains("path ="), "{before:?}");
     assert!(!d.path().join("photos/mira/about.md").exists());
     assert_eq!(saver.flush(&ws, PATIENCE)["saved"], 3);
