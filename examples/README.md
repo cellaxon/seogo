@@ -33,15 +33,15 @@ A small team with rooms, modelled on the test fixture:
 - `people.jsonl`: an append-only event log (`hire`, `change`, `leave`, ...) with an
   effective `date`, a unique `event` id and a `recorded` time per line. Write tools
   only ever append to it.
-- `people/<id>-<slug>/`: one folder per person (`PROFILE.md`, `NOTES.md`). Every
+- `people/<id>-<slug>/`: one folder per persona (`PROFILE.md`, `NOTES.md`). Every
   record needs a folder and every folder a record (`require_all_sources`).
 - `rooms/*.md`: one file per room with a member table. The `room` bundle checks the
-  table against the people whose `team` points at the room (`consistent_with`).
+  table against the personas whose `team` points at the room (`consistent_with`).
 - `RULES.md`: `##` sections become `rule` nodes; the `session` bundle prints them
   before the `room` bundle. `Photos` is only named there, with the call that reads it.
 - `memories/`: a Markdown memory store, one file per entry. `memories/world` holds the
   [world](../docs/config.md#a-world): what everybody here knows.
-- `.seogo/setup.toml`: per-PC setup checked by `seogo doctor`, with storage rules
+- `.seogo/setup.toml`: per-computer setup checked by `seogo doctor`, with storage rules
   (`*.mp4` and photos under `media/photos/` stay out of git, `avatar/` folders stay
   in git) and the mirror switched on. Its one client only runs `git --version`.
 
@@ -51,15 +51,15 @@ cargo run -- --workspace examples/team query person
 cargo run -- --workspace examples/team doctor
 ```
 
-`doctor` reports warnings on a fresh PC (no server or room token yet, schedule
+`doctor` reports warnings on a fresh computer (no server or room token yet, schedule
 off, git blocks missing); `seogo setup --apply` would create the tokens under
 `%APPDATA%/seogo-example/`, outside the repository. Commands that write (for
-example `memory add`) create `.seogo/local/` with the audit log; it is per-PC
-state and is not part of the example.
+example `memory add`) create `.seogo/local/` with the audit log; it is per-computer
+state and isn't part of the example.
 
 ## pack
 
-Not a workspace: a world, two people and two rooms to give to others
+Not a workspace: a world, two personas and two rooms to give to others
 ([docs/pack-format.md](../docs/pack-format.md)).
 
 ```sh

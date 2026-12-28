@@ -26,7 +26,7 @@ does not wait for a reload of the workspace. Then it applies the plan:
    registry that could be applied before must still be applied. If not, the
    write is refused with `check_failed` and nothing was written. Relation and
    bundle checks are not part of this step: a write can succeed and leave a
-   `seogo check` error (for example a new person that no room lists yet); run
+   `seogo check` error (for example a new persona that no room lists yet); run
    `workspace_check` or `seogo check` after a batch of writes. From here on the
    write is accepted (see [the time limit](#at-most-5-seconds-until-a-write-starts)).
 4. Compare the files again, then write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
@@ -124,7 +124,7 @@ store, they stop and name `seogo flush`.
 
 ## Writes that are answered first
 
-Off unless this PC's local config says `[accept] mode = "async"`
+Off unless this computer's local config says `[accept] mode = "async"`
 ([config.md](config.md#local-config)); `seogo setup --apply --answer-first on` writes that, and `off` takes it back
 ([how](config.md#answering-first)). Then the HTTP server may answer a write when it is in the
 *accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
@@ -202,9 +202,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   or after a kill between the files and the note that they are saved, looks in the audit log and in the transaction that is on its way which lines are in the file already, and shows each once.
 - **Nodes and resources:** an event of a node and a line of the resource registry are added to the end of the list as it is when they are
   saved, so lines someone else added meanwhile stay. Writes of nodes and resources that wait are saved together, because a rule
-  may be about several of them (a team has one lead). When one does not go with what someone else added (the same number on two PCs, a second lead), theirs
+  may be about several of them (a team has one lead). When one does not go with what someone else added (the same number on two computers, a second lead), theirs
   stays and seogo's write is kept aside like any conflict; the others are saved. If the workspace has an error because of the two, this happens
-  a few seconds after the server notices it. New numbers go on from the highest one that was ever answered on this PC, also of a write that waits or
+  a few seconds after the server notices it. New numbers go on from the highest one that was ever answered on this computer, also of a write that waits or
   was kept aside. `write_resolve` can only close such a conflict (`keep: person`): make the write again if it is still wanted.
 - **A resource's file** may not be there while its write waits: `node_get` and `resource_list` say so in `note`. Call
   `workspace_flush` before opening it by its path.
@@ -254,7 +254,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **Damaged lines:** the other lines are saved, and a copy of the file stays in `damaged/` of the log. `seogo doctor`,
   `/health` and `seogo commit` mention it until somebody has looked at the copy and removed it.
 - **When the workspace cannot be loaded** (a file is no text, for example), nodes and resources wait, because nobody can tell
-  whether another PC used the same number. The reason is in `/health` and `seogo doctor`; pages and memory entries are saved.
+  whether another computer used the same number. The reason is in `/health` and `seogo doctor`; pages and memory entries are saved.
 - **A failed rollback** ([below](#what-is-not-guaranteed)) holds up everything that waits, memory entries too: they are saved the same way as the rest.
 - **When a server starts while a command still saves** what the last server left, it waits 5 seconds and then goes on without the
   log: it answers writes when they are in the files, `/health` says `starting` (`writes`) and `seogo doctor` warns. It tries again every
@@ -321,7 +321,7 @@ same: an entry it queues keeps its number.
 - **A repeated answer is only given to a caller who may use the tool** (room,
   room token and actor are checked again). An approval code is not used twice.
 - **Remembered for 7 days** (`[requests] keep_days` in the
-  [local config](config.md#local-config)), on this PC only: in
+  [local config](config.md#local-config)), on this computer only: in
   `requests/<workspace>/` of the state folder (`%LOCALAPPDATA%/seogo`,
   `$SEOGO_STATE_DIR` overrides). The files hold the answers, which name files
   and, for memory tools, contain the entry; tokens are not stored.
@@ -373,14 +373,14 @@ The line has no texts, except the first 50 characters of a memory entry (none of
 - **A write that waits** stays in the accept log; the undo is answered after it, and both are saved in that order. A write that was **kept
   aside** is in no file: `write_resolve` settles it. **Committed or pushed** writes are undone by a new change that the next commit takes;
   no history is rewritten.
-- **What cannot be undone:** a purge; a change of the keeper (`workspace_keeper` with the one before does it); undoing a hire or a return while that person is the keeper; a write that changed a file that is no text or is over 1 MiB, or more than 4 MiB in all; a write whose
+- **What cannot be undone:** a purge; a change of the keeper (`workspace_keeper` with the one before does it); undoing a hire or a return while that persona is the keeper; a write that changed a file that is no text or is over 1 MiB, or more than 4 MiB in all; a write whose
   old or new text looks like a secret. The answer of such a write says so at once in `undo_note`; the write itself counts.
-  Later the undo is refused for a write that is older than 7 days, was made on another PC or by hand, or was made before the update to 0.4.0.
-- **Where the old texts are:** in `undo/<workspace>/` of the state folder (like the request numbers), only on the PC that made the write, readable only by this
+  Later the undo is refused for a write that is older than 7 days, was made on another computer or by hand, or was made before the update to 0.4.0.
+- **Where the old texts are:** in `undo/<workspace>/` of the state folder (like the request numbers), only on the computer that made the write, readable only by this
   user on Linux and macOS, never in the workspace, in git or in a mirror. The oldest are removed when all of them take more
-  than 64 MiB. After 7 days an undo is refused, and the record is removed within a day while a server runs or writes are made on this PC, also when the
+  than 64 MiB. After 7 days an undo is refused, and the record is removed within a day while a server runs or writes are made on this computer, also when the
   workspace itself is gone. seogo removes only files with the names it gives, and only there. That touches neither the accept log nor the request numbers. A purge removes the kept texts of
-  its files; a purge by 0.3.1 or on another PC does not, so the text can stay in a record for up to 7 days. `memory_forget` with `purge=true` removes the records that have the entry. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
+  its files; a purge by 0.3.1 or on another computer does not, so the text can stay in a record for up to 7 days. `memory_forget` with `purge=true` removes the records that have the entry. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
 - A power failure right after the answer can lose or damage the record, not the write. Then the undo says so and changes nothing. A kill
   loses no record of an answered write. A memory write that was killed before its answer may be made and have no record.
 
@@ -458,7 +458,7 @@ macOS an open file is replaced like any other.
   `workspace_check` reads everything.
 - **Journals are checked before recovery acts on them.** `.seogo`,
   `.seogo/local` and `.seogo/local/txn` must be real folders, not links or
-  junctions (the same holds for every other per-PC state folder: pending
+  junctions (the same holds for every other per-computer state folder: pending
   approvals, setup and schedule state). Each journal must be named after its
   folder, every path in it must be a workspace path without `..` or a link
   on the way and outside the protected paths (the built-in ones and this

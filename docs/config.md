@@ -5,8 +5,8 @@ seogo reads three configuration files:
 | file | where | committed | holds |
 |---|---|---|---|
 | `seogo.toml` | workspace root (or `--config <file>`) | yes | what the files mean: node types, relations, bundles, memory, writes, permissions |
-| `.seogo/setup.toml` | workspace | yes | how a PC is set up: version, port, rooms, clients, schedule, storage rules |
-| local config | per user, outside the workspace | no | per-PC commands (hooks) and the mirror folder |
+| `.seogo/setup.toml` | workspace | yes | how a computer is set up: version, port, rooms, clients, schedule, storage rules |
+| local config | per user, outside the workspace | no | per-computer commands (hooks) and the mirror folder |
 
 All three are TOML. What `seogo setup --connect` chose is a fourth file, which seogo writes itself ([connections](#connections)). **Unknown keys are errors** in every table (`deny_unknown_fields`), so a
 typo fails the load instead of being ignored. When a file does not load, the error first says
@@ -42,7 +42,7 @@ schema_version = 1
 | `relations` | array of tables | `[]` | Edges between nodes. |
 | `bundles` | array of tables | `[]` | Context bundles (`context_bundle`, `seogo bundle`). |
 | `memory` | table | none | Memory store. Without it there are no memory tools. |
-| `persona` | table | see below | Which nodes are people, and what agents are told about them. |
+| `persona` | table | see below | Which nodes are personas, and what agents are told about them. |
 | `maps` | table of tables | `{}` | Lookup tables for templates: `[maps.team]` with `"01" = "Build"` is used as `{map.team[team]}`. |
 | `permissions` | table | see below | Roles, room grants, confirmation gates. |
 | `write` | table | see below | Write tools (off by default). |
@@ -50,7 +50,7 @@ schema_version = 1
 | `wiki` | table | none | Wiki layer. |
 | `server` | table | see below | HTTP server port and token file. |
 | `commit` | table | see below | `seogo commit` and its optional daily schedule. |
-| `hooks` | table | empty | **Ignored** here (a pulled change must never add commands that a PC runs); `check` warns. Put hooks in the [local config](#local-config). |
+| `hooks` | table | empty | **Ignored** here (a pulled change must never add commands that a computer runs); `check` warns. Put hooks in the [local config](#local-config). |
 
 Validation on load: type names are unique and every type has at least one source; relation
 ends and bundle targets name a known type (or the memory, resource or wiki node type);
@@ -67,7 +67,7 @@ ends and bundle targets name a known type (or the memory, resource or wiki node 
 | `secret_builtin` | bool | `true` | Use the built-in patterns: GitHub, GitLab, `sk-`, Slack, Google and AWS keys, private keys, JWTs, bearer tokens, `password: <6+ characters>` and card numbers that pass the Luhn check. The error names the pattern and the character where it matched. Set `false` only if they refuse text you need to store; `secret_patterns` still apply. |
 | `protected_paths` | array of strings | `[]` | Paths no store (e.g. a memory store, a migration target) may live in, such as folders owned by other tools. |
 | `snippet_chars` | integer | `240` | Maximum characters of a search snippet. |
-| `instructions` | string | `""` | Text added to the server instructions shown to MCP clients: after seogo's own text, or, in a workspace with [people](#persona), between the rule about them and seogo's own text. |
+| `instructions` | string | `""` | Text added to the server instructions shown to MCP clients: after seogo's own text, or, in a workspace with [personas](#persona), between the rule about them and seogo's own text. |
 
 Some clients cut the instructions: Claude Code after 4,096 characters, before its version 2.1.296 after 2,048. `seogo check`
 and `seogo doctor` warn when all of them together are longer than 2,048.
@@ -147,7 +147,7 @@ The node id and `heading` field are the heading text; `level` is the heading lev
 |---|---|---|---|
 | `path` | string | required | The Markdown file. |
 | `levels` | array of integers | `[2]` | Heading levels that start a section. |
-| `not_in_bundles` | array of strings | `[]` | Sections with an anchor that no bundle shows on purpose, by id (see below). seogo 0.3.1 and earlier refuse it: add it when every PC is upgraded. |
+| `not_in_bundles` | array of strings | `[]` | Sections with an anchor that no bundle shows on purpose, by id (see below). seogo 0.3.1 and earlier refuse it: add it when every computer is upgraded. |
 
 When bundles show sections of the type (`rules`, `rules_on_demand` of a bundle with `wrap`), `seogo check` and
 `seogo doctor` warn about each section with an anchor (`{#id}`) in its files that no bundle has there: a room prepared with
@@ -158,7 +158,7 @@ Add the section to a bundle, or name it in `not_in_bundles`. A name there that f
 shows, is a warning too.
 
 **`kind = "events"`**: an append-only JSONL event log, replayed in (effective date, recorded
-time, event id, line) order so that lines merged from several PCs give the same result
+time, event id, line) order so that lines merged from several computers give the same result
 everywhere. Write tools only ever append to it.
 
 | key | type | default | meaning |
@@ -217,7 +217,7 @@ item, and a filter with `eq` or `in` matches when one item does. A list cannot b
 - The answer of `node_update` and `node_restore`, and of their dry run, says under `lists` what is `added` and `removed` and what was there `before`,
   also when `null` takes the whole list away.
   `workspace_types` names the list fields of a type under `lists`.
-- Two PCs that both change the same list before a sync: the list of the later line in the log counts, and what the other PC
+- Two computers that both change the same list before a sync: the list of the later line in the log counts, and what the other computer
   added is gone without a conflict. Look at the list after the sync and write it again.
 - `clear_value` does not work for a list. `[]` empties it, but the field stays, so `exists = true` still matches.
 - `same_field` relations, the checks `unique` and `count_per_group`, `{map.name[field]}`, labels and templates take a list as
@@ -306,9 +306,9 @@ docs and memories.
 | `description` | string | `""` | Shown to clients. |
 | `target` | string | required | Type of the target node. |
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
-| `layout` | string | `"card"` | `card`: with [people](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without people it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
+| `layout` | string | `"card"` | `card`: with [personas](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without personas it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
 | `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
-| `warn_member_bytes` | integer | none | The same for one member: `check` and `doctor` count the members whose docs and memories are larger, and name the three largest. 4000 is a good start for people. |
+| `warn_member_bytes` | integer | none | The same for one member: `check` and `doctor` count the members whose docs and memories are larger, and name the three largest. 4000 is a good start for personas. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
 `[[bundles.cases]]`:
@@ -355,8 +355,8 @@ docs and memories.
 
 #### The card of a room
 
-In a workspace with [people](#persona) a bundle does not send everybody's texts. It gives what is needed to prepare the room; the
-texts of a person come when that person is going to speak. The answer starts with a short card:
+In a workspace with [personas](#persona) a bundle does not send everybody's texts. It gives what is needed to prepare the room; the
+texts of a persona come when that persona is going to speak. The answer starts with a short card:
 
 ```text
 # Room card: Dev
@@ -372,16 +372,16 @@ texts of a person come when that person is going to speak. The answer starts wit
 The line about writing says what `[write]`, `[memory]` and the default role allow: everything, memories only, or nothing. It is left out
 where that is not certain: when there are `[[permissions.rooms]]`, or the role may write only a part (some groups or `types`).
 
-Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
-files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
+Then come the target's doc, the rules, the basics of the personas, the texts of the personas named in `ids`, and in pick mode the
+files of `pick_docs`. A bundle that shows one persona (`self_member`) prepares no room and has no card. Members who are not
 active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
 when `ids` names them, and the card says that they are only for reading.
 
 - **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
   speaks. A field can be read from a document:
-  `extract = [{ field = "voice", doc = "PROFILE.md", pattern = '^- Voice:\s*(.+)$' }]`. A field that a person lacks is left out;
+  `extract = [{ field = "voice", doc = "PROFILE.md", pattern = '^- Voice:\s*(.+)$' }]`. A field that a persona lacks is left out;
   `seogo doctor` says when nobody has any of them.
-- **Large rooms** (more than `max_basics` members) show only those of `lead_where`. Without it the card says how many people there
+- **Large rooms** (more than `max_basics` members) show only those of `lead_where`. Without it the card says how many personas there
   are and how to look for one.
 - **One member**, or `people = "full"`: the texts come at once, for there is nobody to choose.
 - **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
@@ -389,7 +389,7 @@ when `ids` names them, and the card says that they are only for reading.
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
 - **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
   `include=["<file>"]` gets one at any time.
-- **`require_docs`** looks at the first of the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
+- **`require_docs`** looks at the first of the `docs` of everybody while nobody is named (not in pick mode), else at those of the personas in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
   told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
@@ -397,10 +397,10 @@ when `ids` names them, and the card says that they are only for reading.
 #### Who speaks
 
 An agent passes the message it is about to answer: `context_bundle(name="session", id="01", for="<the whole message>")`. Then one call
-prepares the room and brings the texts of the person who answers. The first that fits decides, and the card says why:
+prepares the room and brings the texts of the persona who answers. The first that fits decides, and the card says why:
 
-1. `ids`: the people the caller names. `pick=N` adds N members at random.
-2. The people the message calls.
+1. `ids`: the personas the caller names. `pick=N` adds N members at random.
+2. The personas the message calls.
 3. Everyone, when the message asks them all and the room allows it (below).
 4. `pick=N`, or `pick_random` of the case: members at random who work now.
 5. The members whom the room itself names (`lead_from`), else those of `lead_where`.
@@ -408,28 +408,28 @@ prepares the room and brings the texts of the person who answers. The first that
 
 Without `ids`, `for` and `pick` there are only basics.
 
-- **A name is a call only when that is certain.** First come the people who are spoken to: `@name`, a name with a comma at the start
-  of a sentence, a greeting before it, in Korean also a calling ending (a name that ends in "i" may lose it there). When there are none: the one person whose full name is in
+- **A name is a call only when that is certain.** First come the personas who are spoken to: `@name`, a name with a comma at the start
+  of a sentence, a greeting before it, in Korean also a calling ending (a name that ends in "i" may lose it there). When there are none: the one persona whose full name is in
   the message, or whose name has a Korean title. Of several who are only spoken about none is certain. Anything else may be an
   ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
-  says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
+  says "Perhaps the message means: ...". So it does when several personas have the name. A name that six or more members or all of
   them share is not looked at.
 - **A list of names at the start of a sentence** calls everyone in it: "Sora, Ben, Seorangi. What do you think?", "Hi Sora and Ben,". The sentence
-  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. After two names with a comma the last one needs no mark ("Sora, Ben, Seorangi what do you think?"). "What do Sora and Ben think?" is no such list. When a person of the
+  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. After two names with a comma the last one needs no mark ("Sora, Ben, Seorangi what do you think?"). "What do Sora and Ben think?" is no such list. When a persona of the
   workspace who is not in the room is in the list, the card says so: "Also called, but not in this room: ...".
 - **A question to everyone** ("What does everyone think?") is answered by everyone who works in the room, in a room of more than five by three: up to two whose
-  texts mention the subject, each for other words of it, and the rest at random. "What do the others think?" leaves out the people in `have`. This counts only in a room whose
+  texts mention the subject, each for other words of it, and the rest at random. "What do the others think?" leaves out the personas in `have`. This counts only in a room whose
   document (`target_doc`) has the comment `<!-- seogo:everyone -->`; the rooms of a new folder have it at the end of the line "Who answers". `pick_random` and `people = "full"` win over it, and so
-  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that person answers. It is known by its words, in English or Korean
-  (`[everyone]` in `locales/*.toml`). "Delete all of them", "translate everyone's comments" and "do you think everyone will like it?" are no such questions: one person answers a task. When
-  seogo misses one, one person answers as before; call the others by name then.
+  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that persona answers. It is known by its words, in English or Korean
+  (`[everyone]` in `locales/*.toml`). "Delete all of them", "translate everyone's comments" and "do you think everyone will like it?" are no such questions: one persona answers a task. When
+  seogo misses one, one persona answers as before; call the others by name then.
 - **What is quoted is not looked at**: lines that begin with `>` and code blocks, for names and for a question to everyone, and for the latter also what stands in quotation marks.
-- In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
+- In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five personas whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
 - `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
   writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
-  they come again and the card says so. `have=["0002"]` leaves out the texts of that person; those have no code. A text without the
+  they come again and the card says so. `have=["0002"]` leaves out the texts of that persona; those have no code. A text without the
   room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
   use `have` after a summary.
 - **A room that is open hears that its rules changed.** When the document, the rules or the short lines about the personas of a room
@@ -440,14 +440,14 @@ Without `ids`, `for` and `pick` there are only basics.
   - one that was open while the server was restarted. It has to connect again, and then knows nothing of before;
   - a program that uses MCP without sessions (its version 2026-07-28);
   - changes in the persona's own files (`PROFILE.md` and others): the code is not about those.
-- **A bundle without a card** (`layout = "plain"`, or members who are not people) gives everybody's texts, whatever `for` says:
+- **A bundle without a card** (`layout = "plain"`, or members who are not personas) gives everybody's texts, whatever `for` says:
   nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.
 
 On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
 because an older server would not know them.
 
-#### What to write in the files of a person
+#### <a id="what-to-write-in-the-files-of-a-person"></a>What to write in the files of a persona
 
 The texts of a speaker are read before every first answer. Write **what speaking needs into one short file**: voice, character, what
 never to say or do. Everything else (background, interests, past work) goes into another file, which an agent opens when an answer
@@ -495,7 +495,7 @@ one 1. The `parts` always add up to the whole text:
 | part | what |
 |---|---|
 | `card` | The [card](#the-card-of-a-room). |
-| `people` | The [basics](#the-card-of-a-room) of the people. |
+| `people` | The [basics](#the-card-of-a-room) of the personas. |
 | `rules` | Rule sections. |
 | `target` | The target's own doc. |
 | `pick_docs` | Files shown in pick mode. |
@@ -548,14 +548,14 @@ rules_from = "rules"         # and what this room asks for
 rules = ["Room etiquette"]
 rules_on_demand = [
   "Memory",                                                        # the line is the section's first line
-  { name = "Photos", about = "Before you use a photo of a person." },  # or your own
+  { name = "Photos", about = "Before you use a photo of a persona." },  # or your own
 ]
 ```
 
 ```text
 ## Read when needed
 ...
-- Photos: Before you use a photo of a person. Read: `node_get(id="Photos", type="rule", docs=["body"])`
+- Photos: Before you use a photo of a persona. Read: `node_get(id="Photos", type="rule", docs=["body"])`
 ```
 
 - Write `about` as the moment to read it ("Before you ..."). An agent decides by this line alone;
@@ -570,10 +570,10 @@ rules_on_demand = [
 
 #### A world
 
-People who share a workspace also share a background: where they live and work, and who the user is there. Without it
+Personas who share a workspace also share a background: where they live and work, and who the user is there. Without it
 somebody makes up a home in another town than the rest. This background is called the **world**. It can be a company, a
 school, a family or a village you made up. seogo has no setting for it and does not know what is in it: the world is a node
-that has memories, like a person, and a rule that says when to read them. The facts are not part of a room's text. An
+that has memories, like a persona, and a rule that says when to read them. The facts are not part of a room's text. An
 agent reads them when it needs them, so a new fact counts in every room at once and no room has to be prepared again.
 
 1. The items of the world, each with an id of your choice, and the right to have memories:
@@ -608,7 +608,7 @@ In a workspace that is in use, do the same in this order: the type and `owner_ty
 - One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
   another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
   on.
-- The items are not people: they are members of no bundle, so nobody answers as them and no message calls them.
+- The items are not personas: they are members of no bundle, so nobody answers as them and no message calls them.
 - Keep the rule in `rules`, not in `rules_on_demand`: it is what tells an agent to look.
 - Where memory is read-only, leave the line about writing out of the rule.
 - No setting here is new, so seogo 0.3.1 reads such a workspace too.
@@ -629,81 +629,81 @@ spelling in other letters. The second one shows every line, and has the code for
 **What stays:** records of the past, that is texts whose file name or folder begins with a date or that have `date` at their top (`past = ["dated"]` takes them in); read-only wiki pages and
 `raw_dir`; files outside these places; earlier lines of logs; git history. `skip` leaves out files, folders and memories. `seogo.toml` is never changed: the answer names the lines.
 
-A person is found by a former name from then on, with a note who it is now. When somebody else has that name today, both are named. Writes take no former name.
+A persona is found by a former name from then on, with a note who it is now. When somebody else has that name today, both are named. Writes take no former name.
 
 **One word that may be any word.** A whole name with its surname, or of two words, is certain wherever it is. One of a single word, as most rooms have ("Meeting", "Home"), is certain in the log, in the folder of whoever has it
 and in paths; elsewhere each place has a number and is asked about. A file with records of another program (`kind = "records"`) is never written: `stays` and `afterwards` name it, and `lost_relations` the relations by name that end with it.
 
-**Folders without a number** (`photos/ada` instead of `photos/0001-ada`): two people cannot swap them or one take over that of the other at once, as another PC could not tell whose photos are in it. Change them one after the other and let every PC sync in between.
+**Folders without a number** (`photos/ada` instead of `photos/0001-ada`): two personas cannot swap them or one take over that of the other at once, as another computer could not tell whose photos are in it. Change them one after the other and let every computer sync in between.
 A folder that has files of somebody else is not joined.
 
 Everything changes or nothing: when it is ended in the middle, the next command or start of the server puts the files back, or, when the files are done, finishes the memories. A photo that
 another program has open stops it before anything changes. `workspace_undo` takes it back for 7 days, unless something was written there since; then give the old name with `node_rename`.
 
-**Open chats** still have the old name. On a PC with a [connection](#connections) `next` in the answer is the command that tells them: `seogo setup --apply --tell-chats <number> --plan <code>`. It goes to
-the open chats of the rooms the person is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
-cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
+**Open chats** still have the old name. On a computer with a [connection](#connections) `next` in the answer is the command that tells them: `seogo setup --apply --tell-chats <number> --plan <code>`. It goes to
+the open chats of the rooms the persona is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
+cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every computer for its own chats.
 
-**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file (when git has the registry; else of none), right after it receives, and later when something turns up
-in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. A registry that git does not have gets the new paths too, for each line whose file is the one in the new place (by its hash, when the line has one); `seogo sync` names the others. Only folders of the one with the new name are moved, by what the ledger and the changes this PC made or followed say they are and were called, and nothing goes
-out of or into the memories or a `protected` path; what a list names beyond that stays, and `seogo sync` says so as long as it is there. The names of photos that you chose where seogo asked are written there too: `names_in_git` in the preview. Let every PC sync before you change a name, and upgrade all of them first. Memories that
-only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
+**Other computers.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file (when git has the registry; else of none), right after it receives, and later when something turns up
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. A registry that git does not have gets the new paths too, for each line whose file is the one in the new place (by its hash, when the line has one); `seogo sync` names the others. Only folders of the one with the new name are moved, by what the ledger and the changes this computer made or followed say they are and were called, and nothing goes
+out of or into the memories or a `protected` path; what a list names beyond that stays, and `seogo sync` says so as long as it is there. The names of photos that you chose where seogo asked are written there too: `names_in_git` in the preview. Let every computer sync before you change a name, and upgrade all of them first. Memories that
+only one computer has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
 
 `seogo rename <id> --left` counts where former names still are. Several at once, also two who swap names: up to 20 in `changes`, or `seogo rename --from names.json`.
 
 ### `[persona]`
 
-In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
+In a workspace with personas an agent should answer as one of them, always: also a short question, a check or a
 report from another agent. seogo tells it so without any setting, in three places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
 - `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these
   first. `workspace_types` also names the `rooms` (the first 50; `rooms_more` counts the others). Without a bundle that
-  has people there is nothing to call, and no `prepare`;
+  has personas there is nothing to call, and no `prepare`;
 - the [card](#the-card-of-a-room) at the start of a bundle.
 
 The rule, `prepare` and the card leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
-rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
+rules say comes first, e.g. that nobody speaks as a persona there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | `false`: agents are told nothing about people, and bundles have no card. |
-| `types` | array of strings | `[]` | The node types that are people. Empty: the types that are members of a bundle **and** own memories. |
+| `enabled` | bool | `true` | `false`: agents are told nothing about personas, and bundles have no card. |
+| `types` | array of strings | `[]` | The node types that are personas. Empty: the types that are members of a bundle **and** own memories. |
 | `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
 | `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
 | `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
-| `keeper` | string | none | The id of the person who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
+| `keeper` | string | none | The id of the persona who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
 
-- Nothing is said while no person is active (for a type with an event log: `active_value`).
-- When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
+- Nothing is said while no persona is active (for a type with an event log: `active_value`).
+- When bundles have members but seogo cannot tell whether they are personas (no memory store, or it belongs to other types),
   `seogo doctor` asks for `types`, or for `enabled = false`.
-- When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
+- When seogo found the types by itself, `seogo doctor` names them. Are they not personas you want to hear from (staff records,
   products with memories)? Set `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+- `seogo init` writes `types` for a workspace of personas. In a folder without personas it also puts in a first persona (Seorangi,
   a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
   `rooms.jsonl` and `rooms/`, `rules/` (`common` and `personal` for every room; `work`, `records` and `talk` for the rooms that name them),
-  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  `templates/` for new personas and rooms, and `resources.jsonl` with the picture. This persona is the first
   [keeper](#the-keeper). No later version writes these files again.
-- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what people do when they are asked something about
+- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what personas do when they are asked something about
   themselves that is not written down. `invent`: they decide on something that fits their profile, answer, and keep it as a memory
   with the tag `personal`, without saying so. `ask`: they ask you first. `unknown`: they say that they do not know. `invent` is for
-  made-up people and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
+  made-up personas and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
   for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
-  `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
+  `[memory] allowed_tags`, put `personal` in that list. A folder that had personas before gets the rule by hand: a rule like the others,
   named in `rules` of the bundle for a room.
 - In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
   turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
   keeping.
-- `init` leaves the rest to the first conversation, unless you answer `now`: the world the people live in (the background everybody
+- `init` leaves the rest to the first conversation, unless you answer `now`: the world the personas live in (the background everybody
   shares, whatever it is), who you are in it, and `personal`. As options: `--world` takes one of the samples (`company`, `school`,
   `village`, `kingdom`, `ship`; another option replaces that part of it) or your own words, with `--world-name`, `--world-facts`
-  (` / ` between several), `--user` and `--call`; `--private yes` for [what stays on this PC](#private-memory). With any of these, or `--personal`, nothing of this is asked, and what you left
+  (` / ` between several), `--user` and `--call`; `--private yes` for [what stays on this computer](#private-memory). With any of these, or `--personal`, nothing of this is asked, and what you left
   out stays open. The answers are memories, and the rule `rules/world` names the world ([a world](#a-world) says how it works and how
   to change it). The type `world` and the rule are there in every new folder where memories can be written.
 - The first interview: with `--access full` the last line of the first room's `ROOM.md` lets whoever answers there offer it, once
   in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
   line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most seven questions (what the folder
-  is for, the world, you, people, rooms, personal details, what stays on this PC), each of which may be skipped, then a summary, and only after your yes
+  is for, the world, you, personas, rooms, personal details, what stays on this computer), each of which may be skipped, then a summary, and only after your yes
   is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. Once something is
   written about the world, or there is a second room, the card leaves the line out by itself and says that the folder is set up; the file keeps it. In a folder
   made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
@@ -715,14 +715,14 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
   `seogo init --preset personas --starter all --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
-- Somebody else's world, people and rooms can come in as a [pack](#a-pack-of-somebody-else).
-- seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
+- Somebody else's world, personas and rooms can come in as a [pack](#a-pack-of-somebody-else).
+- seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every computer that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
 
 #### A pack of somebody else
 
-A [pack](pack-format.md) is a made-up world with its people and rooms, as a folder, a zip or a folder in a public repository on GitHub. Two ways to take one in:
+A [pack](pack-format.md) is a made-up world with its personas and rooms, as a folder, a zip or a folder in a public repository on GitHub. Two ways to take one in:
 
 ```sh
 seogo pack import tidewater.zip --into my-village   # a new folder (or: seogo init my-village --pack tidewater.zip)
@@ -748,13 +748,13 @@ although `terminal` is what other writes take then.
 
 **What comes in:**
 
-- People and rooms get the next free numbers, and folders such as `people/0002-person`: no text of a pack is part of a path. Their lines in the logs have `_from_pack`, which says the pack, its author, version and
+- Personas and rooms get the next free numbers, and folders such as `people/0002-person`: no text of a pack is part of a path. Their lines in the logs have `_from_pack`, which says the pack, its author, version and
   fingerprint, and who it was there. So a later version of the same pack leaves out who is here already.
 - The facts of the world become memories of `world`, and who the user is becomes one of `user`, unless it is written down already. **Two worlds are never mixed:** a folder with
-  another world gets the people and rooms only. For the world too, take a new folder.
+  another world gets the personas and rooms only. For the world too, take a new folder.
 - No rule, no setting and no right comes from a pack. Rooms are made from the template of the folder.
 
-**`workspace_undo` takes all of it back at once,** for 7 days, while nobody changed it. Whoever came in is not deleted then: they are people who left, their files stay, and the facts are archived. In a folder that asks
+**`workspace_undo` takes all of it back at once,** for 7 days, while nobody changed it. Whoever came in is not deleted then: they are personas who left, their files stay, and the facts are archived. In a folder that asks
 for `node_end` (as `seogo init` makes it) the undo asks too.
 
 A new folder is made beside its place, checked as `seogo check` does it, and then gets its name: it is there as a whole or not at all. It takes `--lang` (else the language of the pack), `--access` (else `full`) and `--memory`;
@@ -777,13 +777,13 @@ seogo pack export --people Sora,Ben --author "Little Lighthouse" --license CC-BY
 Without `--people`, `--room` or `--world-only` everybody who works is in it, with the rooms and the world. The first call makes nothing. It shows everything that would be in the pack, asks for what is open (`needs`, answered with `--set`), writes the
 whole text into a file for you to read, and gives a code; the same command with `--confirm <code>` writes `<home>/seogo-packs/<id>.seogo-pack.zip`, or `--to <file or folder>`. A file that is there is never replaced, and no pack is written into a seogo folder.
 
-- **In a pack are only:** names, roles, emoji, ways to talk and other names, the texts of people (`PROFILE.md`, `NOTES.md`), what a room is for, pictures, and the facts about the world. Each fact is shown.
-- **Never in it:** memories of people or about you, private memories, rules, settings, tokens. The finished file is opened again and checked as an import does it, and searched for what is in your memories. When a text of a person repeats
+- **In a pack are only:** names, roles, emoji, ways to talk and other names, the texts of personas (`PROFILE.md`, `NOTES.md`), what a room is for, pictures, and the facts about the world. Each fact is shown.
+- **Never in it:** memories of personas or about you, private memories, rules, settings, tokens. The finished file is opened again and checked as an import does it, and searched for what is in your memories. When a text of a persona repeats
   something about you, nothing is made. A short memory (`Likes tea`) may be the same by chance, so there seogo only asks. It finds the same words, not the same thing in other words: read the text before you say yes.
 - **Pictures** lose the place, the camera and the time. seogo asks whether they are drawn, made by a program, or photos; a photo comes in only when you name it (`--photos <id>`).
 - Before you give it away: a real person has to agree, and a character out of somebody else's work is not yours to give. seogo asks, and cannot know.
-- **`.seogo/pack-map.toml`:** in a folder that you built yourself seogo may ask which type is that of the people, or which file is the profile (`--map profile=CARD.md`). It keeps the answers there. Nothing else is in the file, older versions pass over it, and it can go to your
-  other PCs with git.
+- **`.seogo/pack-map.toml`:** in a folder that you built yourself seogo may ask which type is that of the personas, or which file is the profile (`--map profile=CARD.md`). It keeps the answers there. Nothing else is in the file, older versions pass over it, and it can go to your
+  other computers with git.
 
 #### Backups
 
@@ -794,9 +794,9 @@ seogo restore <backup> --into <new folder>      # everything, as a new folder
 seogo restore <backup> --people Sora            # Sora, into the folder you are in
 ```
 
-**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It is one new file on your PC, so it asks only when something is open (below). It works while the server runs, and nobody has to wait for large pictures.
+**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It is one new file on your computer, so it asks only when something is open (below). It works while the server runs, and nobody has to wait for large pictures.
 
-- In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this PC, and what was left out and why.
+- In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this computer, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
 - **Memories that git leaves out.** When a rule in `.gitignore` keeps some memories out of git and not the others, somebody may want them private, so seogo asks before they are in a backup: `--hidden-memories in` or `out`. The question names the owners and how many, never a text.
@@ -809,29 +809,29 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 
 - **The whole folder comes back only as a new one.** No command replaces a folder that is in use. Afterwards `seogo setup` prepares it, and rooms get new tokens. No command of its `.seogo/setup.toml` runs before you say so there. Its port is that of the old folder: when both are used,
   change one.
-- **`--people` brings people into the folder you are in**, also out of a backup of everything. Who is missing here comes back with the same number, or with the next free one when somebody else has it. Whoever left is asked about (`--back yes`, or `no` for only what is missing of them). For whoever is here, missing
+- **`--people` brings personas into the folder you are in**, also out of a backup of everything. Who is missing here comes back with the same number, or with the next free one when somebody else has it. Whoever left is asked about (`--back yes`, or `no` for only what is missing of them). For whoever is here, missing
   texts, pictures and memories come in.
 - **What is here stays.** Texts that are not the same are shown, and only `--take <path>` puts in the one of the backup (`--take all` for every one of them). Of a memory that both have, the later version stays, and what was archived here stays archived.
 - **Private memories** come from their own file: `seogo restore <that file>` in a folder that has private memory for these owners.
-- **What was deleted for good stays deleted.** This PC remembers the numbers of private memories that were deleted for good, for all of its folders, and every later backup has them too. Two things cannot be prevented:
-  - On another PC that has only a private backup from before the deletion, the memory comes back: nothing there says that it was deleted. Delete such backups too.
+- **What was deleted for good stays deleted.** This computer remembers the numbers of private memories that were deleted for good, for all of its folders, and every later backup has them too. Two things cannot be prevented:
+  - On another computer that has only a private backup from before the deletion, the memory comes back: nothing there says that it was deleted. Delete such backups too.
   - A picture that was deleted for good comes back when a backup from before is restored as a whole new folder. `--people` does not bring it back into the folder that it was deleted in.
-- One `workspace_undo` takes all of it back, for 7 days: people who came are people who left, their files stay, and memories are archived or as they were.
-- seogo remembers which backups this PC made. **For every other one it says so:** a backup has rules and settings that agents will follow, so open none of somebody you do not trust.
+- One `workspace_undo` takes all of it back, for 7 days: personas who came are personas who left, their files stay, and memories are archived or as they were.
+- seogo remembers which backups this computer made. **For every other one it says so:** a backup has rules and settings that agents will follow, so open none of somebody you do not trust.
 
 #### Faces above the answers
 
-A person can answer with their small picture above the name label. The room card has a line for each speaker with a [portrait](#resources), `![<name>](<path of the small picture>)`, ready to be copied.
+A persona can answer with their small picture above the name label. The room card has a line for each speaker with a [portrait](#resources), `![<name>](<path of the small picture>)`, ready to be copied.
 
 - It is on where the text of a rule that the room gets, or the document of the room, has the comment `<!-- seogo:faces -->`, and off where it has `<!-- seogo:no-faces -->`. The room counts before the rules. New folders have the
   first one in the rule `common`; a folder from before has none, so nothing changes there until somebody adds it.
-- In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every PC and every new chat follows them.
+- In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every computer and every new chat follows them.
 - Only chats that show pictures get them: the text that `seogo setup --connect` writes for a bot says that its chats do. An agent without that sentence leaves the line out. A bot from before gets the sentence with the next `seogo setup --apply`.
-- seogo makes the picture (160 x 160, webp) on each PC in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Somebody without a portrait, or with one that cannot be read, has only the label. When this PC has chosen other pictures for its panel (`--panel-picture`), the card has those.
+- seogo makes the picture (160 x 160, webp) on each computer in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Somebody without a portrait, or with one that cannot be read, has only the label. When this computer has chosen other pictures for its panel (`--panel-picture`), the card has those.
 
 #### The keeper
 
-One of the people can keep the workspace: they answer questions about it, and add people, rooms and rules when the user asks.
+One of the personas can keep the workspace: they answer questions about it, and add personas, rooms and rules when the user asks.
 The value is an id, so a new name changes nothing.
 
 ```toml
@@ -852,12 +852,12 @@ docs = ["PROFILE.md"]
 - A room gets the first case that fits and nothing of the others. So when the room has a case already, add the one line
   `keeper = true` to it; a new case repeats everything of the one the room had before (`members`, `docs`, `rules`, ...).
 - The card of that room then says who it is, also when they are not in the room, and how to load their texts.
-- While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
+- While nobody is chosen, or the persona has left or is resting, the card names the one who leads the room (`lead_from`,
   `lead_where`). `seogo doctor` says so.
 - It gives no right to write: that is a matter of [roles](#permissions).
 - The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
   cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
-  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other computers get it.
 - The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
   `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
 - The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
@@ -868,7 +868,7 @@ docs = ["PROFILE.md"]
 | key | type | default | meaning |
 |---|---|---|---|
 | `backend` | string | required | `markdown` (one file per entry, `<path>/<owner>/<id>.md`) or `sqlite`. |
-| `path` | string | required | Folder (markdown) or database file (sqlite), workspace-relative. The database stays on its PC; `seogo commit` writes its entries as files to `<name>-export/` next to it (`memory.db` -> `memory-export/`) and commits those, all of them with the first commit ([DESIGN.md 2.9](DESIGN.md#sqlite-and-git-the-export-folder)). |
+| `path` | string | required | Folder (markdown) or database file (sqlite), workspace-relative. The database stays on its computer; `seogo commit` writes its entries as files to `<name>-export/` next to it (`memory.db` -> `memory-export/`) and commits those, all of them with the first commit ([DESIGN.md 2.9](DESIGN.md#sqlite-and-git-the-export-folder)). |
 | `read_only` | bool | `true` | Memory writes are disabled unless this is `false`. |
 | `owner_types` | array of strings | required | Node types that may own memories. |
 | `node_type` | string | `"memory"` | Type name of memory nodes in the graph (must not clash with a type). |
@@ -879,7 +879,7 @@ docs = ["PROFILE.md"]
 | `active_heading` | string | `"Active"` | Section heading of the older per-owner Markdown layout. |
 | `archived_heading` | string | `"Archived"` | Same, for archived entries. |
 | `import` | table | see below | How `seogo import` reads legacy memory files. |
-| `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this PC's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
+| `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this computer's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
 
 A memory belongs to the id of its owner. When no node of `owner_types` has that id any more (it was changed, the node was deleted, the
 type was taken out of `owner_types`), the memory is still stored, but no bundle shows it. `seogo check`, `workspace_check` and
@@ -901,7 +901,7 @@ there, so their memories do not count.
 #### Private memory
 
 What the user says about health, money or family should often not travel with the folder. The memories of an owner that is marked
-**private** stay on this PC. It is a field of a record of that owner, so there is no new setting:
+**private** stay on this computer. It is a field of a record of that owner, so there is no new setting:
 
 ```toml
 [[types]]
@@ -917,7 +917,7 @@ records = [
 ```
 
 `world` has to be in `owner_types`. A folder that `seogo init` makes has the owner `user-private` from the start, and asks (`--private yes|no`, or the first
-interview) whether people should use it. After a yes a section at the end of the rule `world` tells them what belongs there. In a folder
+interview) whether personas should use it. After a yes a section at the end of the rule `world` tells them what belongs there. In a folder
 that is in use, add the record and put in that section; `seogo guide private` has the text and says where. The field works only on records
 in `seogo.toml`. Where it comes from a file or an event log, seogo writes no memory for that owner and `seogo check` says why.
 
@@ -929,13 +929,13 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
   `git add -f` cannot be stopped: `seogo check` then has an error, and `seogo sync` does not push as long as a commit that is not pushed yet has such a file.
 - **It shows only to who asks for it.** `memory_search`, `memory_list`, `node_search`, `node_get` over a type, the bundle of a room, `workspace_undo` and
   `seogo memory review` leave the texts out; an answer says that something was left out. `memory_list(id="user-private")` reads them.
-- **An update replaces the text**, also with `update_mode = "append"`. The text before stays only in the undo record of this PC, for up to 7 days.
+- **An update replaces the text**, also with `update_mode = "append"`. The text before stays only in the undo record of this computer, for up to 7 days.
 - **Delete for good:** `memory_forget` with `purge=true` and a `reason` shows what goes and gives a code; the same call with `confirm` deletes the entry, its older
   versions, the undo records, the kept answers, what waits, the free space of the database, and the copy in the mirror. Only the id is kept, so that no
   other copy brings it back. `left` in the answer names what could not be cleaned. The chat itself, backups and copies you made are not in seogo's reach.
-- **The normal `seogo export` leaves it out** and says how many. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another PC, where
+- **The normal `seogo export` leaves it out** and says how many. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another computer, where
   `seogo migrate --from markdown:<folder> --to <store> --merge` adds it.
-- **The mirror gets it only after a word of its own**, because that folder may be in a cloud: `seogo mirror --private yes` on each PC, for the mirror folder it has
+- **The mirror gets it only after a word of its own**, because that folder may be in a cloud: `seogo mirror --private yes` on each computer, for the mirror folder it has
   now. `--private no` ends it; copies that are there stay. A SQLite store is not copied: use the export.
 
 **What it is not**
@@ -948,12 +948,12 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
 
 **To take an owner's memories out of git**
 
-1. Let every PC run `seogo sync`.
+1. Let every computer run `seogo sync`.
 2. Add `memory = "private"` to the record and run `git rm -r --cached memories/<owner>`. **Commit both together, in one commit.** With only one of the two, the sync
-   of another PC fails, or its new entries of that owner go into git.
-3. Get the commit on the other PCs with `seogo sync`. The files stay there too, with the last text that was in git.
+   of another computer fails, or its new entries of that owner go into git.
+3. Get the commit on the other computers with `seogo sync`. The files stay there too, with the last text that was in git.
 
-git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. `seogo sync` leaves the private
+git deletes a file on every computer that gets such a commit, and on the first computer as well when a rebase makes the commit again. `seogo sync` leaves the private
 files where they are ([the same for other files that go out of git](#receiving-from-other-pcs)). A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
 
 ### `[permissions]`
@@ -1052,7 +1052,7 @@ names = { scene = "scenes" }
 | `store` | string | none | Where new files go, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields): the copies of `copy`, and of `link` the photos that are [kept](#keeping-a-photo). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
 | `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Of a kind with `false` it also takes the files that are only registered (`mode = "link"`), and nothing that lies next to them; see below. Without it nothing is looked at. It makes no rule: see below. |
-| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
+| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two computers that each choose a `face.png` have two files; `store` needs `{file}`. |
 | `use` | string | by the name; for `portrait` also the first kind with `single` | What the [guide](#resources) for pictures uses the kind for: `portrait` (needs `single = true`), `reference`, or `photo` (needs `mode = "link"`). For kinds with names of your own, such as `face`. One kind for each. |
 | `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
@@ -1078,7 +1078,7 @@ check stays as it was: that is for what the user says and no picture shows. The 
 
 `text` finds pictures: every word has to be in the description or a value of `fields`, as in `node_search`, also as a part of a word. `describe` takes
 only those with `none`, `changed` or `done` (a description of the file that is there). `matches` is their number; the answer has the first 10 unless
-`limit` says more. The descriptions are in the registry and come with git, so this works on a PC without the photos: they have `exists: false`.
+`limit` says more. The descriptions are in the registry and come with git, so this works on a computer without the photos: they have `exists: false`.
 `node_search` names no registered files, only how many match, unless `type` asks for them.
 
 A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
@@ -1106,14 +1106,14 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 |---|---|
 | JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
-| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory, two minutes when the PC is busy; a picture gets a minute, a big one up to four and a half) | Nothing. |
+| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory, two minutes when the computer is busy; a picture gets a minute, a big one up to four and a half) | Nothing. |
 
 - **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
   cannot be converted. With `local_only = true` it is kept as it is.
   seogo looks for coordinates and for the fields that name a city, a state or a place (XMP, and IPTC in a JPEG). A place in a caption or a title is not looked at.
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
-- **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
-  When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
+- **The same photo again**, of the same persona and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
+  When it is registered but its file is not on this computer (a photo that git does not have, kept on another computer, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
   is not written: the answer is an error that says the file is not here and the original must not be deleted. So it is when another file lies at its place, because somebody changed it or it is damaged: seogo compares the hash. To know a photo again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
 - **Another file in the place of a photo or a video**: `resource_update` with its `id` and `replace_with`. The new one is kept like every other, with an id of its own, and has the description and fields of the one before
@@ -1136,7 +1136,7 @@ does not play a video and makes no pictures of it.
 
 Of a kind with `mode = "copy"`, `replace_with` takes files of up to 64 MiB, and `purge` deletes such; register a bigger one anew, and archive the old one. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
 
-A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
+A script that has to know of new photos is a hook of this computer: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 
 **In git or not.** A few portraits and references are small and belong in git (`local_only = false`). Thousands of photos do not
 (`local_only = true`): git keeps every version for ever, and every clone gets them all. What keeps them out is a rule for their folder in
@@ -1161,14 +1161,14 @@ files are to stay out of git. This holds only in a folder that has a kind with `
 To take one out of git again, archive its registration (`resource_delete`) or list it in `.gitignore`. After `git rm --cached` alone it is left out only until
 that is committed; then it is a registered file that git does not have.
 
-Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
+Files that are not in git do not come to other computers and are in no backup of the repository: use the [mirror](#seogosetuptoml)
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
 a person takes it out with `git rm --cached`, and older commits keep it.
 
 An agent takes you through all of this one question at a time: ask it to sort the pictures, or read the steps with
 `seogo guide photos`.
 
-When two PCs each chose a file of a `single` kind and are then merged, the one chosen last counts, and at the same time the
+When two computers each chose a file of a `single` kind and are then merged, the one chosen last counts, and at the same time the
 one with the greater id. The others count as archived; `seogo check` names them until `resource_delete` writes it down.
 
 ```toml
@@ -1305,7 +1305,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | `47821` | HTTP port on `127.0.0.1` (`seogo serve --http --port` overrides). |
-| `token_file` | string | this workspace's own file | Server token file, created on first use (`seogo token`, `seogo serve --http`), outside the workspace. The default is `<config dir>/workspaces/<folder>-<hash>.token`, one per workspace folder, so two workspaces never share a token; the config dir is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows, else `$XDG_CONFIG_HOME/seogo` or `~/.config/seogo`. Variables in a value you set are expanded. A path inside the workspace is refused when the config loads. Only a missing file is created; a file that cannot be read or does not hold one line of 16 to 256 letters, digits, `-` or `_` is an error and is left as it is. Use the token seogo makes (random, 192 bits): any program on this PC may ask the server for a proof that it knows the token and try guesses against it, so a token made up by a person can be found. |
+| `token_file` | string | this workspace's own file | Server token file, created on first use (`seogo token`, `seogo serve --http`), outside the workspace. The default is `<config dir>/workspaces/<folder>-<hash>.token`, one per workspace folder, so two workspaces never share a token; the config dir is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows, else `$XDG_CONFIG_HOME/seogo` or `~/.config/seogo`. Variables in a value you set are expanded. A path inside the workspace is refused when the config loads. Only a missing file is created; a file that cannot be read or does not hold one line of 16 to 256 letters, digits, `-` or `_` is an error and is left as it is. Use the token seogo makes (random, 192 bits): any program on this computer may ask the server for a proof that it knows the token and try guesses against it, so a token made up by a person can be found. |
 
 ### `[commit]`
 
@@ -1349,7 +1349,7 @@ value up in `[maps.NAME]`.
 ## .seogo/setup.toml
 
 Committed with the workspace; holds no secrets and no absolute paths. `seogo doctor` checks a
-PC against it (and never changes anything); `seogo setup` shows the plan and `seogo setup
+computer against it (and never changes anything); `seogo setup` shows the plan and `seogo setup
 --apply` carries it out after confirmation. At a terminal both say in words what they do; without one, or with `--json`, the answer is JSON
 with the text of every change. `seogo init` writes a first one. Without this file `doctor` only checks the
 workspace.
@@ -1357,12 +1357,12 @@ workspace.
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
 `seogo doctor` and the `seogo setup` plan never run them. The plan lists every command;
 `seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). An agent
-that sets up a PC in a chat has no terminal and must not use `--yes`: it shows the plan, and after the person agreed it runs
+that sets up a computer in a chat has no terminal and must not use `--yes`: it shows the plan, and after the person agreed it runs
 `seogo setup --apply --plan <code>` with the `plan` code of the answer. If the plan is another one by now
 (a command, or what seogo would write into a file), nothing runs and the new plan comes back. A script that a command
 starts is not part of the code: seogo sees the command, not what the script does. The code proves that the plan is the one shown, not that a person agreed. Read
 the commands before you confirm, especially after cloning a workspace you did not write. What
-`--apply` set up is recorded in `.seogo/local/setup-state.json` (per PC, keyed by the exact
+`--apply` set up is recorded in `.seogo/local/setup-state.json` (per computer, keyed by the exact
 commands); a changed command shows up as a new step, and `seogo setup --recheck` checks
 recorded steps again.
 
@@ -1371,7 +1371,7 @@ recorded steps again.
 | `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |
 | `min_seogo` | string | none | Oldest seogo version that works (`"0.1.0"`). An older one names this version and how to upgrade when it cannot read the settings, in `seogo doctor` and in `seogo setup`. Raise it together with a setting that needs it ([mixed versions](compatibility.md#mixed-versions)). |
 | `server` | table | see below | Port and autostart. |
-| `rooms` | array of strings | `[]` | Rooms that need a token on every PC; each must be in `[[permissions.rooms]]`. |
+| `rooms` | array of strings | `[]` | Rooms that need a token on every computer; each must be in `[[permissions.rooms]]`. |
 | `clients` | array of tables | `[]` | Client registrations (below). |
 | `schedule` | table | none | Daily `seogo commit` (below). |
 | `resources` | table | see below | Storage rules for heavy files and the mirror. |
@@ -1393,11 +1393,11 @@ recorded steps again.
   `seogo serve --http` in a window of its own.
 - **macOS**: a launch agent in `~/Library/LaunchAgents/`. **Not tested.**
 
-Before it registers anything, setup looks whether another program has the port. The port is the same on every PC of the folder, so seogo does
+Before it registers anything, setup looks whether another program has the port. The port is the same on every computer of the folder, so seogo does
 not change it by itself. A large folder may need minutes until its server answers; setup then says that it still reads, and `seogo status` says
 when it is done. If it ended, setup and `seogo doctor` say why. `seogo service install` and `uninstall` print the same as commands to run by hand.
 
-<a id="other-pcs"></a>**Other PCs.** `seogo sync` writes `.seogo/pcs/<number>.toml` for the PC it runs on, commits it on its own and sends it along:
+<a id="other-pcs"></a>**Other computers.** `seogo sync` writes `.seogo/pcs/<number>.toml` for the computer it runs on, commits it on its own and sends it along:
 
 ```toml
 format = "seogo-pc/1"
@@ -1407,13 +1407,13 @@ since = "2026-12-28"    # the day it sent something with this version for the fi
 ```
 
 - `seogo doctor` lists the others (`other PCs`) and warns about one below `min_seogo`. Look there before you add a setting older versions do not know.
-- The list is not complete: PCs with 0.4.0 or older write no file, nor do those that never send anything with `seogo sync`. While an older
+- The list is not complete: computers with 0.4.0 or older write no file, nor do those that never send anything with `seogo sync`. While an older
   server still runs for the folder, its version is written.
-- The number is random and another one in every folder and clone, so nobody can tell that two folders are on one PC. It is kept in
-  `.seogo/local/pc.json`; a folder that is moved on this PC keeps it, and a copy, here or on another PC, gets a new one (it compares a random value in the config folder, `pc-id`, that is never committed; without it this PC counts as a new one). **In a public repository everybody can read these files.**
-- When a PC was cloned with its config folder and the workspace, both have one number and their sync can stop at a conflict in that file: delete `pc-id` in the config
+- The number is random and another one in every folder and clone, so nobody can tell that two folders are on one computer. It is kept in
+  `.seogo/local/pc.json`; a folder that is moved on this computer keeps it, and a copy, here or on another computer, gets a new one (it compares a random value in the config folder, `pc-id`, that is never committed; without it this computer counts as a new one). **In a public repository everybody can read these files.**
+- When a computer was cloned with its config folder and the workspace, both have one number and their sync can stop at a conflict in that file: delete `pc-id` in the config
   folder (`<config dir>`, see [Local config](#local-config)) on one of them, and it gets a new number.
-- For a PC that is gone, delete its file and commit that. To have no files at all, let git ignore `.seogo/pcs/`.
+- For a computer that is gone, delete its file and commit that. To have no files at all, let git ignore `.seogo/pcs/`.
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 
@@ -1422,7 +1422,7 @@ since = "2026-12-28"    # the day it sent something with this version for the fi
 | `name` | string | required | Name shown by `doctor` and `setup`. |
 | `check` | array of strings | required, not empty | Exits 0 when the client is already set up. |
 | `register` | array of strings | required, not empty | Sets it up. |
-| `optional` | bool | `false` | A PC without this program is fine. |
+| `optional` | bool | `false` | A computer without this program is fine. |
 
 Placeholders in argv: `{exe}` (this seogo), `{workspace}`, `{name}` (workspace folder name),
 `{port}`, `{time}` (`schedule.commit_at`) and `{url}` (server URL with the token; filled in only
@@ -1454,18 +1454,18 @@ are never touched); `seogo setup --apply` and `seogo sync` keep it current.
 
 Git patterns cannot say "larger than" or "registered as kind X", so a rule with `kind` or
 `min_size` is written as a list of files, between `# seogo files of rule <id>` and
-`# seogo end of files`. The list is the same on every PC: a file another PC listed stays listed
-while it is missing on this PC (excluded files do not travel through git). It leaves the list
+`# seogo end of files`. The list is the same on every computer: a file another computer listed stays listed
+while it is missing on this computer (excluded files do not travel through git). It leaves the list
 when it is present here and no longer matches, or when the rule changes (a new id). A file
-deleted on every PC keeps its line until the rule changes; the line is harmless. A file that
-grows past `min_size` on a PC that does not run `seogo sync` or `seogo setup --apply` is not
+deleted on every computer keeps its line until the rule changes; the line is harmless. A file that
+grows past `min_size` on a computer that does not run `seogo sync` or `seogo setup --apply` is not
 ignored yet; `seogo doctor` reports excluded files that are committed.
 
 `[resources.mirror]`:
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. [Private memory](#private-memory) is not copied unless `seogo mirror --private yes` allows it on this PC. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
+| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-computer mirror folder (local config `[mirror] path`). Never deletes or overwrites. [Private memory](#private-memory) is not copied unless `seogo mirror --private yes` allows it on this computer. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
 
 ### `seogo doctor` in plain words, and what it can fix
 
@@ -1479,8 +1479,8 @@ nothing. In this order:
 |---|---|
 | `uncommitted` | commits what seogo changed, when something of it has waited for a day or longer: the files it shows, and no others. Files that were only registered wait for the next `seogo commit` |
 | `git_files` | brings seogo's lines in `.gitignore` and `.gitattributes` up to date, and commits that |
-| `server_token`, `room_token` | makes a token that is missing on this PC; its value is not shown |
-| `pending_memory` | saves memory entries that wait on this PC |
+| `server_token`, `room_token` | makes a token that is missing on this computer; its value is not shown |
+| `pending_memory` | saves memory entries that wait on this computer |
 | `autostart` | the start of the server at login, as `seogo setup --apply` does; the commands are shown. Also when it was set up once and somebody deleted it |
 | `server_off` | starts the server that is set up to start at login and does not run |
 
@@ -1491,7 +1491,7 @@ changed since, it does nothing and shows the new list.
 
 ## Local config
 
-Per-PC settings that must never come from the repository. The file is
+Per-computer settings that must never come from the repository. The file is
 
 ```
 <config dir>/workspaces/<workspace folder name>-<hash>.toml
@@ -1538,7 +1538,7 @@ empty config; an invalid one is a `check` error.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
+| `keep_days` | integer | `7` | Days a `request_id` is remembered on this computer (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
 
 `[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
 local config that has it: before [going back](compatibility.md#going-back-from-040-to-031) run `seogo flush --stop`, settle the conflicts and remove the table.
@@ -1558,10 +1558,10 @@ local config that has it: before [going back](compatibility.md#going-back-from-0
 A server (`seogo serve`, stdio or HTTP) keeps work that can wait out of the request path. One
 idle scheduler per workspace runs it on its own thread, one job after another: when a job has
 work waiting and no call has run for `quiet_ms`, or at the latest `max_delay_ms` after the work
-arrived, and once every `full_check_minutes` while idle. The settings are per PC (`[idle]` in
+arrived, and once every `full_check_minutes` while idle. The settings are per computer (`[idle]` in
 the local config above, or `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` and `SEOGO_WATCH=off`
 in the environment, which win); nothing about it is in the workspace, so a clone behaves the same
-on every PC. Why these defaults: 2 s lets a burst of writes (a sync, a batch job) finish before
+on every computer. Why these defaults: 2 s lets a burst of writes (a sync, a batch job) finish before
 the reload starts; 30 s is under the time-outs of common MCP clients and still batches a burst;
 10 min bounds how long a missed event can go unnoticed.
 
@@ -1604,7 +1604,7 @@ Now:
   read again when its mtime or size changed (or it changed in the last 2 s). `max_delay_ms`
   bounds when a reload starts, not how long it takes.
 - **Normal priority on Windows.** The Task Scheduler starts tasks at low CPU, disk and memory
-  priority, and a low-priority program hardly runs while others keep the PC busy: a reload of a
+  priority, and a low-priority program hardly runs while others keep the computer busy: a reload of a
   second can take minutes. `seogow` (which the tasks start) and
   `seogo serve` set themselves back to normal at start
   (`SEOGO_PRIORITY=inherit` keeps what it was started with).
@@ -1642,7 +1642,7 @@ in the call log as `"event": "apply"` with `"job": "memory_sync"`, the number of
 
 ## Connections
 
-`seogo setup --connect <client>=<name>` lets an agent program on this PC answer from this workspace. The clients it knows are
+`seogo setup --connect <client>=<name>` lets an agent program on this computer answer from this workspace. The clients it knows are
 part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `<name>` is a bot: `--connect "orca=helper"`.
 
 | option | meaning |
@@ -1675,18 +1675,18 @@ For a computer whose disk is often slow or busy: the HTTP server answers a write
 
 Alone it does only this, and the folder needs no `.seogo/setup.toml` for it. `seogo doctor` says how many answered writes wait and how fast the log is. To see the files of what was answered now, run `seogo flush`.
 
-### Receiving from other PCs
+### <a id="receiving-from-other-pcs"></a>Receiving from other computers
 
 | command | meaning |
 |---|---|
-| `seogo setup --apply --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup --apply`; without `--apply` it only shows it. Alone it does only this. |
+| `seogo setup --apply --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other computers pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup --apply`; without `--apply` it only shows it. Alone it does only this. |
 | `seogo setup --apply --receive off` | It does not (the default). |
 | `seogo sync --receive` | Once, now, by the same rules. |
 
-The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.
+The choice is kept on this computer, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.
 
-- **It asks nothing.** Rules, rooms and settings that other PCs push come in too. What is in `[server]` counts after the server is started again; the answer and the summary say so.
-- **It does not push.** What is written on this PC gets to the others with `seogo sync --push`, by hand or by a [daily job](clients/scheduling.md).
+- **It asks nothing.** Rules, rooms and settings that other computers push come in too. What is in `[server]` counts after the server is started again; the answer and the summary say so.
+- **It does not push.** What is written on this computer gets to the others with `seogo sync --push`, by hand or by a [daily job](clients/scheduling.md).
 - **It needs a running HTTP server**, and waits while somebody writes or calls tools (two minutes of quiet; after a day it does it anyway).
 - **It takes nothing from a person.** Nothing is received, and nothing is changed, when there is: a commit of a person that is not pushed (it would get another id; push it, or run `seogo sync`); a
   change of a tracked file that seogo did not write, staged or not; a new file where one of the others would go; a merge or rebase in progress; `commit.gpgsign` with commits that would have to be
@@ -1694,15 +1694,15 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
   `seogo doctor` also warns when no server runs, or when it has not looked for three times as long as it should.
 - **What somebody took out of the remote does not come back.** When commits that this folder has were on the remote and are gone there (`git push --force`, maybe because of a password in one of them),
   neither `seogo sync` nor `--receive` puts them on top of the new ones, also after a `git fetch`. The message says how to look at them, and the command for either decision.
-- **It needs free space in the state folder of this PC** for a copy of all files that git has, plus 500 MB: the new commit is made and checked there each time, and the copy is deleted. `seogo sync` does the same.
-- **Others can write meanwhile.** Only while the files are put in their places a write waits. That took about 2 seconds with 20 changed files, and 6 seconds with 1,000 (a folder of 3,000 notes, on a PC
+- **It needs free space in the state folder of this computer** for a copy of all files that git has, plus 500 MB: the new commit is made and checked there each time, and the copy is deleted. `seogo sync` does the same.
+- **Others can write meanwhile.** Only while the files are put in their places a write waits. That took about 2 seconds with 20 changed files, and 6 seconds with 1,000 (a folder of 3,000 notes, on a computer
   with an SSD). **A write waits 5 seconds and then answers that nothing was written**, so with several hundred files at once, or on a slow disk, a write in that moment may have to be called again.
-- Symbolic links, submodules, files in `.seogo/local/`, names that differ only in capitals, names that Windows cannot have (on Windows: rename them on the PC that made them), and a folder without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand, with `seogo sync` too.
+- Symbolic links, submodules, files in `.seogo/local/`, names that differ only in capitals, names that Windows cannot have (on Windows: rename them on the computer that made them), and a folder without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand, with `seogo sync` too.
 - A program that asks for a password or a key is never opened. Set up a credential helper or an SSH key that works without a question.
 
 `seogo summary` says what came. Open the files again in an editor that has them open.
 
-**A file that others took out of git stays here**, with `seogo sync` too, when it belongs to this PC: a `.gitignore` leaves it out, it is private memory, or it is registered with
+**A file that others took out of git stays here**, with `seogo sync` too, when it belongs to this computer: a `.gitignore` leaves it out, it is private memory, or it is registered with
 `local_only = true`. The answer names it under `left`. git does not say whether somebody meant to delete it everywhere: then delete it here as well. A file that was simply deleted is deleted here.
 `git pull` deletes both.
 
@@ -1711,13 +1711,13 @@ not list it: the step is `skipped`, and `again_in_seconds` says when it can be o
 
 `--open-chat`, `--open-chats` and `--tell-chats` alone do nothing but that: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.
-When `node_create` makes a room on a PC with a connection, `next` in its answer is the command that opens the chat of this room,
+When `node_create` makes a room on a computer with a connection, `next` in its answer is the command that opens the chat of this room,
 with the code of its plan. One yes to "make the room and open its chat" is enough then: the code fits this one chat, and when the
 plan is another one by then, nothing is opened.
 
 They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
 file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect
-when nothing was chosen yet. An agent that sets up a PC gets the list in the answer (`"status": "choose"`), asks its user, and
+when nothing was chosen yet. An agent that sets up a computer gets the list in the answer (`"status": "choose"`), asks its user, and
 runs the command again with `--connect`. After that `seogo setup` keeps the section and the tools current without the options.
 
 - **The section** stands between marker comments, before the first `## ` heading that has a text before it, and the rest of
@@ -1740,15 +1740,15 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   A folder with the word `commit` or `sync` in its path gets none: 0.6.1 would take it for the daily job. The plan says so.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
-- **The people beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
+- **The personas beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
   The choice is in `<folder>-<hash>.panel.toml` there, and 0.4.0 does not read it.
-- **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
-  can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section (with the full path of `seogo` on this PC, for a shell that does not find it by its name; when `seogo` moved, `seogo setup` writes the new one), and a name with a
+- **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this computer, never in the workspace. Nothing in a workspace
+  can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section (with the full path of `seogo` on this computer, for a shell that does not find it by its name; when `seogo` moved, `seogo setup` writes the new one), and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
-  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title; the name of a bot of this PC and `: ` before it, which Orca adds when one bot opens a chat of another, do not count), which
+  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title; the name of a bot of this computer and `: ` before it, which Orca adds when one bot opens a chat of another, do not count), which
   rooms have no chat. When the client does not answer, it says that it cannot tell.
-- **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
+- **Connect only a folder you trust.** The connected agent reads the rooms and personas of the folder and acts on them with its own rights, also
   on texts that come with a later `git pull`.
 
 ---
@@ -1769,11 +1769,11 @@ found from the current folder upwards and holds no secrets (tokens are reference
 
 ---
 
-## Call log (per PC)
+## <a id="call-log-per-pc"></a>Call log (per computer)
 
 Every MCP tool call to `seogo serve` (stdio or HTTP) and `seogo call` adds one JSON line to a
-log on this PC, outside every workspace, so it is never committed. There is nothing to set in
-`seogo.toml` or `.seogo/setup.toml`: the same build logs the same way on every PC after a
+log on this computer, outside every workspace, so it is never committed. There is nothing to set in
+`seogo.toml` or `.seogo/setup.toml`: the same build logs the same way on every computer after a
 clone.
 
 - Folder: `$SEOGO_LOG_DIR`; else `<config dir>/logs` on Windows (`%APPDATA%/seogo/logs`) and
@@ -1801,7 +1801,7 @@ clone.
   `error`), an optional short `note`, `workspace`, `seogo` (see
   [server-outage.md](server-outage.md)). Incident lines are not counted as calls.
 - Never logged: argument values. Strings and lists are logged by length (`"str:16"`,
-  `"list:2"`), objects by key count; numbers and booleans as they are. Nor error messages, which name nodes, people and
+  `"list:2"`), objects by key count; numbers and booleans as they are. Nor error messages, which name nodes, personas and
   files: an error is logged as its code, the length of its message (`chars`) and a 12-digit
   `hash` of the message, so repeats of one error can be matched (`{"code": "not_found",
   "chars": 31, "hash": "3f2a..."}`). The message is hashed after the values of `room_token`,
@@ -1820,7 +1820,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first person; without it that of the PC. |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first persona; without it that of the computer. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |

@@ -405,7 +405,7 @@ pub enum Go<'a> {
 /// `seogo setup` with the connections of this PC ([`connect`]) and the one `ask` wants.
 pub fn setup_connected(ws: &Workspace, go: Go, recheck: bool, ask: &connect::Ask, host: &connect::Host) -> Result<Value, String> {
     let (cfg, setup) = match load(&ws.root)? {
-        // a setting of the server on this PC needs no plan for the folder
+        // a setting of the server on this computer needs no plan for the folder
         None if ask.only_server() => (ws.config()?, Setup::default()),
         _ => read(ws)?,
     };

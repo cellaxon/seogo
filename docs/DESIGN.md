@@ -37,10 +37,12 @@ Design rules:
 - **Read-only by default.** Every write path is opt-in per type, per document and per caller.
 - **Safe writes.** Dry run, allow-lists, atomic multi-file transactions, conflict detection,
   an audit log, archive-instead-of-delete.
-- **No surprises.** The server never runs a shell, never uses the network beyond its own
-  loopback listener, and touches git only for the opt-in daily commit (`[commit.schedule]`).
-  Hooks are opt-in argv commands read only from the per-PC local config outside the workspace
-  (`seogo check` prints its path), so `git pull` can never add a command this PC runs; a
+- **No surprises.** The server never runs a shell. It uses the network beyond its own loopback
+  listener only to fetch what your other computers pushed, when you turned that on
+  (`seogo setup --apply --receive`). It changes the git repository only for that and for the
+  opt-in daily commit (`[commit.schedule]`); otherwise it only asks git what it has.
+  Hooks are opt-in argv commands read only from the per-computer local config outside the workspace
+  (`seogo check` prints its path), so `git pull` can never add a command this computer runs; a
   `[hooks]` table in `seogo.toml` is ignored with a warning. Everything else that changes a repository is a
   separate CLI command.
 - **Client-neutral core.** The crate, server and CLI know no client by name; client
@@ -63,7 +65,7 @@ Design rules:
 | `files` | matching file | Markdown frontmatter / TOML / YAML / JSON become fields; the text is the `body` doc; regex `extract` adds fields |
 | `dirs` | matching folder | listed files become docs (`IDENTITY.md`, ...), `detail` globs add more docs; `extract` can read fields from docs |
 | `records` | record in a JSONL/JSON/TOML/YAML file | optional `where` filter and key template |
-| `events` | key in an append-only event log | replayed in (effective date, recorded time, event id, line) order, so lines merged from several PCs give the same result everywhere: `create` / `update` / `end` / `reopen` / `suspend` / `resume` ops, status field, `clear_value`, no-future check. With `event_id` and `recorded` set, seogo writes a ULID and the UTC time into every event (both stay off the node); the same event id twice is an error, and an id created twice (two PCs before a sync) is reported with both lines. Write tools take an optional `date` for changes that took effect earlier. New ids are ULIDs unless `write.id_width` asks for numbers |
+| `events` | key in an append-only event log | replayed in (effective date, recorded time, event id, line) order, so lines merged from several computers give the same result everywhere: `create` / `update` / `end` / `reopen` / `suspend` / `resume` ops, status field, `clear_value`, no-future check. With `event_id` and `recorded` set, seogo writes a ULID and the UTC time into every event (both stay off the node); the same event id twice is an error, and an id created twice (two computers before a sync) is reported with both lines. Write tools take an optional `date` for changes that took effect earlier. New ids are ULIDs unless `write.id_width` asks for numbers |
 | `sections` | heading section of a Markdown file; a heading ending in `{#anchor}` uses the anchor as its id (stable when the title changes; the title stays in `heading` and is stripped of the anchor in the text) | turns long rule documents into addressable nodes |
 | `inline` | record written in the config | for small fixed things (e.g. a virtual "home" room) |
 
@@ -145,7 +147,7 @@ One structure everywhere (config, `node_search`, `node_get`, bundle cases). Tool
   exact search never changes, and nothing that decides by what it finds (such as the duplicate check of
   `memory_add`) uses the looser one. A query of more than 50 words is not searched for this way. The
   word tables are in `src/memory/korean.toml`. The looser search reads every entry, so a query
-  that finds nothing as written takes about 2.5 to 3.5 times as long (with 10,000 entries on one PC
+  that finds nothing as written takes about 2.5 to 3.5 times as long (with 10,000 entries on one computer
   130 ms instead of 53 with Markdown, 69 ms instead of 21 with SQLite).
 - `as_of` (planned): replay event logs only up to a date for point-in-time questions.
 
@@ -169,7 +171,7 @@ One structure everywhere (config, `node_search`, `node_get`, bundle cases). Tool
   `seogo approve <code>` in an interactive terminal, reads the diff and answers y; the agent
   then calls again with `confirm=<code>`. Resending the code alone is refused. Each approval
   is bound to its operation, used once and expires after 30 minutes. This guards against
-  mistakes and agents acting alone; it is not a security boundary: anyone at this PC's
+  mistakes and agents acting alone; it is not a security boundary: anyone at this computer's
   terminal, an agent given a real terminal, or an agent that can write files in the workspace
   (it can edit the pending approval file) can approve. `seogo approve` shows control
   characters as `\u{..}` so a diff cannot hide what it changes, and asks for a full "yes" when
@@ -190,8 +192,8 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 
 | backend | storage | good for | trade-offs |
 |---|---|---|---|
-| `markdown` | one file per entry, `<dir>/<owner>/<id>.md`: a frontmatter (`format: seogo-memory/1`, id, owner as `<type>:<id>`, date, tags, status, created, updated, source, reason, expires) and the text as body | review in git, human reading, merges cleanly when several PCs sync, small to medium volume | slower search on very large stores |
-| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | the database is a binary per-PC file that git cannot merge, so git carries a copy as entry files, which `seogo commit` and `seogo sync` write by themselves ([below](#sqlite-and-git-the-export-folder)) |
+| `markdown` | one file per entry, `<dir>/<owner>/<id>.md`: a frontmatter (`format: seogo-memory/1`, id, owner as `<type>:<id>`, date, tags, status, created, updated, source, reason, expires) and the text as body | review in git, human reading, merges cleanly when several computers sync, small to medium volume | slower search on very large stores |
+| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | the database is a binary per-computer file that git cannot merge, so git carries a copy as entry files, which `seogo commit` and `seogo sync` write by themselves ([below](#sqlite-and-git-the-export-folder)) |
 
 - Markdown entry files are read tolerantly (BOM, CRLF, trailing spaces, `#` comment lines and
   unknown keys are accepted). A file that cannot be read is skipped and reported by `seogo check`
@@ -218,7 +220,7 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 
 #### sqlite and git: the export folder
 
-The database file stays on its PC. What git carries is a folder next to it with one entry file per
+The database file stays on its computer. What git carries is a folder next to it with one entry file per
 entry, in the Markdown backend's format: `memory.db` -> `memory-export/<owner>/<id>.md` (all
 entries, archived ones too). The name is derived from `memory.path`; there is no setting.
 
@@ -238,7 +240,7 @@ file that says what the store says, whoever wrote it.
 database; the first use creates it from the files, every field included. After a `git pull` (also
 the one inside `seogo sync`) changed files are taken in; a running server's file watcher sees them.
 
-**Both changed.** `.locks/<db>.export.json` remembers, per PC, the version of each entry that
+**Both changed.** `.locks/<db>.export.json` remembers, per computer, the version of each entry that
 database and file last agreed on:
 
 | changed since then | result |
@@ -250,14 +252,14 @@ database and file last agreed on:
 | missing on one side | it is added there; seogo never deletes an entry because the other side has none |
 
 Conflicts are named by `seogo doctor`, `seogo check` (`memory_conflicts`), the commit answer
-(`memory_export`) and memory write answers for 30 days. When two PCs changed the same entry and
+(`memory_export`) and memory write answers for 30 days. When two computers changed the same entry and
 both committed, git itself reports the conflict and `seogo sync` stops, as with Markdown. A file
 that cannot be read (conflict markers) is reported and never overwritten; the store keeps its version.
 
 **What git sees.** The managed `.gitignore` block lists the database files, also without
 `.seogo/setup.toml` (`seogo sync` writes it; `seogo commit` never takes a database). `seogo doctor`
 warns when the database is tracked or an ignore rule keeps the export folder out, and says how many entries wait for the next commit. Before `git rm --cached` of a
-tracked database, run `seogo commit`: pulling that removal deletes the file on the other PCs, which
+tracked database, run `seogo commit`: pulling that removal deletes the file on the other computers, which
 then fill a new one from the export folder. So run `seogo sync` on them first.
 
 `[commit] paths` does not have to list the export folder: it is committed anyway, and the commit
@@ -303,13 +305,13 @@ does every call where no watcher runs, and every write call). The check is
 skipped while a sync runs, so a read never waits for the file.
 
 When: the sync is the `memory_sync` job of the workspace's idle scheduler, the
-same one that applies outside file changes, with the same settings (this PC's
+same one that applies outside file changes, with the same settings (this computer's
 local config `[idle]`, or `SEOGO_IDLE_QUIET_MS` and `SEOGO_IDLE_MAX_DELAY_MS`):
 after `quiet_ms` (2 s) without calls, or `max_delay_ms` (30 s) after the first
 unwritten change even when calls keep coming, every `full_check_minutes` while
 idle, and at shutdown: stdin closed, Ctrl+C, SIGTERM (Unix), console close,
 logoff or shutdown (Windows). A failed sync is tried again after 5 s. No
-setting is needed, so a clone on another PC behaves the same.
+setting is needed, so a clone on another computer behaves the same.
 
 State: memory write answers, `workspace_check` and `/health` show
 `memory_sync` (`pending`, `last_sync`, `last_sync_ms`, `conflicts`, `written`,
@@ -350,7 +352,7 @@ database file while the server runs.
 
 ### 2.10 Server runtime
 
-- Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio
+- Transports: Streamable HTTP on `127.0.0.1` (shared, one per computer and workspace) and stdio
   (development, tests, single-client setups). A stdio server hands its calls to the HTTP server while
   one runs, through `POST /call` (`src/client.rs`, the same way and rules as `seogo call`), looking for it at every call.
 - Auth: random token generated on first start, stored outside the workspace; part of every
@@ -359,7 +361,7 @@ database file while the server runs.
 - `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
-- `GET /panel?workspace=&group=&picture=` returns the people who work now and the rooms as JSON, for `seogo panel`. Only with the bearer header: there is no address
+- `GET /panel?workspace=&group=&picture=` returns the personas who work now and the rooms as JSON, for `seogo panel`. Only with the bearer header: there is no address
   with the token in it.
 - `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
   under the server token. A command (also `status`, `bundle` and `doctor`) asks this first and sends its token and request, on the same
@@ -372,7 +374,7 @@ database file while the server runs.
   are those of an unbound connection: `room`, `room_token`, `actor` and `confirm` come from
   the arguments and follow the same rules as without a server.
 - Request numbers: a write with a `request_id` runs at most once. `src/requests.rs` alone keeps
-  the numbers, one small file each in `<state dir>/requests/<workspace>/` (per PC, outside the
+  the numbers, one small file each in `<state dir>/requests/<workspace>/` (per computer, outside the
   workspace), shared by servers and the command line. See
   [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
 - Undo: `src/undo.rs` keeps for every write with a number what was there before, one small file each in
@@ -390,7 +392,7 @@ database file while the server runs.
 - `seogo status` / `GET /health/<token>`: `ok`, `name`, `version`, `workspace`, `pid`, `started`
   and `graph` (node count, load time and last reload, or the load error).
 - Call log: every tool call adds one JSON line (tool, time, duration, outcome, answer size,
-  argument names with sizes, time per step inside the server) to a per-PC log outside the
+  argument names with sizes, time per step inside the server) to a per-computer log outside the
   workspace, rotated by size and age; argument values and secrets are never written. See
   [config.md](config.md#call-log-per-pc).
 - Child processes (git in `workspace_check`, hooks) never inherit the server's stdin or
@@ -423,11 +425,11 @@ whose entry nobody changed meanwhile, checked and reset while seogo holds git's 
 refuses during merge/rebase or on a detached HEAD, and writes a message summarised from the audit
 log. It never pushes.
 
-`seogo sync [--dry-run] [--push [--yes]]` shares a workspace between PCs through the branch's
+`seogo sync [--dry-run] [--push [--yes]]` shares a workspace between computers through the branch's
 upstream:
 
 1. update the seogo block in `.gitattributes` (append-only logs — event logs and the resource
-   registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
+   registry — get `merge=union`, so lines appended on two computers both survive a merge) and commit
    it if it changed. The wiki log and index get it too, in a block of their own: 0.3.1 and older
    write the first block without them and leave the other one. A person's rule for one of these
    files (by its name, outside the blocks) counts instead;
@@ -439,31 +441,31 @@ upstream:
    here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
    can be pushed. A file that differs from git only in its line ends (`core.autocrlf=true`) is
    not changed: there is nothing to commit;
-4. if the upstream branch has new commits, put this PC's commits on top of them **in a copy** in
-   the per-PC state folder (a `git worktree` without a branch and without the hooks of the person),
+4. if the upstream branch has new commits, put this computer's commits on top of them **in a copy** in
+   the per-computer state folder (a `git worktree` without a branch and without the hooks of the person),
    run `check` there, and only then bring the workspace to that commit ([below](#how-the-folder-gets-to-another-commit)).
-   On a conflict the files are listed and nothing was changed. If the result has errors this PC did
-   not have before (an id created on two PCs, the same event twice, broken memory files), nothing
-   was changed either: they are listed under `new_errors`. Fix them on this PC (for an id created on
-   two PCs, give the one made here a new id), commit and sync again;
+   On a conflict the files are listed and nothing was changed. If the result has errors this computer did
+   not have before (an id created on two computers, the same event twice, broken memory files), nothing
+   was changed either: they are listed under `new_errors`. Fix them on this computer (for an id created on
+   two computers, give the one made here a new id), commit and sync again;
 5. if there are commits to push, put the wiki log and index right and commit that if one changed
    (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
    archived, so the index is made again from the pages git has. In the log it can bring back a line
-   that one PC deleted, and make two of one that a move gave another link: those are taken out, and
-   no line is added. The same commits give the same index on every PC, and a PC that has nothing
-   to push makes no commit, so two PCs do not answer each other without end. A file is left
+   that one computer deleted, and make two of one that a move gave another link: those are taken out, and
+   no line is added. The same commits give the same index on every computer, and a computer that has nothing
+   to push makes no commit, so two computers do not answer each other without end. A file is left
    as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
    both while a person has uncommitted changes of Markdown or TOML files. The log is also left alone
-   when the folder has it otherwise than git does (a filter), or when one of the two PCs does not have
+   when the folder has it otherwise than git does (a filter), or when one of the two computers does not have
    a file of that name (it was renamed). When git cannot read one of the logs, nothing is pushed.
-   Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that
+   Known limits: two equal log lines of two computers (one person, page and minute) become one. A sync that
    ended right after step 4, or that could not read a log, leaves the log as git merged it (the next one makes
    the index again, but does not look at the log). A page that is not in git is in the index after a
    wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
    more, for the index;
 6. run `check` on the folder. Errors that were there before do not stop step 4, but nothing is pushed
    while there are errors. As soon as anything uncommitted is in the workspace, new files too,
-   the committed files are also checked alone (`commit_check`, in the per-PC state folder and
+   the committed files are also checked alone (`commit_check`, in the per-computer state folder and
    without holding up writers), and only that result decides: an unfinished edit does not stop the
    push, and a commit that passes only together with uncommitted changes is not pushed. Limit:
    files git ignores do not count as uncommitted, so a commit that passes only thanks to such a
@@ -497,9 +499,9 @@ When HEAD is another commit or another branch by then, nothing more is touched a
 Symbolic links, submodules, files in `.seogo/local/` (seogo believes what is there), a file that becomes a folder, names that differ only in capitals, and
 folders without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand.
 
-**Files that go out of git stay in the folder** when they belong to this PC: a `.gitignore` of the new
+**Files that go out of git stay in the folder** when they belong to this computer: a `.gitignore` of the new
 commit leaves them out, they are private memory, or they are registered with `local_only = true`. git itself deletes
-them on every PC that gets the commit. The last text git had stays, unless this PC has a newer one. They are
+them on every computer that gets the commit. The last text git had stays, unless this computer has a newer one. They are
 named (`left`): git cannot say whether somebody took a file out of git or deleted it.
 
 #### Receiving without a push
@@ -549,16 +551,16 @@ ignores and files a later commit has again do not count.
 A line of an event log or the resource registry that cannot be applied (bad JSON, an id
 created twice, an op not allowed in the current state) is skipped and reported by `check`;
 it does not stop the other tools. Numbered ids (`write.id_width`) are "largest + 1" and can
-collide when two PCs add a node before a sync: let one PC issue them, or use ULIDs.
+collide when two computers add a node before a sync: let one computer issue them, or use ULIDs.
 
 Pushing is a separate, confirmed step: `--push` asks on the terminal (no terminal means no) or
 takes `--yes`; it pushes the current branch to its upstream without force and without tags.
 It pushes exactly the commit that was checked (`head`), and only while the same branch is checked
-out and has it; commits made since then wait for the next sync. A push that fails is reported (`push.error`, exit code 1) and the commits stay on this PC. For an
+out and has it; commits made since then wait for the next sync. A push that fails is reported (`push.error`, exit code 1) and the commits stay on this computer. For an
 unattended run see [scheduling](clients/scheduling.md#nightly-backup-commit-and-push).
-Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, runs of commit and sync, locks, journals,
-approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
-so two PCs adding memories never touch the same file. A sqlite memory store travels as such files
+Per-computer state stays out of git: `.seogo/local/` (audit log, commit position, runs of commit and sync, locks, journals,
+approvals) is ignored, so each computer keeps its own audit history. Memory entries are one file each,
+so two computers adding memories never touch the same file. A sqlite memory store travels as such files
 too: step 2 exports it, and after step 4 the pulled files are taken into the database
 ([2.9](#sqlite-and-git-the-export-folder)). If it cannot be exported, the sync stops before it fetches.
 
@@ -566,41 +568,41 @@ Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP 
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task
 Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.
 
-### 2.12 Setting up a PC
+### <a id="212-setting-up-a-pc"></a>2.12 Setting up a computer
 
 `.seogo/setup.toml` is committed with the workspace (the rest of `.seogo/` is tracked too; only
-`.seogo/local/` is per-PC and ignored). It holds no secrets and no absolute paths:
+`.seogo/local/` is per-computer and ignored). It holds no secrets and no absolute paths:
 
 | key | meaning |
 |---|---|
 | `schema_version`, `min_seogo` | format version (newer is refused) and the oldest seogo that works (an older one says so when it cannot read the settings) |
 | `[server] port`, `autostart` | must match the workspace config; start the HTTP server at login |
-| `rooms` | rooms that need a token on every PC |
+| `rooms` | rooms that need a token on every computer |
 | `[[clients]] name, check, register, optional` | argv lists; `check` exits 0 when done. Placeholders `{exe} {workspace} {name} {port} {time} {url}` (`{time}` = `schedule.commit_at`) (`{url}` carries the server token, is filled in only when the command runs and is never printed) |
 | `[schedule] commit_at, runner` | daily `seogo commit`: `server` (`[commit.schedule]`), `os` (the OS task scheduler) or `command` (`check`/`register` argv, e.g. a client's automation) |
 | `[[resources.tracking]] kind, ext, path, min_size, store` | first matching rule decides how a file is stored: `git` (default), `lfs` or `exclude` |
-| `[resources.mirror] enabled` | copy excluded files through a per-PC mirror folder during `seogo sync` |
+| `[resources.mirror] enabled` | copy excluded files through a per-computer mirror folder during `seogo sync` |
 
 seogo knows no client by name: everything client-specific is an argv list in this file (examples
 in `adapters/`) or an `adapters/*/adapter.toml` that is compiled into the program (`seogo setup --connect`). The workspace never
-chooses what such an adapter writes or where: the choice is kept per PC in the config folder
+chooses what such an adapter writes or where: the choice is kept per computer in the config folder
 ([connections](config.md#connections)).
 
-The panel of people (`seogo setup --panel`, `src/panel.rs`) is code that the client runs as the user, so its files are part of the program and lie in the config folder,
+The panel of personas (`seogo setup --panel`, `src/panel.rs`) is code that the client runs as the user, so its files are part of the program and lie in the config folder,
 never in the workspace: a pull must not change what runs here. They hold no token, address or name, ask for no right of the client but to start a process, and only
 run the `seogo` that made them. seogo decides which chat a click goes to and what it says: it sends the first words that `speaker::called` takes for a call of exactly
-that person (what the ledger says they are called, else the whole name: a surname is never cut off), to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
+that persona (what the ledger says they are called, else the whole name: a surname is never cut off), to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
 
 - setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
   at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler
   commands); they run only in `seogo setup --apply`, after the plan listed every command and a
-  person confirmed. What `--apply` set up is recorded per PC
+  person confirmed. What `--apply` set up is recorded per computer
   (`.seogo/local/setup-state.json`, keyed by the exact commands); a changed command is a new
   step again, and `--recheck` checks recorded steps again.
 - `seogo doctor` only looks: version, port, workspace check, the call log (folder, failed and slow calls in the last 24 hours), tokens present (never their values),
-  clients, autostart and schedule as recorded on this PC, the managed `.gitignore`/`.gitattributes`
+  clients, autostart and schedule as recorded on this computer, the managed `.gitignore`/`.gitattributes`
   blocks, excluded files that are committed anyway (read-only git), git-lfs hooks, registered
-  resources missing on this PC, the mirror, and what a slow or stuck server left behind: queued
+  resources missing on this computer, the mirror, and what a slow or stuck server left behind: queued
   memory entries, files `seogo commit` keeps leaving out, client-reported incidents
   ([server-outage.md](server-outage.md)).
 - `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing; each
@@ -614,9 +616,9 @@ that person (what the ledger says they are called, else the whole name: a surnam
 - `seogo mirror [--dry-run]` (and `seogo sync` when enabled) copies excluded files that the
   mirror lacks to it and files that only the mirror has back. It never deletes or overwrites; a
   file that differs on both sides is listed under `differ`. Files with the same size and time, and pairs
-  that were compared before (`.seogo/local/mirror-seen.json`), are not read; `--compare` reads all. The folder is per PC: local config
+  that were compared before (`.seogo/local/mirror-seen.json`), are not read; `--compare` reads all. The folder is per computer: local config
   `[mirror] path`. The one thing it deletes are half copies of its own (`.<name>.<8 hex digits>.seogo-tmp`),
-  a day after this PC first saw them and only when they have not grown: another PC may be writing one. How the
+  a day after this computer first saw them and only when they have not grown: another computer may be writing one. How the
   last run ended is in `.seogo/local/mirror-last.json`, for `seogo doctor` and `seogo summary`; a sync whose
   mirror has an `error` ends with exit code 1, with `ok` still about the commits and the push.
 - `local_only` of a resource kind says whether its files belong in git; the storage rules decide it. Where the
@@ -633,7 +635,7 @@ that person (what the ledger says they are called, else the whole name: a surnam
   goes out, comes in, or is a backup; the code that looks does not know who asks, and `tests/pack.rs` has a bad pack for every row. The zip reader is seogo's own (`zip.rs`; only
   *deflate* is a library) because it has to be strict and not able: the list and the files have to say the same and lie in one row without gaps, so that no other program sees other
   files. Sizes that are written there reserve no memory. All names are looked at before the first byte is unpacked, everything stays in memory, and nothing is run.
-- The small picture of a person (`src/faces.rs`, `convert-picture --side 160`) is made in such a process too, of a JPEG, a PNG or a webp that does not move. It is a square of at most 160 pixels: the middle of a wide picture, nearly the top
+- The small picture of a persona (`src/faces.rs`, `convert-picture --side 160`) is made in such a process too, of a JPEG, a PNG or a webp that does not move. It is a square of at most 160 pixels: the middle of a wide picture, nearly the top
   of a high one, and never larger than the picture is. It lies in `.seogo/local/faces/`, by path, size and time of the portrait, so a changed portrait gets a new one. What cannot be made smaller (it is broken) is noted
   with an empty file, or in memory where none can be written, and tried again after an hour; a file over 64 MiB is passed over each time. The panel and the room card use the same ones; a card is never late or refused because of one that fails.
 - The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is not decoded there, so
@@ -646,12 +648,12 @@ that person (what the ledger says they are called, else the whole name: a surnam
 - An export fills a type that has no place for memories, rules, settings or tokens, so none can slip in. The finished file goes through the check of an import and a search for the texts of memories before it gets its name. A backup is another format on purpose, and
   its list with the hashes comes last, so a file that was cut off is never taken for a whole one. Both are written under another name and then renamed, and hold the write lock only while they copy the texts.
 - A restore into a folder in use is an import with other rules: the same plan, the same transaction, the same record. A whole folder is only ever put in a new place.
-- A pack from GitHub (`pack/github.rs`) is fetched with `curl` by the command, never by the server: the branches from the address that git itself asks, then the zip of one commit. No git is run, so no login of this PC is used.
+- A pack from GitHub (`pack/github.rs`) is fetched with `curl` by the command, never by the server: the branches from the address that git itself asks, then the zip of one commit. No git is run, so no login of this computer is used.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
 - What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.
   Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media` and `_parts` say with `of` which file they are about.
-- Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
+- Registered resources whose file is not on this computer say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
 ### 2.13 Files by path
@@ -692,13 +694,13 @@ are not mentioned.
 
 ### 2.14 Another name
 
-`node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other PCs move theirs themselves:
+`node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other computers move theirs themselves:
 
 - `.seogo/moves/` has one file for each change, in git: who it is about, the words, and for each folder its old and its new path with the paths of the registered files in it, and of every other file that did not go
-  by the rule (the names of photos that nobody registered, or of all when git does not have the registry, are otherwise not written into git; `names_in_git` tells a person of those that are). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
-- A record is text from others. Its folder is moved when it lies where it lay and both names are of that node: its id, or a name, folder or slug that the event log gave it, or that a change had which this PC made or followed (`.seogo/local/moves-names.json`), but not what the record says. Each file is
+  by the rule (the names of photos that nobody registered, or of all when git does not have the registry, are otherwise not written into git; `names_in_git` tells a person of those that are). The receiving computer takes the list first and the rule, which is the same code, for files that are not in it.
+- A record is text from others. Its folder is moved when it lies where it lay and both names are of that node: its id, or a name, folder or slug that the event log gave it, or that a change had which this computer made or followed (`.seogo/local/moves-names.json`), but not what the record says. Each file is
   checked against the memories, `[write] protected`, the registry and the audit log, on its way out and in. The answer names the folders, and each time what was refused.
-- Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two PCs that gave one person two names end in the same place once a person settled the ledger.
+- Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two computers that gave one persona two names end in the same place once a person settled the ledger.
 - A move there is one step and replaces nothing. A folder that is somebody else's by now is left alone, said, and looked at again; the change is not marked as done. That is also why a folder without a number cannot be swapped or handed over at once.
 - A chat hears of changes together: the ones that nobody was told of yet, in one message with the last name.
 
@@ -714,7 +716,7 @@ Known limits of photos and videos:
 - A place that is written as text in a webp or GIF (a city, a caption) is not taken for a place; only coordinates are.
 - A picture whose lines are green and black in turn is refused, as its copy looks too different. Nothing is lost.
 - The preview of a video that was taken out can be registered as a picture of its own when its folder is registered again.
-- Two PCs that keep the same photo before they sync make two lines for one file.
+- Two computers that keep the same photo before they sync make two lines for one file.
 
 ## 3. Context layer
 
@@ -804,9 +806,9 @@ or writes the connection's room may not do, are not listed.
 
 | tool | args | returns | writes |
 |---|---|---|---|
-| `workspace_ping` | - | `ok`, version, time, and `prepare` in a workspace with people; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
-| `workspace_types` | - | types, counts, fields, relations, bundles; with people also `prepare` and `rooms` | |
-| `workspace_check` | - | errors and warnings; with people also `prepare` | |
+| `workspace_ping` | - | `ok`, version, time, and `prepare` in a workspace with personas; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
+| `workspace_types` | - | types, counts, fields, relations, bundles; with personas also `prepare` and `rooms` | |
+| `workspace_check` | - | errors and warnings; with personas also `prepare` | |
 | `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
 | `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
 | `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
@@ -833,7 +835,7 @@ or writes the connection's room may not do, are not listed.
 | `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), checked?, fields?, name?, pictures? (up to 20), media?, preview?` | metadata; for many files how many, how many are left and what was skipped | yes |
 | `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?, preview?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
-| `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC, which pictures to look at first | |
+| `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this computer, which pictures to look at first | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |
@@ -881,7 +883,7 @@ identity (room/session), scheduling. The table shows how it is built;
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
 | Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
-| People beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | no, only in Orca |
+| Personas beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | no, only in Orca |
 | Autostart | — | `seogo setup --apply` registers it; `seogo service install` prints it | same (systemd user unit) | same (not tested) | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 

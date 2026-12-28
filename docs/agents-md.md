@@ -12,7 +12,7 @@ and keeps it current:
   that are behind this seogo, and values still to fill in.
 
 The template names no company, person, client, operating system or path, so
-one file serves every agent and every PC.
+one file serves every agent and every computer.
 
 ## Sections
 

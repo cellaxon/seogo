@@ -65,14 +65,14 @@ First go through [docs/release-checklist.md](docs/release-checklist.md#1-before-
 1. `scripts/leakcheck.py` and `scripts/leakcheck.py --history` report nothing.
 2. Push only `main` and the release tag by name (`git push origin main`, `git push origin
    v<version>`). Never `--all`, `--mirror` or `--tags`: local review branches and tool
-   checkpoint refs must not leave the machine.
+   checkpoint refs must not leave the computer.
    The release workflow builds the programs and runs all that CI checks on the commit of the
    tag, at the same time; it publishes when both are done. So nobody has to wait for the CI
    run of `main` before the tag.
    When a machine did not come or one job failed, `gh run rerun <run> --failed` does only that
    job and what comes after it.
 3. After the release workflow finishes, follow the README install steps on a clean Windows,
-   macOS and Linux machine once (`install.sh` / `install.ps1`, `seogo --version`,
+   macOS and Linux computer once (`install.sh` / `install.ps1`, `seogo --version`,
    `seogo init`, `seogo check`) and verify one artifact with
    `gh attestation verify <file> --repo cellaxon/seogo`.
 

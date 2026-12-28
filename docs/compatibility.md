@@ -17,13 +17,13 @@ seogo is pre-1.0. Until 1.0:
     `seogo memory upgrade` converts it.
   - event logs and the resource registry are append-only JSON lines; new
     fields are added, existing ones keep their meaning. Ids are never reused.
-  - the files of the PCs, `.seogo/pcs/<number>.toml`: `format = "seogo-pc/1"`. Unknown keys
+  - the files of the computers, `.seogo/pcs/<number>.toml`: `format = "seogo-pc/1"`. Unknown keys
     are ignored there, and versions before 0.5.0 do not read or write these files.
-  - `<folder>-<hash>.panel.toml` in the config folder of a PC (the panel of people): `schema_version = 1`. Versions before 0.5.0 do not read it.
+  - `<folder>-<hash>.panel.toml` in the config folder of a computer (the panel of personas): `schema_version = 1`. Versions before 0.5.0 do not read it.
   - packs: `format = "seogo-pack/1"` in `pack.toml`, `seogo-checksums/1` in `checksums.json`. Every later seogo reads them, and an older one leaves out what it
     does not know and names it: [pack-format.md](pack-format.md#versions). Versions before 0.6.0 know no packs.
   - backups: `format = "seogo-backup/1"` in `backup.toml` ([pack-format.md](pack-format.md#a-backup-is-no-pack)). Every later seogo reads them.
-  - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
+  - per-computer state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
   request (not in `pack.toml`), so a typo or a key from a newer version is reported instead of
@@ -35,16 +35,16 @@ seogo is pre-1.0. Until 1.0:
 
 ## Mixed versions
 
-A workspace is often served and checked by more than one seogo: several PCs
-on one clone, or a PC that upgrades before the others.
+A workspace is often served and checked by more than one seogo: several computers
+on one clone, or a computer that upgrades before the others.
 
-- **One HTTP server per workspace folder on a PC, whatever its version.** The
+- **One HTTP server per workspace folder on a computer, whatever its version.** The
   instance lock (`%LOCALAPPDATA%/seogo/<hash>.lock`, `$SEOGO_STATE_DIR`
   overrides) has the same name in every version, so a 0.2 server refuses to
   start next to a running 0.1 server for the same folder ("a seogo server is
   already running"). Stop the old one first.
 - **Settings a newer version adds are errors in an older one** (unknown keys
-  are errors). Add them to a shared workspace only when every PC runs the
+  are errors). Add them to a shared workspace only when every computer runs the
   version that knows them, and raise `min_seogo` in `.seogo/setup.toml` at
   the same time.
 - **What an older seogo says about them** (0.3.0 and later): when it
@@ -53,22 +53,22 @@ on one clone, or a PC that upgrades before the others.
   the workspace needs, the version that runs and how to upgrade. Without
   `min_seogo`, or when it is reached, an unknown key is still an error, which
   adds that the key is a typo or a setting of a newer seogo. Up to 0.2.1 the
-  error is only `unknown field`, whatever `min_seogo` says: upgrade that PC.
+  error is only `unknown field`, whatever `min_seogo` says: upgrade that computer.
 - `min_seogo` alone does not stop an older seogo that can read every setting:
   servers keep working, `seogo doctor` reports an error and `seogo setup`
   refuses to run.
-- **Which PCs are older?** `seogo doctor` lists the `other PCs` with their versions, those that sent something with
+- **Which computers are older?** `seogo doctor` lists the `other PCs` with their versions, those that sent something with
   0.5.0 or newer ([config.md](config.md#other-pcs)). The list is not complete: ask about the others.
-- **A person without a document that `require_docs` asks for** stops a room up to 0.4.0. From 0.5.0 on only the first of `docs` does, so the same
-  folder may prepare a room on one PC and refuse it on an older one, and `seogo check` there reports an error.
+- **A persona without a document that `require_docs` asks for** stops a room up to 0.4.0. From 0.5.0 on only the first of `docs` does, so the same
+  folder may prepare a room on one computer and refuse it on an older one, and `seogo check` there reports an error.
 - **A photo that was [kept](config.md#keeping-a-photo)** (0.5.0) is a photo like every other for 0.4.0. It reads a `store` in a kind with `mode = "link"` and does
   nothing with it, and it leaves the `_from` of a line alone.
 - **A video or a preview** (0.5.0): 0.4.0 leaves `_media` and `_parts` of a line alone too, and `node_get` there shows them as they are. It knows nothing of the
   preview: its lists have no `preview`, and it may register the picture as a file of its own. It still refuses to register a file over `max_bytes`.
 - **`<!-- seogo:everyone -->` in a room's document** (0.5.0: a question to everyone is answered by everyone) is only a comment for 0.4.0: there the one who
   answers first gets such a question.
-- **Per-PC settings and state** (`[idle]` in the local config, the call log,
-  `.seogo/local/`) never reach the other PCs.
+- **Per-computer settings and state** (`[idle]` in the local config, the call log,
+  `.seogo/local/`) never reach the other computers.
 
 Settings added in 0.2 (0.1.x refuses them):
 
@@ -76,7 +76,7 @@ Settings added in 0.2 (0.1.x refuses them):
 |---|---|---|
 | `memory.sqlite_sync` | `seogo.toml` | yes |
 | `[agents]` | `.seogo/setup.toml` | yes |
-| `[idle]` | local config (per PC, outside the workspace) | no |
+| `[idle]` | local config (per computer, outside the workspace) | no |
 
 Added in 0.2.1 (0.2.0 refuses them):
 
@@ -95,14 +95,14 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `request_id` | MCP tool argument of every write tool | n/a |
 | `warn_bytes`, `rules_on_demand`, `docs_on_demand` in `[[bundles]]` / `[[bundles.cases]]` | `seogo.toml` | yes |
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
-| `[requests]` | local config (per PC, outside the workspace) | no |
+| `[requests]` | local config (per computer, outside the workspace) | no |
 
 Added in 0.4.0 (0.3.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
-| `[accept]` | local config (per PC, outside the workspace) | no |
-| `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
+| `[accept]` | local config (per computer, outside the workspace) | no |
+| `on_conflict` in `[hooks]` | local config (per computer, outside the workspace) | no |
 | `workspace_flush`, `write_resolve`, `workspace_undo`, `workspace_guide` | MCP tools | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
@@ -132,14 +132,14 @@ Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unles
 | `.seogo/pcs/<number>.toml` | files of the workspace | yes; 0.4.0 does not read them |
 | `node_rename` | MCP tool | n/a |
 | `checked`, `name`, `pictures`, `media`, `preview` in `resource_register`; `preview` in `resource_update`; `purge` in `memory_forget` | MCP tool arguments | n/a |
-| `*.receive.toml`, `*.panel.toml` | beside the local config (per PC, outside the workspace) | no |
+| `*.receive.toml`, `*.panel.toml` | beside the local config (per computer, outside the workspace) | no |
 
 Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
 
 | setting or argument | where | shared |
 |---|---|---|
 | `_from_pack` in a line of an event log and of the registry | files of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
-| `after` and `swaps` in `.seogo/local/rename-<number>.json` | the state of this PC | no; without `after` the file is about a change of a name |
+| `after` and `swaps` in `.seogo/local/rename-<number>.json` | the state of this computer | no; without `after` the file is about a change of a name |
 | `.seogo/pack-map.toml` ([what for](config.md#a-pack-for-others)) | file of the workspace | yes; 0.5.0 and 0.4.0 pass over it |
 | `<!-- seogo:faces -->`, `<!-- seogo:no-faces -->`, `<!-- seogo:chosen -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.5.0 and 0.4.0 |
 | `seogo pack import`, `seogo pack export`, `seogo backup`, `seogo restore`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
@@ -170,7 +170,7 @@ answers `invalid_argument` (unknown field).
 - **It stops, and `git pull --rebase` by hand goes on,** when what comes has symbolic links, submodules, files in `.seogo/local/`, a file that becomes a folder, or names that differ only in capitals.
 - **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
-- It needs free space in the state folder of this PC: all files that git has, plus 500 MB.
+- It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
 
 ### Going back to 0.6.1
 
@@ -188,15 +188,15 @@ and says so. It still works: only its topic `panel` is not there in 0.6.0 (`seog
 
 ### Going back from 0.6.0 to 0.5.0
 
-`seogo update --back`, or install 0.5.0 and restart the servers. The formats are the same. People, rooms and pictures that came with a [pack](config.md#a-pack-of-somebody-else) are like all others for 0.5.0 (tested with the released
+`seogo update --back`, or install 0.5.0 and restart the servers. The formats are the same. Personas, rooms and pictures that came with a [pack](config.md#a-pack-of-somebody-else) are like all others for 0.5.0 (tested with the released
 program, in markdown and SQLite). An import that was ended in the middle is finished by the next write of 0.5.0 too, and its `workspace_undo` takes a whole one back; the reason that it writes into the archived facts is then
 that of a change of a name, and it also archives a fact that somebody changed since. 0.5.0 puts no faces above answers. The section that seogo 0.6.0 wrote into the instructions
-of a bot has a newer version; 0.5.0 leaves it as it is (`newer`). The folder `pack/` in the state folder of the PC and `.seogo/local/pack/` can stay or be deleted.
+of a bot has a newer version; 0.5.0 leaves it as it is (`newer`). The folder `pack/` in the state folder of the computer and `.seogo/local/pack/` can stay or be deleted.
 
 A folder that `seogo restore` made is one like every other for 0.5.0 (tested with the released program). 0.5.0 cannot read a backup: put it back with 0.6.0 before you go, or unpack the zip and take the files out of `workspace/`. When a `seogo restore --people` was ended in the
 middle, run `seogo check` with 0.6.0 first: 0.5.0 would bring the missing memories, but not the newer versions of those that are here.
 
-**A `seogo restore --people` that brought only memories, because the people were here already, has to be undone with 0.6.0, before you go back.** `workspace_undo` of 0.5.0 says `ok` for it and changes nothing. One that brought people too is undone by 0.5.0 as well.
+**A `seogo restore --people` that brought only memories, because the personas were here already, has to be undone with 0.6.0, before you go back.** `workspace_undo` of 0.5.0 says `ok` for it and changes nothing. One that brought personas too is undone by 0.5.0 as well.
 
 ### Going back from 0.5.0 to 0.4.0
 
@@ -206,8 +206,8 @@ does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.
 **While `.seogo/local/receive.json` is there**, a `seogo sync` was ended in the middle of changing the folder. 0.4.0 does not know that file: the files that are new already look like changes of a
 person, and its sync stops. Nothing is lost. Run `seogo check` with 0.5.0 first; it finishes that.
 
-**After a [change of a name](config.md#changing-a-name)** 0.4.0 finds nobody by a former name, and does not move files that git does not have when the change comes from another PC: photos
-stay in the folder with the old name, and when that is the folder of a person, its sync says that the person is there twice and takes nothing until it is upgraded again. When a change was
+**After a [change of a name](config.md#changing-a-name)** 0.4.0 finds nobody by a former name, and does not move files that git does not have when the change comes from another computer: photos
+stay in the folder with the old name, and when that is the folder of a persona, its sync says that the persona is there twice and takes nothing until it is upgraded again. When a change was
 ended in the middle, 0.4.0 refuses to write; run `seogo check` with 0.5.0 first, which finishes it (`.seogo/local/rename-*.json` are the memories that are left).
 A change of a name cannot be undone with 0.4.0: it refuses and writes nothing. Undo it with 0.5.0, before you go back or after you upgrade again.
 
@@ -227,7 +227,7 @@ it does not know. A version that changes the fields that are there has to raise 
 
 The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
 after it:** `[files]`, `[[resources.catalogs]]`, `single`, `use`, `fields` and `owner_fields` of `[[resources.kinds]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
-`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`; also the group `workspace` in `[[permissions.roles]]` and `workspace_keeper` in `confirm` of `[permissions]`. A folder made with `seogo init --preset personas` may have both. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`; also the group `workspace` in `[[permissions.roles]]` and `workspace_keeper` in `confirm` of `[permissions]`. A folder made with `seogo init --preset personas` may have both. Remove them first, put `min_seogo` back, and share that with the other computers. When the local config has neither
 `[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 

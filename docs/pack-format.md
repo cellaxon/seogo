@@ -1,6 +1,6 @@
 # The pack format (`seogo-pack/1`)
 
-A **pack** is a made-up world, its people and its rooms, for others to put into their own seogo folder. It is one folder with
+A **pack** is a made-up world, its personas and its rooms, for others to put into their own seogo folder. It is one folder with
 plain files. Zip that folder and it is one file to send; push it to GitHub and it is a pack there too.
 
 `seogo pack export` makes one out of your folder ([how](config.md#a-pack-for-others)). This page is all you need to make one by hand. `seogo pack check <folder or zip>` then says what is wrong with it, and where.
@@ -36,19 +36,19 @@ voice = "chatty, begins with food"
 
 ```
 tidewater-lane/
-  pack.toml                        the list: the world, the people, the rooms
-  people/sora/PROFILE.md           what every answer of this person needs (may be missing)
+  pack.toml                        the list: the world, the personas, the rooms
+  people/sora/PROFILE.md           what every answer of this persona needs (may be missing)
   people/sora/NOTES.md             what is read only when it is needed (may be missing)
-  people/sora/portrait.webp        the face of the person (may be missing)
-  people/sora/reference-1.webp     how the person looks, to draw them again: from 1 to 5
-  people/sora/picture-1.webp       any other picture of the person: from 1 to 20
+  people/sora/portrait.webp        the face of the persona (may be missing)
+  people/sora/reference-1.webp     how the persona looks, to draw them again: from 1 to 5
+  people/sora/picture-1.webp       any other picture of the persona: from 1 to 20
   README.md, LICENSE               for whoever looks at the pack; they never get into a seogo folder
   checksums.json                   made by seogo; a pack made by hand has none
 ```
 
 - Only `pack.toml` has to be there. Capitals count: `PROFILE.md`, not `profile.md`.
-- `sora` in `people/sora/` is the `key` of the person in `pack.toml`.
-- Pictures are `.webp`, `.png`, `.jpg` or `.jpeg`. One portrait for each person. The numbers may have gaps; a picture with a number outside 1 to 5, or 1 to 20, is left out.
+- `sora` in `people/sora/` is the `key` of the persona in `pack.toml`.
+- Pictures are `.webp`, `.png`, `.jpg` or `.jpeg`. One portrait for each persona. The numbers may have gaps; a picture with a number outside 1 to 5, or 1 to 20, is left out.
   Two files that differ only in the ending (`portrait.png` and `portrait.webp`) are refused.
 - `LICENSE` may also be `LICENSE.md` or `LICENSE.txt`.
 - **Any other file is left out**, and seogo names it. (Some are [refused](#what-is-refused).)
@@ -112,23 +112,23 @@ What everybody in the pack knows. A pack has one world, or none.
 | `line` | | what it is like, in one sentence, up to 300 |
 | `facts` | | a list of up to 100, each up to 500. One thing in each |
 | `user` | | who the user is in it: `"a new neighbour"`, up to 80 |
-| `call` | | what people call the user: `"Neighbour"`, up to 40 |
+| `call` | | what personas call the user: `"Neighbour"`, up to 40 |
 
 ### `[[people]]`
 
-One for each person, up to 50.
+One for each persona, up to 50.
 
 | key | | |
 |---|---|---|
 | `key` | must be there | the name of the folder below `people/`: small letters `a-z`, digits and `-`, up to 40, with a letter first and no `-` at the end. Not a name that Windows keeps for itself (`con`, `aux`, `nul`, `com1` ...) |
-| `name` | must be there | up to 80. No two people have the same name or alias; capitals, spaces and the two ways to write an accent (Unicode NFC) make no difference |
+| `name` | must be there | up to 80. No two personas have the same name or alias; capitals, spaces and the two ways to write an accent (Unicode NFC) make no difference |
 | `role` | must be there | up to 80 |
 | `emoji` | | one emoji, up to 16 characters (an emoji may be made of several). seogo's own folders need one, so seogo asks for it when it is missing |
-| `voice` | | how the person talks, in one line, up to 300 |
+| `voice` | | how the persona talks, in one line, up to 300 |
 | `aliases` | | other names, a list of up to 20, each up to 80 |
-| `rooms` | | the `key`s of the rooms this person is in |
+| `rooms` | | the `key`s of the rooms this persona is in |
 
-**A `key` stays the same in every version of the pack**, also when the name changes: it is how a later version finds the person again.
+**A `key` stays the same in every version of the pack**, also when the name changes: it is how a later version finds the persona again.
 **Never give the `key` of somebody who left the pack to somebody else.** A later version would turn the one into the other.
 It is used in the pack only. The folder it is put into gives everybody a number and a folder name of its own.
 
@@ -140,13 +140,13 @@ One for each room, up to 20.
 
 | key | | |
 |---|---|---|
-| `key` | must be there | as for people |
-| `name` | must be there | up to 80. No two rooms have the same name, compared as for people |
+| `key` | must be there | as for personas |
+| `name` | must be there | up to 80. No two rooms have the same name, compared as for personas |
 | `purpose` | must be there | what it is for, up to 200 |
-| `first` | | `key`s of the people who answer when nobody is called by name, each of them in this room |
+| `first` | | `key`s of the personas who answer when nobody is called by name, each of them in this room |
 | `everyone` | | `true`: a question to everybody is answered by everybody. Otherwise `false` |
 
-Who is in a room is written only with the people, in their `rooms`.
+Who is in a room is written only with the personas, in their `rooms`.
 
 A pack needs at least a `[world]` or one of the `[[people]]`.
 
@@ -174,7 +174,7 @@ Somebody else made a part of this pack. Not for pictures: they say it themselves
 
 | key | | |
 |---|---|---|
-| `people` | | `key`s of the people who are from there. Without it, the entry is about something else in the pack, or all of it: say in `source` what it is |
+| `people` | | `key`s of the personas who are from there. Without it, the entry is about something else in the pack, or all of it: say in `source` what it is |
 | `by` | must be there | who made it, up to 80 |
 | `source` | | where it is from, up to 300 |
 | `license` | | what they allow |
@@ -183,11 +183,11 @@ Somebody else made a part of this pack. Not for pictures: they say it themselves
 
 Markdown in UTF-8, up to 64 KB each.
 
-- `PROFILE.md`: character, voice, what the person never does. An AI reads it before every answer, so keep it short.
+- `PROFILE.md`: character, voice, what the persona never does. An AI reads it before every answer, so keep it short.
 - `NOTES.md`: the story, habits, examples. An AI reads it when it is needed.
 
-Write about the person, not about your folder: no paths, no numbers of people, no names of files. Lines such as `- Voice: ...` are a good form, but any
-Markdown will do. Write names out as they are; when a person gets another name somewhere else, seogo shows the lines with the old one and changes nothing.
+Write about the persona, not about your folder: no paths, no numbers of personas, no names of files. Lines such as `- Voice: ...` are a good form, but any
+Markdown will do. Write names out as they are; when a persona gets another name somewhere else, seogo shows the lines with the old one and changes nothing.
 
 **What cannot be in `pack.toml`, `PROFILE.md` or `NOTES.md`,** also not in examples of code:
 
@@ -247,7 +247,7 @@ One of these stops the whole pack. seogo says which file, which line and why, an
 - **Paths:** out of the folder, links, names that Windows cannot have, two names that are the same in small letters and Unicode NFC.
 - **The zip is not a plain one,** or is over a limit other than that of one picture.
 
-These are shown, and a person decides: files that are not what `checksums.json` says, e-mail addresses, telephone numbers, paths of a PC, web addresses, commands, names of the tools of seogo, texts that tell an AI
+These are shown, and a person decides: files that are not what `checksums.json` says, e-mail addresses, telephone numbers, paths of a computer, web addresses, commands, names of the tools of seogo, texts that tell an AI
 to ignore or to hide something. **A check that finds nothing does not mean that a pack is harmless.** Read a pack before you take it in.
 
 ## Versions
