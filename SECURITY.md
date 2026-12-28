@@ -14,7 +14,7 @@ within a week.
 - Write permissions (client tokens, roles, allow-lists, confirmation gates) prevent mistakes
   and record who did what. They can't stop an agent that has shell access as the same user.
 - The server makes no outbound network requests, unless you let it fetch what your other computers pushed (`seogo setup --apply --receive 30`). It runs no command from the repository:
-  the only programs it starts are seogo itself, `git`, system tools such as `date`, and the `[hooks]`
+  the only programs it starts are seogo itself, `git`, system tools such as `df` and `ps`, and the `[hooks]`
   commands from the local config on each computer (outside the repository). Each hook has a time limit.
 - `.seogo/setup.toml` is committed, so its commands are untrusted: `seogo doctor` and the
   `seogo setup` plan never run them; `seogo setup --apply` runs them only after it listed every

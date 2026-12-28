@@ -37,8 +37,10 @@ Design rules:
 - **Read-only by default.** Every write path is opt-in per type, per document and per caller.
 - **Safe writes.** Dry run, allow-lists, atomic multi-file transactions, conflict detection,
   an audit log, archive-instead-of-delete.
-- **No surprises.** The server never runs a shell, never uses the network beyond its own
-  loopback listener, and touches git only for the opt-in daily commit (`[commit.schedule]`).
+- **No surprises.** The server never runs a shell. It uses the network beyond its own loopback
+  listener only to fetch what your other computers pushed, when you turned that on
+  (`seogo setup --apply --receive`). It changes the git repository only for that and for the
+  opt-in daily commit (`[commit.schedule]`); otherwise it only asks git what it has.
   Hooks are opt-in argv commands read only from the per-computer local config outside the workspace
   (`seogo check` prints its path), so `git pull` can never add a command this computer runs; a
   `[hooks]` table in `seogo.toml` is ignored with a warning. Everything else that changes a repository is a
