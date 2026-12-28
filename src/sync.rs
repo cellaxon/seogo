@@ -406,6 +406,10 @@ pub(crate) fn write_blocks(ws: &Workspace, files: &[String]) -> Result<Written, 
 
 /// Commit, pull with rebase and check. Never pushes.
 pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
+    crate::git::places_once(|| all_but_push(ws, dry_run))
+}
+
+fn all_but_push(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
     git(&root, &["rev-parse", "--git-dir"]).map_err(|_| "the workspace is not in a git repository".to_string())?;
     if rebasing(&root) {
@@ -809,6 +813,10 @@ pub fn push_shown(ws: &Workspace, report: &mut Value, code: &str) {
 /// Push `commit`, which a sync has checked with the writer lock held, to `up`,
 /// the upstream it was checked for (no tags, no force). Commits made since stay on this PC.
 pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
+    crate::git::places_once(|| push_now(ws, commit, up))
+}
+
+fn push_now(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
     let (remote, rbranch, now) = upstream(&ws.root)?;
     if now != up {
         return Err(format!("another branch was checked out since the check (its upstream is {now}, not {up})"));

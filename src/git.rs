@@ -6,7 +6,9 @@
 use crate::child;
 use crate::fail::Fail;
 use crate::txn;
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Longest a single git command may run. On a busy hard disk the steps of a
@@ -19,6 +21,40 @@ const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
 
 thread_local! {
     static UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// What git said about [`is_place`], by folder and question.
+type Places = HashMap<(PathBuf, String), String>;
+
+thread_local! {
+    static PLACES: RefCell<Option<Places>> = const { RefCell::new(None) };
+}
+
+/// Do `work`, during which git is asked only once on this thread where the repository and git's own
+/// folder are. Those do not move meanwhile; branches, HEAD and files do, and are asked for each time.
+pub(crate) fn places_once<T>(work: impl FnOnce() -> T) -> T {
+    /// (also after a panic)
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            PLACES.set(None);
+        }
+    }
+    if PLACES.with_borrow(Option::is_some) {
+        return work();
+    }
+    PLACES.set(Some(Places::new()));
+    let _end = End;
+    work()
+}
+
+/// A question about where something is, not about what is there. (Where the hooks are is a setting.)
+fn is_place(args: &[&str]) -> bool {
+    match args {
+        ["rev-parse", what] => ["--git-dir", "--git-common-dir", "--show-prefix", "--show-toplevel"].contains(what),
+        ["rev-parse", "--git-path", path] => !path.starts_with("hooks"),
+        _ => false,
+    }
 }
 
 /// Do `work`, whose git commands on this thread may take `limit` together. One
@@ -97,7 +133,15 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, Fail> {
 }
 
 pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, Fail> {
-    git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+    let key = (env.is_empty() && is_place(args)).then(|| (root.to_path_buf(), args.join(" ")));
+    if let Some(known) = key.as_ref().and_then(|k| PLACES.with_borrow(|p| p.as_ref()?.get(k).cloned())) {
+        return Ok(known);
+    }
+    let said = git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())?;
+    if let Some(k) = key {
+        PLACES.with_borrow_mut(|p| p.as_mut().map(|p| p.insert(k, said.clone())));
+    }
+    Ok(said)
 }
 
 /// The names a git command with `-z` prints. Unlike [`git`] this trims nothing:

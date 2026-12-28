@@ -2866,3 +2866,49 @@ fn what_a_person_took_out_of_the_index_stays_out() {
     assert!(git(fx.root(), &["diff", "--cached", "--name-status"]).contains(&format!("D\t{file}")), "{r}");
     assert!(fx.root().join(&file).exists());
 }
+
+/// What the git commands of `seogo` were asked, without those that git starts itself: the folder it was
+/// for, as far as git says it, and the arguments.
+fn asked_git(root: &Path, trace: &Path, args: &[&str]) -> Vec<(String, String)> {
+    std::fs::create_dir(trace).unwrap();
+    let o = common::seogo().arg("--workspace").arg(root).args(args).env("GIT_TRACE2_EVENT", trace).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let calls = std::fs::read_dir(trace).unwrap().map(|f| {
+        let text = std::fs::read_to_string(f.unwrap().path()).unwrap();
+        let events: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let of = |name: &str| events.iter().find(|e| e["event"] == name);
+        let own = of("version").is_some_and(|e| !e["sid"].as_str().unwrap().contains('/'));
+        let words = |e: &Value| e["argv"].as_array().unwrap().iter().skip(1).map(|w| w.as_str().unwrap()).collect::<Vec<_>>().join(" ");
+        let place = of("def_repo").map(|e| e["worktree"].as_str().unwrap_or_default().to_string()).unwrap_or_default();
+        of("start").filter(|_| own).map(|e| (place, words(e)))
+    });
+    calls.flatten().collect()
+}
+
+/// Where the repository and git's own folder are does not change during a sync: it is asked once. What
+/// does change is asked each time. (Twice at most: once for the workspace, and once for the top of the
+/// repository or for the push, which is a step of its own.)
+#[test]
+fn a_sync_does_not_ask_git_again_where_things_are() {
+    let (fx, b, t) = two_pcs();
+    let wb = Workspace::open(&b, None).unwrap();
+    for (ws, text) in [(&fx.ws, "Fact from A."), (&wb, "Fact from B.")] {
+        remember(ws, "0001", text);
+    }
+    let (mut all, mut again) = (0, Vec::new());
+    for (n, (root, args)) in [(fx.root(), &["sync", "--push", "--yes"][..]), (&b, &["sync"]), (&b, &["sync"])].into_iter().enumerate() {
+        let calls = asked_git(root, &t.path().join(format!("trace-{n}")), args);
+        let mut places = std::collections::BTreeMap::<_, usize>::new();
+        let fixed = |a: &str| {
+            let what = a.strip_prefix("rev-parse ").unwrap_or_default();
+            ["--git-dir", "--show-prefix", "--show-toplevel", "--git-common-dir"].contains(&what) || what.starts_with("--git-path ") && !what.contains("hooks")
+        };
+        calls.iter().filter(|(_, a)| fixed(a)).for_each(|c| *places.entry(c).or_default() += 1);
+        println!("sync {n}: {} git commands, {} of them about places", calls.len(), places.values().sum::<usize>());
+        all += calls.len();
+        again.extend(places.into_iter().filter(|(_, n)| *n > 2).map(|(c, times)| format!("sync {n}: {c:?} {times} times")));
+        assert!(calls.iter().filter(|(_, a)| a == "rev-parse HEAD").count() > 1, "HEAD is never remembered");
+    }
+    println!("together: {all}");
+    assert!(again.is_empty(), "asked again: {again:#?}");
+}

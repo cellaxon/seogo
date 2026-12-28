@@ -909,7 +909,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     // per-PC state must never be committed
     let git = |args: &[&str]| crate::git::git_output(&ws.root, args, &[], None, CHECK_GIT_TIMEOUT);
-    let in_git = crate::calllog::phase("check.git_rev_parse", || git(&["rev-parse", "--git-dir"])).is_ok_and(|o| o.code == Some(0));
+    let in_git = crate::calllog::phase("check.git_rev_parse", || {
+        crate::git::within(CHECK_GIT_TIMEOUT, || crate::git::git(&ws.root, &["rev-parse", "--git-dir"])).is_ok()
+    });
     // those that seogo may write: nobody else is changing them
     let mut git_files = Vec::new();
     if in_git {
