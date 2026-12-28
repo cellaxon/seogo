@@ -976,15 +976,15 @@ esac
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     init_with_options(&d.path().join("ws"), &starter("en"), "").unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut p = command(d.path(), "script")
+    let mut p = command(d.path(), "timeout")
         .env("PATH", path)
-        .args(["-qec", &format!("{} init ws", env!("CARGO_BIN_EXE_seogo")), "/dev/null"])
+        .args(["--foreground", "60", "script", "-qec", &format!("{} init ws", env!("CARGO_BIN_EXE_seogo")), "/dev/null"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("script (util-linux) gives the command a terminal");
     let (mut to, mut from) = (p.stdin.take().unwrap(), std::io::BufReader::new(p.stdout.take().unwrap()));
-    // each answer is typed when its question is there
+    // each answer is typed when its question is there; when it does not come, the end of the time ends this
     let mut all = String::new();
     let mut until = |what: &[&str]| {
         let mut seen = Vec::new();
