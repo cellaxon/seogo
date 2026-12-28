@@ -517,7 +517,7 @@ impl Plan {
 
     /// Who built the program that comes, as far as it was checked.
     fn origin(&self) -> &str {
-        self.to.origin.as_deref().unwrap_or("not known: it was on this PC already")
+        self.to.origin.as_deref().unwrap_or("not known: it was on this computer already")
     }
 
     fn json(&self, place: &Place) -> Value {

@@ -144,8 +144,8 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
     if http {
         match crate::panel::install::refresh(&ws) {
             Ok(w) if w.is_empty() => {}
-            Ok(w) => eprintln!("seogo: the panel of people has the files of this version now: {}", w.join(", ")),
-            Err(e) => eprintln!("seogo: the panel of people: {e}"),
+            Ok(w) => eprintln!("seogo: the panel of personas has the files of this version now: {}", w.join(", ")),
+            Err(e) => eprintln!("seogo: the panel of personas: {e}"),
         }
     }
     crate::page::let_go_when_idle(&ws);

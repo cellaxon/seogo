@@ -1936,7 +1936,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
     } else if root.join("seogo.toml").exists() {
         if o.given() {
             return Err(format!(
-                "{} is there already, and the options are for a new folder; to change it, edit it. `seogo init` without options sets this PC up for the folder",
+                "{} is there already, and the options are for a new folder; to change it, edit it. `seogo init` without options sets this computer up for the folder",
                 root.join("seogo.toml").display()
             ));
         }
