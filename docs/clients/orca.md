@@ -42,7 +42,7 @@ part of the path. The server listens on 127.0.0.1 only.
 
 ## <a id="the-people-beside-the-chats"></a>The personas beside the chats
 
-In a chat, "make a side panel with my people" is enough: the bot shows what it would do, asks for your yes and makes this panel (`seogo guide panel`).
+In a chat, "make a side panel with my personas" is enough: the bot shows what it would do, asks for your yes and makes this panel (`seogo guide panel`).
 
 seogo can show the personas of the folder in Orca's right sidebar (Orca 1.4.246 or later; tried on Windows only). Choose a room there and click a face: seogo sends that room's chat
 a message such as "Ben, can we talk?" and brings the chat to the front.
