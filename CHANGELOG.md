@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+- `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
+
 ## 0.6.1 (2026-12-28)
 
 Five things that came up when a new user did the first steps by chat only. No format changes, and no setting.

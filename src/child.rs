@@ -89,7 +89,8 @@ pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::
             let left = !tree.end(&mut child);
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, Ended { secs: timeout.as_secs(), left }));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        // most git commands take some milliseconds, and one call of seogo may run a hundred
+        std::thread::sleep((start.elapsed() / 16).clamp(Duration::from_millis(1), Duration::from_millis(20)));
     };
     Ok(CmdOutput { code: status.code(), stdout: out.rest(), stderr: err.rest() })
 }
