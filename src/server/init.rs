@@ -117,7 +117,7 @@ pub fn render_init(a: &InitAnswers) -> String {
 fn render_setup(rooms: &[String], port: u16) -> String {
     let rooms: Vec<toml::Value> = rooms.iter().map(|r| toml::Value::from(r.replace('"', ""))).collect();
     format!(
-        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\n# older versions cannot read this folder\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {port}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
+        "# How a computer is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one computer here. See docs/config.md.\nschema_version = 1\n# older versions cannot read this folder\nmin_seogo = \"{}\"\n# rooms that need a token on every computer\nrooms = {}\n\n[server]\nport = {port}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
         crate::setup::OLDEST_SEOGO,
         toml::Value::from(rooms),
     )

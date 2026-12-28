@@ -19,6 +19,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Once a week, what somebody should look at:** `seogo summary --days 7 --needs-look` says only that, in a few lines, and ends with 3 when there is nothing. It also counts memories that are out of date or there twice, and checks the folder itself when no server runs.
   `seogo setup --weekly on` lets a connected bot in Orca say it every Monday; in a week with nothing no agent is started. There is none unless you ask for it ([more](docs/clients/scheduling.md#once-a-week-what-somebody-should-look-at)).
 - On Windows `seogo update` could refuse with "this runs inside a seogo server" although it did not: Windows gives the number of a process that ended to another one, and that was a server now and then. It also looks which of the two began first now.
+- **The words on the screen are those of the README:** in English the AI personas are "personas" and no longer "people", and a PC is a "computer"; in Korean they have one word everywhere, too. This holds for `seogo summary`, `doctor --format text`, `setup`, `init`, the panel,
+  `--help` and the installers. Commands, options, settings, JSON and the texts for agents stay as they are, and so do the folders you have. A script that looks for one of these sentences has to look for the new one.
 - `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
 
 ## 0.6.1 (2026-12-28)

@@ -63,7 +63,7 @@ Never use `--yes`, and never print a token.
    When the folder has a `seogo.toml` already, leave this part out.
 3. **Show what the connection does.** Ask for a name for the panel with the personas (at most 24 characters, for example "Members"; `none`: no panel). Then in the new folder:
    `seogo setup --connect "orca=helper" --lang en --panel "Members"`, with your own name, as `orca bot list` shows it, in place of `helper`. This changes nothing. Tell the user in plain words
-   every action marked `would` (when it answers in words: what stands under "What seogo will do on this PC"): the server that starts now and at login, your tools, the section in your instructions, the panel.
+   every action marked `would` (when it answers in words: what stands under "What seogo will do on this computer"): the server that starts now and at login, your tools, the section in your instructions, the panel.
 4. **Do it after a yes.** Run the command that `next` in that answer names, `seogo setup --apply ... --plan <code>`. It does exactly what was shown. When it says that the plan is another
    one now, show the new one and ask again. `seogo status` says when the server answers.
 5. **Hand over.** Tell the user the steps 3 and 4 that are theirs, further above: the new chat with **＋**, "Hi", and how to turn the panel on. You cannot do these two, and this chat does not see the new tools.

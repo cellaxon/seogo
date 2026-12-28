@@ -11,7 +11,7 @@
 # PATH and to the PATH of this window (-NoPath: to neither).
 #
 # When a seogo is installed there already, the new one takes over (`seogo update`):
-# it shows what it does, asks, and restarts the servers of this PC. Without a
+# it shows what it does, asks, and restarts the servers of this computer. Without a
 # terminal it installs nothing, prints the plan and the command that carries it out,
 # and this script ends with an error. -ProgramOnly replaces the files and nothing else.
 # An older version than the installed one is refused where the servers would not be
@@ -95,7 +95,7 @@ try {
         $there = Join-Path $InstallDir "seogo.exe"
         $has = if (Test-Path -LiteralPath $there) { Get-Rank $there }
         if ($has -and -not $Older -and [string]::CompareOrdinal((Get-Rank $fresh), $has) -lt 0) {
-            throw ("$(& $there --version) is installed, and this is the older $(& $fresh --version): nothing was installed. The servers of this PC would get it " +
+            throw ("$(& $there --version) is installed, and this is the older $(& $fresh --version): nothing was installed. The servers of this computer would get it " +
                 "at their next start, whether or not it can read their folders. To go back: & `"$there`" update --back, or see " +
                 "https://github.com/cellaxon/seogo/blob/main/docs/release-checklist.md#3-go-back. To install it all the same: -Older")
         }
@@ -140,7 +140,7 @@ try {
         if (-not (($env:Path -split ";") -contains $InstallDir)) { $env:Path = "$InstallDir;$env:Path" }
         Write-Host "seogo: go on in this window. Programs that were open before, like Orca, know seogo after a restart; until then its full path works there: & `"$dest`""
     }
-    if (-not $here) { Write-Host "next: seogo init my-team      makes a folder for your team and sets this PC up for it" }
+    if (-not $here) { Write-Host "next: seogo init my-team      makes a folder for your team and sets this computer up for it" }
 }
 finally {
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

@@ -248,7 +248,7 @@ fn a_folder_without_people_or_rooms_and_one_with_300() {
     let fx = Fx::with(&with(String::new()), Some("01"));
     let v = fx.show();
     assert_eq!(v["people"], json!([]));
-    assert!(v["notes"][0].as_str().unwrap().contains("\u{C544}\u{C9C1} \u{C0AC}\u{B78C}\u{C774} \u{C5C6}\u{C2B5}\u{B2C8}\u{B2E4}"), "{v}");
+    assert!(v["notes"][0].as_str().unwrap().contains("\u{C544}\u{C9C1} \u{C778}\u{BB3C}\u{C774} \u{C5C6}\u{C2B5}\u{B2C8}\u{B2E4}"), "{v}");
 
     let many = (1..=300)
         .map(|n| format!("  {{ id = \"{n:04}\", emoji = \"x\", role = \"\u{C77C} {n}\", name = \"\u{C0AC}\u{B78C}{n}\", rooms = [\"01\"] }},"))
@@ -746,7 +746,7 @@ fn setup_makes_the_panel_and_a_person_turns_it_on() {
     // the plain words have it too
     let v = fx.at(|h| doctor_connected(&fx.ws, h));
     let text = seogo::mend::text(&v, &json!({}), Some("en"));
-    assert!(text.contains("The panel of people beside the chats") && v["warnings"].as_u64() > Some(0), "{text}");
+    assert!(text.contains("The panel of personas beside the chats") && v["warnings"].as_u64() > Some(0), "{text}");
     // the person turned it on: nothing is left
     let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
     state("running");
@@ -1088,7 +1088,7 @@ fn the_question_is_asked_once_and_enter_takes_the_first_name() {
     for l in [
         "1) \u{AD6C}\u{C131}\u{C6D0}",
         "2) \u{C870}\u{C9C1}\u{B3C4}",
-        "3) \u{C0AC}\u{B78C}\u{B4E4}",
+        "3) \u{C778}\u{BB3C}\u{B4E4}",
         "4) \u{B4F1}\u{C7A5}\u{C778}\u{BB3C}",
         "5) \u{C9C1}\u{C811} \u{C4F0}\u{AE30}",
         "6) \u{B9CC}\u{B4E4}\u{C9C0} \u{C54A}\u{C74C}",

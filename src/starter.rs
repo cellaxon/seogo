@@ -329,10 +329,13 @@ pub(crate) fn kind_and_name(text: &str, names: &[&str]) -> (String, String) {
     (String::new(), text.into())
 }
 
-/// Whether `init` gives one of the parts of the world this name.
+/// What versions before 0.6.2 called them in new folders, and what those folders still have.
+const FORMER_NAMES: [&str; 1] = ["User, on this PC only"];
+
+/// Whether `init` gives one of the parts of the world this name, or gave it.
 pub(crate) fn usual_name(name: &str) -> bool {
     let of = |n: &Names| [&n.world_default, &n.user_default, &n.private_default].iter().any(|d| d.as_str() == name);
-    languages().filter_map(|l| Some(Starter::new(l).ok()?.names)).any(|n| of(&n))
+    FORMER_NAMES.contains(&name) || languages().filter_map(|l| Some(Starter::new(l).ok()?.names)).any(|n| of(&n))
 }
 
 /// Whether this hash is that of a face that comes with seogo.
@@ -679,6 +682,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_names_of_older_folders_are_still_known() {
+        for name in ["User, on this PC only", "User, on this computer only", "User", "World"] {
+            assert!(usual_name(name), "{name}");
+        }
+        assert!(!usual_name("Sora"));
     }
 
     #[test]

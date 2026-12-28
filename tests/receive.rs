@@ -199,7 +199,7 @@ fn what_others_pushed_comes_and_is_named() {
         String::from_utf8(o.stdout).unwrap()
     };
     let text = summary("en");
-    assert!(text.contains("Came from other PCs: 1 commits, 3 files.") && text.contains(NOTES) && text.contains("Open these files again"), "{text}");
+    assert!(text.contains("Came from other computers: 1 commits, 3 files.") && text.contains(NOTES) && text.contains("Open these files again"), "{text}");
     assert!(!text.contains("receive"), "it is no write of a room: {text}");
     assert!(summary("ko").contains(NOTES));
     // the settings of the server are read when it starts
@@ -713,7 +713,7 @@ fn a_file_that_goes_out_of_git_stays_on_both_pcs() {
         if !by_hand {
             let o = w.cli().args(["summary", "--lang", "en"]).output().unwrap();
             let text = String::from_utf8(o.stdout).unwrap();
-            assert!(text.contains("still on this PC") && text.contains(PICTURE), "{text}");
+            assert!(text.contains("still on this computer") && text.contains(PICTURE), "{text}");
         }
     }
 }
