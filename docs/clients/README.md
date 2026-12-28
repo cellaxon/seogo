@@ -26,6 +26,7 @@ If you use one of them, an issue that says what worked and what did not helps.
 | The people in the right sidebar | `seogo setup --apply --panel "<name>"`: Orca 1.4.246 or later, tried on Windows only. [More](orca.md#the-people-beside-the-chats) |
 | Help with a picture for the bot | `seogo panel bot-picture`: tried on Windows only. [More](orca.md#connect) |
 | Daily commit with a summary in the chat | `seogo setup --apply --nightly commit`, or `push` |
+| What somebody should look at, once a week | `seogo setup --apply --weekly on` |
 
 **More to do by hand with another tool**
 

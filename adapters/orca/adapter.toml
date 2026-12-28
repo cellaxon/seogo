@@ -62,6 +62,12 @@ edit = ["orca", "automations", "edit", "{id}", "--prompt", "{text}"]
 retime = ["--trigger", "daily", "--time", "{time}"]
 remove = ["orca", "automations", "remove", "{id}"]
 
+# the weekly look: the rest is as in [nightly]. The check runs first, and only when it ends with 0 an agent starts
+[weekly]
+create = ["orca", "automations", "create", "--name", "{name}", "--bot", "{target}", "--trigger", "weekly", "--day", "{day}", "--time", "{time}", "--precheck", "{check}", "--precheck-timeout", "300", "--results-to", "chat", "--prompt", "{text}"]
+edit = ["orca", "automations", "edit", "{id}", "--precheck", "{check}", "--precheck-timeout", "300", "--prompt", "{text}"]
+retime = ["--trigger", "weekly", "--day", "{day}", "--time", "{time}"]
+
 # the panel of people in the right sidebar, as a plugin from a folder of this PC.
 # {dir} is that folder. A person turns it on in Orca: the answer of `load` has a
 # number that would do it, and seogo neither uses nor shows that

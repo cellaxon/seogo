@@ -28,6 +28,7 @@ use std::time::Duration;
 #[path = "../adapters/embedded.rs"]
 mod embedded;
 pub mod picture;
+mod weekly;
 
 /// The version of the section; raise it when its text changes.
 const SECTION_VERSION: u32 = 5;
@@ -61,6 +62,7 @@ pub struct Adapter {
     tools: Tools,
     chats: Chats,
     nightly: Jobs,
+    weekly: WeeklyJob,
     pub(crate) panel: Panel,
     picture: Picture,
     /// What opens a link.
@@ -207,12 +209,21 @@ struct Jobs {
     remove: Vec<String>,
 }
 
+/// The commands for the job that runs every week ([`weekly`]). It is listed and removed as the others.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct WeeklyJob {
+    create: Vec<String>,
+    edit: Vec<String>,
+    retime: Vec<String>,
+}
+
 pub fn adapters() -> Vec<Adapter> {
     let read = |e: &embedded::Embedded| {
         let mut a = Adapter { texts: e.texts, files: e.panel, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
         if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
             let jobs = &mut a.nightly;
-            for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove] {
+            for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove, &mut a.weekly.create, &mut a.weekly.edit] {
                 c[0] = name.clone();
             }
             for c in [
@@ -408,6 +419,10 @@ pub struct Ask {
     pub nightly: Option<String>,
     /// "HH:MM"
     pub nightly_at: Option<String>,
+    /// `on` or `off` ([`weekly`]).
+    pub weekly: Option<String>,
+    /// "mon 09:00"
+    pub weekly_at: Option<String>,
     /// How the other PCs of the workspace see this one ([`crate::pcs`]).
     pub pc_name: Option<String>,
     /// Minutes, or `off` ([`crate::receive`]).
@@ -434,7 +449,13 @@ impl Ask {
 
     /// Whether a connection is to be another one than it was.
     fn changes(&self) -> bool {
-        self.home_room.is_some() || self.lang.is_some() || self.own_text || self.nightly.is_some() || self.nightly_at.is_some()
+        self.home_room.is_some()
+            || self.lang.is_some()
+            || self.own_text
+            || self.nightly.is_some()
+            || self.nightly_at.is_some()
+            || self.weekly.is_some()
+            || self.weekly_at.is_some()
     }
 
     /// Nothing but chats was asked for.
@@ -479,6 +500,8 @@ impl Ask {
         add("pc-name", &self.pc_name);
         add("receive", &self.receive);
         add("tell-chats", &self.tell_chats);
+        add("weekly", &self.weekly);
+        add("weekly-at", &self.weekly_at);
         if self.open_chats {
             out.push_str(" --open-chats");
         }
@@ -504,6 +527,7 @@ pub(crate) enum Act {
     /// The command that takes the tools of a connection away.
     RemoveTools(Connection, Vec<String>),
     Job(JobStep),
+    Weekly(weekly::Weekly),
     Panel(PanelAct),
     Write {
         /// The user's folder, below which no folder may be a link.
@@ -787,6 +811,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             Ok("opened".into())
         }
         Act::Job(s) => carry_out_job(ws, host, s),
+        Act::Weekly(w) => weekly::carry_out(ws, host, w),
         Act::Panel(p) => {
             let client = record(&ws.root)?.unwrap_or_default().connections.into_iter().next().map(|c| c.client);
             // (without a connection there is only one to take away)
@@ -844,6 +869,7 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
 }
 
 fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan, String> {
+    weekly::asked(ask)?;
     let mut out = Plan::default();
     let old = record(&ws.root)?;
     let rec = old.clone().unwrap_or(Record { schema_version: 1, ..Record::default() });
@@ -851,6 +877,9 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     // without --connect the other options are about the one that is connected
     let only = match rec.connections.as_slice() {
         [c] if ask.more() => Some(format!("{}={}", c.client, c.target)),
+        [] if ask.weekly.is_some() && ask.connect.is_none() => {
+            return Err("nothing is connected on this computer yet; add --connect <client>=<name>. For a program that seogo cannot connect, or without one, let the scheduler of the system run `seogo summary --days 7 --needs-look` (docs/clients/scheduling.md)".into());
+        }
         [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
         _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
         _ => None,
@@ -977,6 +1006,10 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         return Ok(out);
     }
     let chats = out.steps.len();
+    if let Some(w) = &ask.weekly {
+        let wish = if w == "on" { weekly::Wish::On(ask.weekly_at.as_deref()) } else { weekly::Wish::Off };
+        weekly::plan(&mut out, ws, cfg, host, a, &c, wish)?;
+    }
     open_asked(&mut out, ws, cfg, host, a, &c, ask)?;
     if out.steps[first..chats]
         .iter()
@@ -1633,6 +1666,9 @@ fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     match daily(ws, cfg, host, a, Some(c), &Connection { nightly: None, ..c.clone() }, Some("off")) {
         Ok((jobs, _)) => out.steps.extend(jobs.steps),
         Err(e) => out.say(step("nightly"), "failed", e),
+    }
+    if let Err(e) = weekly::plan(out, ws, cfg, host, a, c, weekly::Wish::Away) {
+        out.say(step("weekly"), "failed", e);
     }
     let command = || -> Vec<String> { a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect() };
     match tools(cfg, host, a, c) {

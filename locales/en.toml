@@ -29,6 +29,7 @@ kept_out = "Files that are not to go into git, but no rule excludes them: {n}. T
 mirror_failed = "The mirror of the files that are not in git is not complete, last run {time}: {detail}. Commits and pushes are not affected; `seogo mirror` runs it again and names the files."
 mirror_differ = "Files that differ here and in the mirror: {n}. None is overwritten; `seogo mirror` names them."
 not_committed = "Files waiting for a commit for more than a day: {n}, the oldest since {time}."
+memory_tidy = "Memories to tidy up: out of date {expired}, the same text twice {duplicates}."
 not_pushed = "Commits that are only on this PC: {n}."
 no_upstream = "Nothing is pushed: there is a remote, but this branch is not connected to it. Tell the person who looks after git."
 detached = "Nothing can be committed or pushed: no branch is checked out (detached HEAD). Tell the person who looks after git."
@@ -140,6 +141,17 @@ commits = "commits"
 skipped = "files left out"
 uncommitted = "files not committed"
 push = "pushes"
+check = "the check of the folder"
+folder = "the folder"
+
+# `seogo summary --needs-look`
+[look]
+week = "To look at this week: {n}"
+some = "To look at: {n}"
+nothing = "Nothing to look at."
+ask_not_committed = "Say \"commit it\"."
+ask_not_pushed = "Say \"push it\"."
+ask_memory_tidy = "Say \"tidy up the memories\"."
 
 [unknown]
 no_audit_log = "this PC has no audit log"

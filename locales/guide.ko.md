@@ -260,6 +260,8 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 2. 커밋만 할 때: `seogo.toml`의 `[commit.schedule]`에 `enabled = true`와 `at = "23:30"`을, `.seogo/setup.toml`의 `[schedule]`에 `commit_at = "23:30"`과 `runner = "server"`를 적는다. 그 시각에 서버가 켜져 있어야 한다. 서버는 바뀐 설정을 1분 안에 알아차리므로 다시 켜지 않아도 된다.
 3. 푸시도 하거나 매일 요약을 받을 때: seogo로 연결한 에이전트가 있으면 `seogo setup --nightly push`(푸시 없이는 `commit`)를 실행해 계획을 보여 주고, 좋다고 하면 `next`에 적힌 명령을 실행한다. 없으면 에이전트 프로그램이나 운영체제의 예약 작업이 `seogo commit`, `seogo sync --push --yes`, `seogo summary`를 차례로 실행한다. 요약은 앞의 것이 실패해도 실행한다. 두 번 커밋하지 않도록 `[commit.schedule]`은 꺼 둔다. https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md 를 본다.
 4. 바뀔 내용을 보여 주고, 묻고, 고치고, `seogo doctor`를 실행한다.
+
+**매주 한 번:** 사용자가 볼 것만 듣고 싶어 하면 `seogo setup --weekly on`(때는 `--weekly-at "mon 09:00"`)을 실행해 계획을 보여 주고, 좋다고 하면 `next`에 적힌 명령을 실행한다. 연결된 에이전트 프로그램이 있어야 한다(주제 `connect`). 볼 것이 없는 주에는 에이전트를 부르지 않는다. 없애는 것은 `--weekly off`다. "이번 주에 볼 것 있어?"라고 바로 물으면 `seogo summary --days 7 --needs-look`을 실행한다.
 <!-- pack -->
 ## 꾸러미와 백업
 

@@ -1656,6 +1656,8 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 | `--tell-chats <number>` | After a [changed name](#changing-a-name): tell the open chats of its rooms to prepare the room again. The number is `id` in the answer of `node_rename`. **In each the agent answers once.** Whoever was told is noted, so the same command again goes only to those it missed. |
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
+| `--weekly on\|off` | A weekly job of the client that says in its main chat [what somebody should look at](clients/scheduling.md#once-a-week-what-somebody-should-look-at). In a week with nothing no agent is started, so it uses nothing. There is none unless you ask for it. |
+| `--weekly-at "mon 09:00"` | The day (`mon` to `sun`) and the time, by the clock of the client; goes with `--weekly on`. Default `mon 09:00`. |
 
 With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
 (`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
@@ -1733,6 +1735,9 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   another version. The record says what is so: after a change seogo reads the jobs again, and when one was not made, changed or removed, the step is
   `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
   text). When there are several, none is removed: the step is `failed` and names them.
+- **The weekly job** is noted in no file, because 0.6.1 does not read a record with a key it does not know. seogo finds it in the list of the client by its name,
+  `seogo weekly <number of the folder> <folder>`: leave the beginning of the name as it is. `--weekly on` again changes the same job, and leaves its time unless you name one; a job that somebody edited stays as it is. `--connect none` removes it.
+  A folder with the word `commit` or `sync` in its path gets none: 0.6.1 would take it for the daily job. The plan says so.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
 - **The people beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).

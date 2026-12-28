@@ -16,6 +16,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   **A backup that runs by a schedule:** a question, also the one about large pictures, now ends with exit code 1 instead of 0, because nothing was made. Add `--hidden-memories in` (as it was until now) or `out`, and `--pictures`, to its command.
 - **An open room hears that its rules changed.** Until now it went on with the old ones until somebody asked it to read them again. The next answer of a seogo tool now says once that the rules or personas of the room are another text, and which call brings it
   (`room_changed`). Nothing is stored for it. It does not reach a conversation that calls no tool, or one from before a restart of the server ([more](docs/config.md#who-speaks)).
+- **Once a week, what somebody should look at:** `seogo summary --days 7 --needs-look` says only that, in a few lines, and ends with 3 when there is nothing. It also counts memories that are out of date or there twice, and checks the folder itself when no server runs.
+  `seogo setup --weekly on` lets a connected bot in Orca say it every Monday; in a week with nothing no agent is started. There is none unless you ask for it ([more](docs/clients/scheduling.md#once-a-week-what-somebody-should-look-at)).
 - On Windows `seogo update` could refuse with "this runs inside a seogo server" although it did not: Windows gives the number of a process that ended to another one, and that was a server now and then. It also looks which of the two began first now.
 - `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
 

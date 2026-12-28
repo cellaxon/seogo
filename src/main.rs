@@ -264,6 +264,10 @@ enum Cmd {
         /// The last N days (default 1, at most 31).
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=31))]
         days: Option<u32>,
+        /// Only what somebody should look at, for a weekly job. Ends with 0 when there is something, or when that cannot be told, and with
+        /// 3 when there is nothing. Without a server it checks the folder itself.
+        #[arg(long)]
+        needs_look: bool,
         /// Language of the text (default: $SEOGO_LANG, else en).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
         lang: Option<String>,
@@ -316,6 +320,12 @@ enum Cmd {
         /// When the daily job runs (default 23:30).
         #[arg(long, value_name = "HH:MM")]
         nightly_at: Option<String>,
+        /// A weekly job of the connected program that says what somebody should look at. It starts no agent in a week without anything.
+        #[arg(long, value_parser = ["on", "off"])]
+        weekly: Option<String>,
+        /// When the weekly job runs (default "mon 09:00").
+        #[arg(long, value_name = "DAY HH:MM")]
+        weekly_at: Option<String>,
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
@@ -1454,9 +1464,25 @@ fn run(cli: Cli) -> Result<i32, String> {
             // (`ok` is about the commits and the push)
             Ok(if r["ok"] == true && r["mirror"]["error"].is_null() { 0 } else { 1 })
         }
-        Cmd::Summary { date, days, lang, format } => {
+        Cmd::Summary { date, days, needs_look, lang, format } => {
             let root = root_of(&ws_arg);
             let file = cfg_arg.clone().unwrap_or_else(|| root.join("seogo.toml"));
+            if needs_look {
+                let look = || {
+                    let ws = workspace().map_err(|e| summary::no_settings(&root, &file, e))?;
+                    let offset = ws.config().map_err(|e| summary::no_settings(&root, &file, e))?.settings.utc_offset_hours;
+                    summary::to_look_at(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)
+                };
+                // whoever only looks at the exit code hears of a check that does not work, too
+                let v = look().unwrap_or_else(summary::cannot_look);
+                if format == "json" {
+                    print(&v);
+                } else {
+                    let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                    print!("{}", summary::text::to_look_at(&v, summary::text::language(lang.as_deref())));
+                }
+                return Ok(if v["needs_look"] == false { 3 } else { 0 });
+            }
             let ws = workspace().map_err(|e| summary::no_settings(&root, &file, e))?;
             let offset = ws.config().map_err(|e| summary::no_settings(&root, &file, e))?.settings.utc_offset_hours;
             let v = summary::collect(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)?;
@@ -1486,6 +1512,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             tell_chats,
             nightly,
             nightly_at,
+            weekly,
+            weekly_at,
             pc_name,
             receive,
             answer_first,
@@ -1507,6 +1535,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 tell_chats,
                 nightly,
                 nightly_at,
+                weekly,
+                weekly_at,
                 pc_name,
                 receive,
                 answer_first,
@@ -1766,6 +1796,7 @@ fn setup_this_pc(
     if person
         && ask.connect.is_none()
         && ask.nightly.is_none()
+        && ask.weekly.is_none()
         && !ask.only_server()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {

@@ -26,6 +26,8 @@ struct Client {
     told: RefCell<Vec<(String, String)>>,
     /// (id, name, what it does, time, bot)
     jobs: RefCell<Vec<[String; 5]>>,
+    /// The check before a weekly job, each time one was made or changed.
+    checks: RefCell<Vec<String>>,
     ran: RefCell<Vec<String>>,
     /// Commands with this word fail, and what they say.
     broken: RefCell<Option<(&'static str, &'static str)>>,
@@ -78,13 +80,25 @@ impl Client {
             match argv[2].as_str() {
                 "create" => {
                     let id = format!("j{}", self.asked.borrow());
-                    jobs.push([id, after("--name"), after("--prompt"), after("--time"), bot])
+                    let mut time = after("--time");
+                    if has("--day") {
+                        assert_eq!(after("--trigger"), "weekly", "{argv:?}");
+                        time = format!("{} {time}", after("--day"));
+                        self.checks.borrow_mut().push(after("--precheck"));
+                    }
+                    jobs.push([id, after("--name"), after("--prompt"), time, bot])
                 }
                 "edit" => {
                     let j = jobs.iter_mut().find(|j| j[0] == argv[3]).unwrap();
                     j[2] = after("--prompt");
                     if has("--time") {
                         j[3] = after("--time");
+                    }
+                    if has("--precheck") {
+                        self.checks.borrow_mut().push(after("--precheck"));
+                    }
+                    if has("--day") {
+                        j[3] = format!("{} {}", after("--day"), after("--time"));
                     }
                 }
                 "remove" => jobs.retain(|j| *self.lazy.borrow() || j[0] != argv[3]),
@@ -170,6 +184,7 @@ impl Fx {
             this: RefCell::default(),
             told: RefCell::default(),
             jobs: RefCell::default(),
+            checks: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
             without: RefCell::default(),
@@ -581,6 +596,7 @@ fn a_name_is_only_a_name() {
             this: RefCell::default(),
             told: RefCell::default(),
             jobs: RefCell::default(),
+            checks: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
             without: RefCell::default(),
@@ -1635,4 +1651,145 @@ fn a_connection_speaks_the_language_of_the_folder() {
         let ws = Workspace::open(d.path(), None).unwrap();
         assert_eq!(connect::folder_language(&ws), lang);
     }
+}
+
+fn weekly(on: &str, at: Option<&str>) -> Ask {
+    Ask { weekly: Some(on.into()), weekly_at: at.map(String::from), ..Ask::default() }
+}
+
+/// One job for the folder: made, moved to another time, and removed. It is noted nowhere, because
+/// 0.6.1 reads no record with a key it does not know.
+#[test]
+fn a_weekly_job_is_made_once_changed_and_removed() {
+    let fx = Fx::connected("Helper");
+    let record = || std::fs::read_to_string(connect::record_path(&fx.ws.root)).unwrap();
+    let before = record();
+    for bad in [
+        weekly("yes", None),
+        weekly("on", Some("monday 9")),
+        weekly("on", Some("mon 25:00")),
+        weekly("off", Some("mon 09:00")),
+        Ask { weekly: None, ..weekly("on", Some("mon 09:00")) },
+    ] {
+        assert!(fx.setup(Go::Plan, &bad).unwrap_err().contains("--weekly"), "{bad:?}");
+    }
+    // nobody is asked, and nothing is said of it without the option
+    assert!(!fx.setup(Go::Plan, &Ask::default()).unwrap().to_string().contains("weekly"));
+    let plan = fx.setup(Go::Plan, &weekly("on", None)).unwrap();
+    assert!(status(&fx.step(&plan, "weekly")) == "would" && fx.client.jobs.borrow().is_empty(), "{plan}");
+    assert!(plan["next"].as_str().unwrap().contains("--weekly \"on\""), "{plan}");
+    let done = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &weekly("on", None)).unwrap();
+    assert_eq!(status(&fx.step(&done, "weekly")), "done", "{done}");
+    let job = fx.client.jobs.borrow()[0].clone();
+    assert!(job[1].starts_with("seogo weekly ") && job[1].ends_with(" ws") && job[3] == "1 09:00", "{job:?}");
+    let check = fx.client.checks.borrow()[0].clone();
+    assert!(
+        check.starts_with("seogo --workspace \"") && check.ends_with("\" summary --days 7 --needs-look --lang en") && job[2].contains(&check),
+        "{check} {job:?}"
+    );
+    // again: the same one
+    let v = fx.setup(Go::Apply, &weekly("on", None)).unwrap();
+    assert!(status(&fx.step(&v, "weekly")) == "ok" && fx.client.jobs.borrow().len() == 1, "{v}");
+    // another time, and another language, which leaves the time
+    fx.setup(Go::Apply, &weekly("on", Some("Fri 18:30"))).unwrap();
+    assert!(fx.client.jobs.borrow().len() == 1 && fx.client.jobs.borrow()[0][3] == "5 18:30");
+    fx.setup(Go::Apply, &Ask { lang: Some("ko".into()), ..weekly("on", None) }).unwrap();
+    let job = fx.client.jobs.borrow().clone();
+    assert!(job.len() == 1 && job[0][2].contains("--lang ko") && job[0][3] == "5 18:30", "{job:?}");
+    assert!(fx.client.checks.borrow().last().unwrap().ends_with("--lang ko"));
+    assert_eq!(record(), before.replace("lang = \"en\"", "lang = \"ko\""), "nothing of the job is noted");
+    // somebody edited it: it stays
+    fx.client.jobs.borrow_mut()[0][2].push_str(" And say hello.");
+    for on in ["on", "off"] {
+        let v = fx.setup(Go::Apply, &weekly(on, None)).unwrap();
+        assert!(status(&fx.step(&v, "weekly")) == "manual" && fx.client.jobs.borrow().len() == 1, "{v}");
+    }
+    *fx.client.jobs.borrow_mut() = job;
+    fx.setup(Go::Apply, &weekly("off", None)).unwrap();
+    assert!(fx.client.jobs.borrow().is_empty());
+    let v = fx.setup(Go::Apply, &weekly("off", None)).unwrap();
+    assert_eq!(status(&fx.step(&v, "weekly")), "ok", "{v}");
+}
+
+/// What 0.6.1 takes for the daily job of a folder, word for word. `number`: that of the folder.
+fn daily_for_061(number: &str, folder: &str, job: &[String; 5]) -> bool {
+    let [_, name, text, ..] = job;
+    let commits = || text.split(|c: char| !c.is_alphanumeric()).any(|w| w == "commit" || w == "sync");
+    name.starts_with("seogo nightly ") || name.ends_with(&format!(" {number}")) || text.contains(&format!("--workspace \"{folder}\"")) && commits()
+}
+
+/// It lives beside the daily job, which this version and 0.6.1 look after without touching it.
+#[test]
+fn the_weekly_job_is_not_taken_for_the_daily_one() {
+    let fx = Fx::connected("Helper");
+    let nightly = |mode: &str| Ask { nightly: Some(mode.into()), ..Ask::default() };
+    let root = fx.ws.root.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_string();
+    for lang in connect::languages() {
+        fx.setup(Go::Apply, &Ask { lang: Some(lang.into()), ..weekly("on", None) }).unwrap();
+        fx.setup(Go::Apply, &nightly("push")).unwrap();
+        let jobs = fx.client.jobs.borrow().clone();
+        let [w, n] = [&jobs[0], &jobs[1]];
+        let number = n[1].rsplit(' ').next().unwrap();
+        assert!(jobs.len() == 2 && w[1].contains(&format!(" {number} ")) && w[2].contains(&root), "{jobs:?}");
+        assert!(daily_for_061(number, &root, n) && !daily_for_061(number, &root, w), "{w:?}");
+        let v = fx.setup(Go::Apply, &nightly("off")).unwrap();
+        assert_eq!(status(&fx.step(&v, "nightly")), "done", "{v}");
+        assert!(fx.client.jobs.borrow().len() == 1 && fx.client.jobs.borrow()[0] == *w);
+    }
+}
+
+/// 0.6.1 looks for two words in a text that names the folder. A folder with one of them in its path gets no job.
+#[test]
+fn a_folder_with_such_a_word_in_its_path_gets_no_weekly_job() {
+    let fx = Fx::connected("Helper");
+    let there = fx.dir.path().join("my sync");
+    std::fs::rename(&fx.ws.root, &there).unwrap();
+    let ws = Workspace::open(&there, None).unwrap();
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let ask = Ask { connect: fx.ask("Helper").connect, ..weekly("on", None) };
+    let v = setup_connected(&ws, Go::Apply, false, &ask, &on(fx.client.home.clone(), &run)).unwrap();
+    let s = fx.step(&v, "weekly");
+    assert!(status(&s) == "manual" && s["detail"].as_str().unwrap().contains("0.6.1") && fx.client.jobs.borrow().is_empty(), "{v}");
+}
+
+#[test]
+fn a_disconnected_folder_leaves_no_weekly_job() {
+    let fx = Fx::connected("Helper");
+    fx.setup(Go::Apply, &weekly("on", None)).unwrap();
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    // the client does not say which jobs there are: nothing is taken back yet
+    *fx.client.broken.borrow_mut() = Some(("automations", "not now"));
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && status(&fx.step(&v, "weekly")) == "failed" && fx.client.jobs.borrow().len() == 1, "{v}");
+    *fx.client.broken.borrow_mut() = None;
+    // it says that it removed the job, and did not
+    *fx.client.lazy.borrow_mut() = true;
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(fx.step(&v, "weekly")["detail"].as_str().unwrap().contains("still lists"), "{v}");
+    *fx.client.lazy.borrow_mut() = false;
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == true && status(&fx.step(&v, "weekly")) == "done" && fx.client.jobs.borrow().is_empty(), "{v}");
+}
+
+/// The job of another bot is not doubled, and not removed for this one.
+#[test]
+fn another_bot_keeps_its_weekly_job() {
+    let fx = Fx::new(&["Helper", "Other"]);
+    for bot in ["Helper", "Other"] {
+        fx.setup(Go::Apply, &fx.ask(bot)).unwrap();
+    }
+    let ask = |bot: &str, on: &str| Ask { connect: fx.ask(bot).connect, ..weekly(on, None) };
+    fx.setup(Go::Apply, &ask("Helper", "on")).unwrap();
+    for (on, want) in [("on", "manual"), ("off", "ok")] {
+        let v = fx.setup(Go::Apply, &ask("Other", on)).unwrap();
+        assert!(status(&fx.step(&v, "Other weekly")) == want && fx.client.jobs.borrow().len() == 1, "{v}");
+    }
+}
+
+/// Where seogo connects no program, it says how the system does it, and makes nothing.
+#[test]
+fn without_a_connection_there_is_only_advice_about_a_weekly_job() {
+    let fx = Fx::new(&["Helper"]);
+    let e = fx.setup(Go::Apply, &weekly("on", None)).unwrap_err();
+    assert!(e.contains("summary --days 7 --needs-look") && e.contains("scheduling.md") && fx.client.ran.borrow().is_empty(), "{e}");
 }

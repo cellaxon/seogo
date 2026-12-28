@@ -260,6 +260,8 @@ It needs a git repository. seogo commits only the files it wrote itself.
 2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time. It notices the change within a minute and needs no restart.
 3. With push, or with a summary for the user every day: when an agent program is connected with seogo, run `seogo setup --nightly push` (or `commit`, without a push), show the plan, and after a yes run the command that `next` names. Without one, a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
 4. Show the change, ask, make it, and run `seogo doctor`.
+
+**Once a week:** when the user wants to hear only what they should look at, run `seogo setup --weekly on` (with `--weekly-at "mon 09:00"` for the time), show the plan, and after a yes run the command that `next` names. It needs a connected agent program (topic `connect`). In a week with nothing no agent is started. `--weekly off` removes it. "What should I look at this week?" asked now: `seogo summary --days 7 --needs-look`.
 <!-- pack -->
 ## Packs and backups
 
