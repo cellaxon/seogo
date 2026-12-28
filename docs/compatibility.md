@@ -172,6 +172,12 @@ answers `invalid_argument` (unknown field).
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this PC: all files that git has, plus 500 MB.
 
+### Going back to 0.6.1
+
+`seogo update --back`, or install 0.6.1 and restart the servers. The formats are the same, also of the log of [answered writes](write-guarantees.md#writes-that-are-answered-first): either version saves what the
+other one answered (tested with the released program). 0.6.1 does not know `seogo setup --answer-first`; what it wrote, `mode` in `[accept]` of the local config, is known since 0.4.0 and can stay.
+0.6.1 has the errors that are named in the [changelog](../CHANGELOG.md) for writes that are answered first. To go back without them, run `seogo setup --apply --answer-first off` before.
+
 ### Going back from 0.6.1 to 0.6.0
 
 `seogo update --back`, or install 0.6.0 and restart the servers. The formats are the same, and nothing has to be undone. The section that 0.6.1 wrote into the instructions of a bot has a newer version; 0.6.0 leaves it as it is

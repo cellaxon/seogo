@@ -412,6 +412,8 @@ pub struct Ask {
     pub pc_name: Option<String>,
     /// Minutes, or `off` ([`crate::receive`]).
     pub receive: Option<String>,
+    /// `on` or `off` (`[accept] mode` of this PC, [`crate::saver`]).
+    pub answer_first: Option<String>,
     /// The name of the panel of people, or `none` ([`crate::panel`]).
     pub panel: Option<String>,
     pub panel_group: Option<String>,
@@ -437,12 +439,17 @@ impl Ask {
 
     /// Nothing but chats was asked for.
     pub fn only_chats(&self) -> bool {
-        self.chats() && !self.changes() && self.pc_name.is_none() && self.receive.is_none() && !self.panels()
+        self.chats() && !self.changes() && self.pc_name.is_none() && !self.server() && !self.panels()
     }
 
-    /// Nothing but `--receive` was asked for.
-    pub fn only_receive(&self) -> bool {
-        self.receive.is_some() && self.connect.is_none() && self.pc_name.is_none() && !self.more() && !self.panels()
+    /// Whether a setting of the server on this PC was asked for.
+    fn server(&self) -> bool {
+        self.receive.is_some() || self.answer_first.is_some()
+    }
+
+    /// Nothing but such settings was asked for.
+    pub fn only_server(&self) -> bool {
+        self.server() && self.connect.is_none() && self.pc_name.is_none() && !self.more() && !self.panels()
     }
 
     pub(crate) fn panels(&self) -> bool {
@@ -459,6 +466,7 @@ impl Ask {
                 out.push_str(&format!(" --{k} \"{v}\""));
             }
         };
+        add("answer-first", &self.answer_first);
         add("connect", &self.connect);
         add("home-room", &self.home_room);
         add("lang", &self.lang);

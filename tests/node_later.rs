@@ -999,12 +999,65 @@ fn killed_at(point: &str, want: &[BTreeMap<String, String>]) {
     let bad = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(!out.status.success() && !said.contains("panicked") && !bad.contains("panicked"), "{point}: {said}{bad}");
     let answered = (1..=STEPS).filter(|n| said.contains(&format!("answered {n}\n")) || said.contains(&format!("answered {n}\r"))).count();
+    // first a command that only reads: it has neither the log nor the files put right
+    let only_read = child("a_reader_after_the_kill");
+    let seen = String::from_utf8_lossy(&only_read.stdout).to_string();
+    assert!(only_read.status.success(), "{point}: {seen}{}", String::from_utf8_lossy(&only_read.stderr));
     let out = child("after_the_kill");
     let after = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{point}: {after}{}", String::from_utf8_lossy(&out.stderr));
     let now = files(fx.root());
+    let line = |t: &str, name: &str| t.lines().find_map(|l| l.split_once(name)).map(|(_, v)| v.trim().to_string());
+    assert!(line(&seen, "seen: ").is_some() && line(&seen, "seen: ") == line(&after, "seen: "), "{point}: a reader saw something else: {seen}\n{after}");
     let count = want.iter().position(|w| *w == now).unwrap_or_else(|| panic!("{point}: {now:?}"));
     assert!(count == answered || (count == answered + 1 && !point.starts_with("log_half")), "{point}: {count} of {answered}");
+}
+
+/// The two lists and the nodes, as whoever reads sees them, for [`killed_at`].
+fn said(ws: &Workspace) {
+    let s = ws.snapshot().unwrap();
+    let mut all = String::new();
+    for list in ["people.jsonl", "resources.jsonl"] {
+        let text = ws.read_file(list).unwrap().map(|t| String::from_utf8(t).unwrap()).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.iter().collect::<BTreeSet<_>>().len(), lines.len(), "a line of {list} is there twice: {text}");
+        all += &text;
+    }
+    assert!(s.graph.load_errors.is_empty(), "{:?}", s.graph.load_errors);
+    s.graph.nodes.iter().for_each(|n| all += &format!("{} {} {:?}", n.ty, n.id, n.fields));
+    println!("\nseen: {}", all.replace('\n', " | "));
+}
+
+/// A process that does not have the log and saves nothing (`seogo check`, `get`).
+#[test]
+fn a_reader_after_the_kill() {
+    let (Ok(root), Ok(_)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let before = files(&root);
+    let (ws, _) = open(&root, false);
+    said(&ws);
+    assert_eq!(files(&root), before, "reading saves nothing");
+}
+
+/// Writes are saved while another process reads: at the start of its load, after it
+/// looked which writes wait. It sees each line once all the same.
+#[test]
+fn a_reader_beside_the_one_that_saves_sees_each_line_once() {
+    let fx = fixture(true);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let (other, _) = open(fx.root(), false);
+    for (n, (slug, emoji)) in [("eve", "\u{1f989}"), ("fay", "\u{1f995}")].into_iter().enumerate() {
+        hire(&ws, slug, emoji).unwrap();
+        let (its, saver) = (ws.clone(), s.clone());
+        fault::on("load_begin", move || assert_eq!(saver.flush(&its, PATIENCE)["saved"], 1));
+        let now = other.snapshot().unwrap();
+        assert!(now.graph.load_errors.is_empty(), "{slug}: {:?}", now.graph.load_errors);
+        assert_eq!(now.graph.nodes.iter().filter(|x| x.id == ["0005", "0006"][n]).count(), 1, "{slug}");
+        assert_eq!(s.status(fx.root())["waiting"], 0, "it was not saved meanwhile");
+    }
+    s.stop(&ws, PATIENCE);
 }
 
 /// The process after the killed one: it sees every line once from the start, goes
@@ -1022,6 +1075,7 @@ fn after_the_kill() {
         assert!(s.graph.load_errors.is_empty(), "{:?}", s.graph.load_errors);
         s.graph.nodes.iter().map(|n| format!("{} {} {:?}", n.ty, n.id, n.fields)).collect::<Vec<_>>()
     };
+    said(&ws);
     let seen = (list(), nodes());
     let mut lines: Vec<&str> = seen.0.lines().collect();
     let all = lines.len();

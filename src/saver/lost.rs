@@ -1,25 +1,78 @@
-//! Writes that the audit log has and the files do not, after a power failure.
+//! Which answered writes are in the files, by the audit log; and those that it has and the
+//! files do not, after a power failure.
 
 use super::draft::{Step, whole};
-use crate::accept_log::{Contents, FileOp};
+use crate::accept_log::{Accept, Contents, FileOp};
+use crate::waiting::Waiting;
 use crate::{txn, util};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Which of these writes the audit log has, and were not taken back.
 pub(super) fn audited(audit: &str, ops: &HashSet<&str>) -> HashSet<String> {
-    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    noted(audit, ops).into_values().filter(|n| !n.back).flat_map(|n| n.ops).collect()
+}
+
+/// What a process knows of the audit log while writes of another one wait, so that it is
+/// not read for every call: (size, time and the writes looked for, what it says of them).
+#[derive(Default)]
+pub(crate) struct Known(Option<(String, HashMap<String, Noted>)>);
+
+/// A transaction in the audit log.
+#[derive(Default)]
+struct Noted {
+    ops: Vec<String>,
+    /// It was taken back, or some of it.
+    back: bool,
+}
+
+/// The transactions with these writes, by number.
+fn noted(audit: &str, ops: &HashSet<&str>) -> HashMap<String, Noted> {
+    let mut found: HashMap<String, Noted> = HashMap::new();
     for l in audit.lines().filter(|l| l.contains("\"op\":") || l.contains("rolled_back")) {
         let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
         let txn = util::value_str(&v["txn"]);
         if v["rolled_back"] == true {
-            found.remove(&txn);
+            found.entry(txn).and_modify(|n| n.back = true);
         } else if let Some(op) = v["op"].as_str().filter(|o| ops.contains(o)) {
-            found.entry(txn).or_default().push(op.into());
+            found.entry(txn).or_default().ops.push(op.into());
         }
     }
-    found.into_values().flatten().collect()
+    found
+}
+
+/// Answered writes of another process's log, without those that are in the files
+/// already: it notes that in the log a moment later, or was ended before it did. Of a
+/// transaction that is not over some files may have the new text and others not:
+/// its writes stay, and a list says by its text whether it has their lines.
+pub(crate) fn not_in_files(root: &Path, audit_log: &str, known: &mut Known, writes: Vec<Accept>) -> Result<Waiting, String> {
+    let mut out = Waiting::default();
+    if writes.is_empty() {
+        return Ok(out);
+    }
+    // looked at before and after: one that begins or ends meanwhile counts as not over
+    let mut open = txn::under_way(root);
+    let audit = txn::safe_path(root, audit_log)?;
+    let ops: Vec<&str> = writes.iter().map(|w| w.op.as_str()).collect();
+    let key = format!("{:?} {}", util::stamp(&audit), ops.join(" "));
+    if known.0.as_ref().is_none_or(|(k, _)| *k != key) {
+        known.0 = Some((key, noted(&crate::audit::text(&audit)?, &ops.into_iter().collect())));
+    }
+    open.extend(txn::under_way(root));
+    let Some((_, found)) = &known.0 else { return Ok(out) };
+    let there: HashSet<&String> = found.iter().filter(|(txn, n)| !n.back && !open.contains_key(*txn)).flat_map(|(_, n)| &n.ops).collect();
+    writes.into_iter().filter(|w| !there.contains(&w.op)).for_each(|w| out.add(Arc::new(w)));
+    for (txn, files) in open {
+        let Some(n) = found.get(&txn) else { continue };
+        for (path, ops) in super::lists_of(&out, &n.ops.iter().cloned().collect()) {
+            if let Some((_, Some(hash))) = files.iter().find(|(p, _)| *p == path) {
+                out.saving(&path, hash.clone(), ops);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Writes the log calls saved whose files are what they were before. Either the

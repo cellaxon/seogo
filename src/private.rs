@@ -25,6 +25,7 @@ use crate::{git, txn, util};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The field of a record that says it.
 pub(crate) const FIELD: &str = "memory";
@@ -376,23 +377,27 @@ pub(crate) fn not_ignored(root: &Path, files: &[String]) -> Result<Vec<String>, 
     Ok(files.iter().filter(|f| !ignored.contains(f.as_str())).cloned().collect())
 }
 
+/// How long a private entry waits for the disk. It is in no log that would have it until
+/// then, so it is not answered before it is in its place. Programs wait for an answer for a
+/// minute or more.
+const PATIENT: Duration = Duration::from_secs(30);
+
 /// Before a private entry is written past the writes that are answered first: those
-/// from before its owner was private may still wait for the same files. The caller does
-/// not have the writer lock yet; who saves them needs it.
-pub(crate) fn settle(ws: &Workspace, svc: &MemoryService, owner: &str) -> Result<(), String> {
-    let Some(s) = ws.saver().filter(|_| is_owner(&svc.private, owner)) else { return Ok(()) };
+/// from before its owner was private may still wait for the same files. They are saved
+/// before all others, and the lock is this thread's when they are: a server that saves
+/// much else on a slow disk has it nearly all the time. The caller does not have the
+/// writer lock yet; who saves them needs it.
+pub(crate) fn settle(ws: &Workspace, svc: &MemoryService, owner: &str) -> Result<Option<crate::writer::Held>, String> {
+    let Some(s) = ws.saver().filter(|_| is_owner(&svc.private, owner)) else { return Ok(None) };
     let place = format!("{}/{owner}", util::rel(&ws.root, svc.backend.location()));
-    if !ws.waiting().paths().any(|p| below(&place, p)) {
-        return Ok(());
-    }
-    let r = s.flush_until(ws, crate::saver::PATIENCE, crate::accept::look_until(0.5));
-    if ws.waiting().paths().any(|p| below(&place, p)) {
-        return Err(format!(
-            "nothing was written: older answered writes to this private memory are not saved yet ({}); try again",
-            util::value_str(&r["error"])
-        ));
-    }
-    Ok(())
+    crate::accept::reading(PATIENT, |until| {
+        let until = until.unwrap_or_else(|| Instant::now() + PATIENT);
+        s.save_first(ws, |p| below(&place, p), until).map_err(|why| {
+            crate::accept::not_accepted(&format!("older answered writes to this private memory could not be saved within {} s ({why})", PATIENT.as_secs()))
+        })?;
+        let held = crate::writer::hold(&ws.root, until.saturating_duration_since(Instant::now()));
+        Ok(Some(held.map_err(|e| crate::accept::not_accepted(&e.text))?))
+    })
 }
 
 /// Bring the rules in the `.gitignore` of the workspace up to date. The caller has
@@ -661,9 +666,11 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     if svc.read_only {
         return Err("memory store is read-only (set memory.read_only = false to allow writes)".into());
     }
+    let mut first = None;
     if !dry_run && let Some(m) = svc.backend.get(id)? {
-        settle(ws, &svc, &m.owner)?;
+        first = settle(ws, &svc, &m.owner)?;
     }
+    let _first = first;
     let alone = crate::accept::alone(ws);
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let locks = svc.locks();

@@ -1600,6 +1600,17 @@ pub mod fault {
             die_at(&point);
         });
     }
+    /// `SEOGO_TEST_HOLD` is `<step>@<file>`: a disk that stands still. Whoever gets to the
+    /// step waits there as long as the file is there; `<file>.at` says that it does.
+    fn hold(point: &str) {
+        static TOLD: std::sync::OnceLock<Option<(String, std::path::PathBuf)>> = std::sync::OnceLock::new();
+        let told = TOLD.get_or_init(|| std::env::var("SEOGO_TEST_HOLD").ok()?.split_once('@').map(|(p, f)| (p.into(), f.into())));
+        let Some((_, file)) = told.as_ref().filter(|(p, f)| p == point && f.exists()) else { return };
+        let _ = std::fs::write(file.with_extension("at"), "");
+        while file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     /// `SEOGO_TEST_SLOW`: every flush to disk takes this many milliseconds longer.
     pub(crate) fn slow() {
         static BY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -1661,6 +1672,7 @@ pub mod fault {
         if dies_at(point) {
             end_now();
         }
+        hold(point);
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
             v.iter().position(|(p, _)| *p == point).map(|i| v.remove(i).1)
@@ -2082,6 +2094,30 @@ pub(crate) fn not_undone(root: &Path) -> Vec<String> {
     open.flat_map(|j| {
         let files = j.files.into_iter().filter(|f| !f.settled).map(|f| f.path);
         files.chain(j.moves.into_iter().flat_map(|m| [m.from, m.to])).collect::<Vec<_>>()
+    })
+    .collect()
+}
+
+/// Transactions that are not over, of whatever process, by number: the hash of what each
+/// file says once it is in place (None: it is gone).
+pub(crate) fn under_way(root: &Path) -> std::collections::HashMap<String, Vec<(String, Option<String>)>> {
+    let dirs = std::fs::read_dir(txn_root(root)).into_iter().flatten().flatten().filter(|e| !is_mark(e));
+    dirs.filter_map(|e| {
+        let file = e.path().join("journal.json");
+        // it may be replaced just now
+        let until = std::time::Instant::now() + BUSY_LOCKED;
+        let text = match while_busy(&file, until, || read_regular(&file)) {
+            Ok(t) => t,
+            // begun, or over: the audit log says which
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => Vec::new(),
+        };
+        let name = e.file_name().to_string_lossy().into_owned();
+        match serde_json::from_slice::<Journal>(&text) {
+            Ok(j) if j.state == "committed" => None,
+            Ok(j) => Some((name, j.files.into_iter().map(|f| (f.path, f.after)).collect())),
+            Err(_) => Some((name, Vec::new())),
+        }
     })
     .collect()
 }

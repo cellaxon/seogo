@@ -92,6 +92,12 @@ pub struct Workspace {
     /// How often this process has that log itself now: then the layer is not read
     /// from it, also not by a thread that began to before.
     own_log: std::sync::atomic::AtomicUsize,
+    /// What the audit log says of the writes in that log.
+    noted: Mutex<crate::saver::Known>,
+    /// How often what waits there was found to be something else, and how often at the
+    /// last load.
+    log_turn: std::sync::atomic::AtomicUsize,
+    laid_turn: std::sync::atomic::AtomicUsize,
     /// Why this server cannot take in writes yet, while it goes on trying.
     starts_later: Mutex<Option<String>>,
     /// Who takes in writes and saves them later, when this process does
@@ -141,6 +147,9 @@ impl Workspace {
             waiting: Default::default(),
             borrowed: Default::default(),
             own_log: Default::default(),
+            noted: Default::default(),
+            log_turn: Default::default(),
+            laid_turn: Default::default(),
             starts_later: Default::default(),
             saver: Default::default(),
             publish: Mutex::new(()),

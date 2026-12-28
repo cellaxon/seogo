@@ -112,7 +112,8 @@ The instance lock (state folder) is not part of this order: a server takes it on
 start. It allows one HTTP server per workspace and says nothing about who writes.
 
 A write to [private memory](config.md#private-memory) is never answered with `accepted`: it is in its place before the answer, so the accept log
-never has its text. With `[accept]` the answered writes that came before it for this owner are saved first.
+never has its text. With `[accept]` the answered writes that came before it for this owner are saved first, before all others that wait, and the request may wait up to 30 seconds for that instead of 5.
+When that is not enough, it ends with `not_accepted`: nothing was written.
 
 `seogo migrate` and `seogo export` hold the writer lock while the store they
 write to is inside a workspace, so an entry added meanwhile waits and is not
@@ -124,7 +125,8 @@ store, they stop and name `seogo flush`.
 ## Writes that are answered first
 
 Off unless this PC's local config says `[accept] mode = "async"`
-([config.md](config.md#local-config)). Then the HTTP server may answer a write when it is in the
+([config.md](config.md#local-config)); `seogo setup --apply --answer-first on` writes that, and `off` takes it back
+([how](config.md#answering-first)). Then the HTTP server may answer a write when it is in the
 *accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
 latest 30 minutes after it was answered, when it is asked to (`seogo flush`), and before a
 commit, a sync, a migration or its own end.
@@ -196,8 +198,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **The wiki index and log** are written when the pages are saved, once for all of them: the index from the pages there are then,
   the log with one line per write in the order of the answers, with the time of the answer (more than 50 files at a time are saved in several steps, each in that
   order). A write that is kept aside is in neither. Both keep the line ends they have. When `seogo sync` puts
-  the two right after a merge, it looks only at what is saved; writes that are answered meanwhile add their lines later. After a kill between the files and the note that they are saved, a command
-  without the server may show those lines twice until the next server or `seogo flush` has looked; the file has them once.
+  the two right after a merge, it looks only at what is saved; writes that are answered meanwhile add their lines later. A command that reads the log beside a server,
+  or after a kill between the files and the note that they are saved, looks in the audit log and in the transaction that is on its way which lines are in the file already, and shows each once.
 - **Nodes and resources:** an event of a node and a line of the resource registry are added to the end of the list as it is when they are
   saved, so lines someone else added meanwhile stay. Writes of nodes and resources that wait are saved together, because a rule
   may be about several of them (a team has one lead). When one does not go with what someone else added (the same number on two PCs, a second lead), theirs
@@ -220,6 +222,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo summary` names writes that wait for too long. `seogo sync`
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
   within its window.
+- **While the disk stands still in the middle of saving,** the server goes on answering: reads, `context_bundle`, and every write that is `accepted`. What is `saved` before the answer waits its turn and ends
+  with `not_accepted` after 5 seconds (private memory: 30). A sqlite memory store takes one more write into its own log beside the one that saves. With `mode = "sync"` reads go on too; other writes end with
+  `not_accepted` until the one that is being saved is done, and `workspace_check`, which reads the files anew, may name an error meanwhile that is gone afterwards.
 - **On a slow disk** `seogo flush`, `commit` and `sync` have no limit as long as saving gets on: each file that is brought to disk counts.
   Writes that are answered after it began do not make it take longer.
   They say on stderr once a minute how many writes are left (the answer is on stdout alone). They give up when nothing got to disk for a

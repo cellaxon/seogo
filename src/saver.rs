@@ -30,6 +30,7 @@ mod draft;
 mod flush;
 mod lost;
 mod saving;
+mod switch;
 
 use crate::accept::{self, Gate};
 use crate::accept_log::{self, Accept, Contents, Entry, FileOp, Log, Refused};
@@ -43,13 +44,15 @@ pub use flush::{FLUSH, conflicts, conflicts_dir, doctor_items, flush_command, ho
 pub(crate) use flush::{Further, damaged_note, flush_here, for_agent, health, kept_targets, late_after};
 use flush::{in_parts, part};
 use lost::lost_by_power_failure;
+pub(crate) use lost::{Known, not_in_files};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+pub(crate) use switch::{set, step};
 
 /// More than this waiting is saved without waiting for a quiet time; if saving
 /// fails, nothing more is accepted.
@@ -253,6 +256,8 @@ struct State {
     trouble: BTreeMap<String, Trouble>,
     /// Files someone else changed: what waits for them is saved soon.
     outside: BTreeMap<String, Outside>,
+    /// Files somebody waits for: what waits for them is saved before all else.
+    asked: BTreeSet<String>,
     /// The log may have writes this process does not know, until it is read again.
     unsure: bool,
     /// The last error of the log, until it works again.
@@ -404,7 +409,7 @@ impl Saver {
             let waiting = ws.waiting();
             for (path, ops) in saver.in_place(ws, &waiting, false).map(|s| lists_of(&waiting, &s)).unwrap_or_default() {
                 if let Ok(Some(text)) = txn::Plan::read(&ws.root, &path) {
-                    ws.saving_list(&path, text, ops);
+                    ws.saving_list(&path, txn::sha256(&text), ops);
                 }
             }
             ws.recheck();
@@ -731,6 +736,28 @@ impl Saver {
     pub fn flush(&self, ws: &Workspace, patience: Duration) -> Value {
         let Ok(r) = in_parts(|further| Ok::<_, std::convert::Infallible>(self.flush_part(ws, patience, None, Some(part()), further)));
         r
+    }
+
+    /// Have the writes of these files saved, before all others that wait, and wait for it.
+    /// The error says why they still wait at `until`.
+    pub(crate) fn save_first(&self, ws: &Workspace, is: impl Fn(&str) -> bool, until: Instant) -> Result<(), String> {
+        loop {
+            let waiting = ws.waiting();
+            let mine: Vec<&str> = waiting.paths().filter(|p| is(p)).collect();
+            if mine.is_empty() {
+                return Ok(());
+            }
+            let mut s = self.state();
+            let ops: Vec<&String> = waiting.writes().iter().filter(|w| w.files.iter().any(|f| mine.contains(&f.path()))).map(|w| &w.op).collect();
+            let of = |op: &str| op.is_empty() || ops.iter().any(|o| *o == op);
+            if s.stopping || s.over || Instant::now() >= until {
+                let why = s.trouble.iter().filter(|(op, _)| of(op)).map(|(_, t)| t.error.replace(UNLOCK, "").replace(txn::UNBLOCK, "")).next();
+                return Err(why.unwrap_or_else(|| "the disk is slow".into()));
+            }
+            s.asked.extend(mine.iter().map(|p| p.to_string()));
+            self.changed.notify_all();
+            drop(self.changed.wait_timeout(s, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()));
+        }
     }
 
     pub(crate) fn flush_until(&self, ws: &Workspace, patience: Duration, until: Option<Instant>) -> Value {

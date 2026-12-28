@@ -19,9 +19,9 @@ pub struct Waiting {
     writes: Vec<Arc<Accept>>,
     /// What waits for each file, oldest first: a write and which of its files.
     files: BTreeMap<String, Vec<(Arc<Accept>, usize)>>,
-    /// Lists being saved: what the file says as soon as it has the lines of these
-    /// writes. They wait a moment longer, and must not be added twice.
-    lists: BTreeMap<String, (Vec<u8>, HashSet<String>)>,
+    /// Lists being saved: the hash of what the file says as soon as it has the lines of
+    /// these writes. They wait a moment longer, and must not be added twice.
+    lists: BTreeMap<String, (String, HashSet<String>)>,
 }
 
 impl Waiting {
@@ -43,9 +43,14 @@ impl Waiting {
         self.lists.retain(|_, (_, of)| !of.iter().all(|o| ops.contains(o)));
     }
 
-    /// The file will say this when it has the lines of these writes.
-    pub fn saving(&mut self, path: &str, text: Vec<u8>, ops: HashSet<String>) {
-        self.lists.insert(path.into(), (text, ops));
+    /// The file will have a text with this hash when it has the lines of these writes.
+    pub fn saving(&mut self, path: &str, hash: String, ops: HashSet<String>) {
+        self.lists.insert(path.into(), (hash, ops));
+    }
+
+    /// Whether the same waits in both, and the same of it is being saved.
+    pub fn same(&self, other: &Waiting) -> bool {
+        self.writes.iter().map(|w| &w.op).eq(other.writes.iter().map(|w| &w.op)) && self.lists == other.lists
     }
 
     /// Whether lines wait for this file: then its text depends on which of them
@@ -99,7 +104,7 @@ impl Waiting {
             Some(t) => t,
             None => {
                 let now = disk()?;
-                if let Some((_, there)) = self.lists.get(path).filter(|(t, _)| now.as_ref() == Some(t)) {
+                if let Some((_, there)) = self.lists.get(path).filter(|(h, _)| now.as_ref().is_some_and(|t| crate::txn::sha256(t) == *h)) {
                     lines.retain(|(op, ..)| !there.contains(*op));
                 }
                 now

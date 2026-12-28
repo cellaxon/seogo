@@ -4,6 +4,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+- **For a PC whose disk is often slow: `seogo setup --apply --answer-first on`.** The server of this folder then answers a write when it is safe on this PC, and puts it into the files later. That has been there since 0.4.0, but only as a setting to be
+  written by hand. Restart the server after it. `off` saves what waits and takes it back at once, without a restart. The default stays as it is ([more](docs/config.md#answering-first)).
+- **A server whose folder could not be read for a moment while it saved a write did not answer that write, nor any after it, until it was restarted.** The write was in its file. This could happen since 0.4.0, on a slow disk most of all, with and without writes that are answered first.
+- With writes that are answered first:
+  - A command that read the folder while the server saved, or after it was killed in the middle, could see a new line of a list twice: `seogo check` then named a person as created twice, and a `seogo sync` at that moment pushed nothing. Each line is there once now.
+  - A write to a sqlite memory store was refused after 5 seconds (`not_accepted`) while other writes were being saved to a slow disk. It is answered now.
+  - A write to private memory is put before all others that wait, and waits up to 30 seconds instead of 5, so that nobody has to send it again on a busy PC. Its text is still never in the log.
 - `seogo sync`, `commit` and all else that calls git wait less: that a short git command has ended was noticed up to 20 ms late, each time.
 
 ## 0.6.1 (2026-12-28)

@@ -11,6 +11,7 @@ use seogo::saver::{Saver, Settings};
 use seogo::{accept_place, schedule};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -347,6 +348,82 @@ fn the_server_flushes_for_a_command_and_can_be_told_to_stop() {
     assert_eq!(run(&fx, &["flush", "--stop"], "").1, nothing);
     assert!(!marked(&fx));
     assert_eq!(health(&fx, port)["writes"]["accepting"], false);
+}
+
+/// A server dies right after it wrote the files and before its log says so, while a sync is
+/// on its way: the sync does not take the lines for made twice, and pushes that day too.
+#[test]
+fn a_sync_goes_on_when_the_server_is_killed_while_it_saves() {
+    let (fx, far) = repository();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("consistent_with = [\"lists\"]\n", "").replace("require_docs = true\n", ""));
+    git(fx.root(), &["commit", "-q", "-am", "a page of a person"]);
+    let hold = fx.dir.path().join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let mut sync = command(&fx);
+    sync.args(["sync", "--push", "--yes"]).env("SEOGO_TEST_HOLD", format!("sync_committed@{}", hold.display()));
+    let sync = sync.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let at = std::path::PathBuf::from(format!("{}.at", hold.display()));
+    let begun = std::time::Instant::now();
+    while !at.exists() {
+        assert!(begun.elapsed() < Duration::from_secs(120), "the sync does not get on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (mut server, _) = serve_as(&fx, "state", |c| c.env("SEOGO_ACCEPT_MODE", "async").env("SEOGO_TEST_DIE", "save_files@0").spawn().unwrap());
+    let eve = json!({"type": "person", "fields": {"team": "02", "lead": false, "tag": "E [Ops\u{b7}Eng] Eve", "name": "Eve", "slug": "eve"}});
+    let (code, v, err) = call(&fx, "node_create", &hr(&fx, eve), &[]);
+    assert_eq!((code, &v["status"]), (0, &json!("accepted")), "{v} {err}");
+    let _ = call(&fx, "workspace_flush", &json!({}), &[]);
+    assert!(!server.0.wait().unwrap().success());
+    assert_eq!(fx.read("people.jsonl").matches("\"Eve\"").count(), 1, "it was killed after it wrote");
+    std::fs::remove_file(&hold).unwrap();
+    let o = sync.wait_with_output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+    assert_eq!((&v["ok"], &v["push"]["pushed"]), (&json!(true), &json!(true)), "{v}");
+    assert_eq!(fx.read("people.jsonl").matches("\"Eve\"").count(), 1);
+    assert!(git(far.path(), &["show", "main:people.jsonl"]).contains("Eve"));
+}
+
+/// Nobody has to edit a file by hand to turn it on or off, and all else in the file stays.
+#[test]
+fn a_person_turns_it_on_and_off() {
+    let fx = common::fixture();
+    let local = seogo_config(&fx);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "# mine\n[idle]\nquiet_ms = 1500\n").unwrap();
+    let setup = |args: &[&str]| run(&fx, &[&["setup", "--json"], args].concat(), "").1;
+    assert!(run(&fx, &["setup", "--answer-first", "yes"], "").2.contains("on or off"));
+    assert_eq!(setup(&["--answer-first", "off"])["actions"][0]["status"], "ok", "the default");
+    // only shown
+    let plan = setup(&["--answer-first", "on"]);
+    let text = plan["actions"][0]["detail"].as_str().unwrap();
+    assert!(plan["actions"].as_array().unwrap().len() == 1 && text.contains("10 minutes") && text.contains("started again"), "{plan}");
+    assert!(plan["next"].as_str().unwrap().contains("--answer-first \"on\" --plan"), "{plan}");
+    assert!(!std::fs::read_to_string(&local).unwrap().contains("accept"));
+    // a server from before goes on as it was, until it is started again
+    let (s, port) = serve(&fx);
+    let done = setup(&["--apply", "--answer-first", "on", "--plan", plan["plan"].as_str().unwrap()]);
+    assert_eq!((&done["ok"], &done["actions"][0]["status"]), (&json!(true), &json!("done")), "{done}");
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "# mine\n[idle]\nquiet_ms = 1500\n\n[accept]\nmode = \"async\"\n");
+    assert!(health(&fx, port).get("writes").is_none());
+    drop(s);
+    let (s, port) = serve(&fx);
+    let write = |title: &str| call(&fx, "wiki_page_create", &hr(&fx, page(&fx, title)), &[]).1;
+    let first = write("While it is on");
+    assert_eq!((&first["status"], &first["saved"]), (&json!("accepted"), &json!(false)), "{first}");
+    let file = first["path"].as_str().unwrap().to_string();
+    assert!(!there(&fx, &file) && marked(&fx));
+
+    // off: at once, with nothing left behind
+    let done = setup(&["--apply", "--yes", "--answer-first", "off"]);
+    assert_eq!((&done["ok"], &done["actions"][0]["status"]), (&json!(true), &json!("done")), "{done}");
+    assert!(there(&fx, &file) && !marked(&fx), "{done}");
+    assert_eq!(health(&fx, port)["writes"]["accepting"], false);
+    let next = write("After it was turned off");
+    assert!(next["saved"] != false && there(&fx, next["path"].as_str().unwrap()), "{next}");
+    drop(s);
+    let (_s, port) = serve(&fx);
+    assert!(health(&fx, port).get("writes").is_none() && !marked(&fx));
+    assert_eq!(setup(&["--answer-first", "off"])["actions"][0]["status"], "ok");
 }
 
 /// The local config of the commands `running::command` starts.

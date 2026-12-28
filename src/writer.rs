@@ -19,6 +19,9 @@
 //! Whoever takes it first does what a stopped seogo left half done in the folder
 //! ([`crate::swap`]); until that is done nobody gets it.
 //!
+//! While the thread that saves answered writes ([`crate::saver`]) has it, another thread of
+//! this process may write what those files have nothing to do with ([`beside`]).
+//!
 //! Lock order: request number, writer, then the locks of the memory store.
 
 use crate::fail::{Fail, Kind};
@@ -35,6 +38,13 @@ use std::time::{Duration, Instant};
 struct State {
     /// The thread that writes now, and how often it took the lock.
     owner: Option<(ThreadId, usize)>,
+    /// The owner puts answered writes into the files.
+    saving: bool,
+    /// The thread that writes beside it.
+    beside: Option<ThreadId>,
+    /// Threads that wait for their turn, and how many had one.
+    waiting: usize,
+    turns: u64,
     /// Reasons to stay the writer between two writes.
     keeps: usize,
     /// The locked file, while this process is the writer.
@@ -42,7 +52,7 @@ struct State {
 }
 
 #[derive(Default)]
-struct Slot {
+pub(crate) struct Slot {
     state: Mutex<State>,
     free: Condvar,
 }
@@ -88,10 +98,18 @@ impl Held {
     }
 }
 
+impl Held {
+    /// What this thread writes until it lets go are answered writes.
+    pub(crate) fn saves(&self) {
+        self.slot.state().saving = true;
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         let mut s = self.slot.state();
         s.owner = s.owner.take().and_then(|(t, n)| (n > 1).then_some((t, n - 1)));
+        s.saving &= s.owner.is_some();
         self.slot.settle(&mut s);
         drop(s);
         self.slot.free.notify_all();
@@ -109,6 +127,62 @@ impl Drop for Keep {
     }
 }
 
+/// The turn of a thread that writes something of its own while this process saves
+/// answered writes, or the lock itself.
+pub(crate) enum Beside {
+    Writer { _held: Held },
+    Saver { slot: Arc<Slot>, _keep: Keep },
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        if let Beside::Saver { slot, .. } = self {
+            slot.state().beside = None;
+            slot.free.notify_all();
+        }
+    }
+}
+
+/// [`hold`] for a write that touches no file which an answered write may be about: it does
+/// not wait for the thread that saves those. All others still take turns with it.
+pub(crate) fn beside(root: &Path, wait: Duration) -> Result<Beside, Fail> {
+    let until = Instant::now() + wait;
+    let slot = slot_of(&lock_path(root)?);
+    let me = std::thread::current().id();
+    {
+        let mut s = slot.state();
+        while s.saving && s.owner.is_some_and(|(t, _)| t != me) {
+            // (with the file: it may only be on its way to it)
+            if s.beside.is_none() && s.file.is_some() {
+                s.beside = Some(me);
+                s.keeps += 1;
+                return Ok(Beside::Saver { slot: slot.clone(), _keep: Keep(slot.clone()) });
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s = slot.free.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+    Ok(Beside::Writer { _held: hold(root, until.saturating_duration_since(Instant::now()))? })
+}
+
+/// Between two transactions of one thread: whoever waits gets a turn first. Without this
+/// the thread that lets go takes the lock again before another one has woken up.
+pub(crate) fn let_others(root: &Path) {
+    let Ok(slot) = lock_path(root).map(|p| slot_of(&p)) else { return };
+    let end = Instant::now() + Duration::from_millis(200);
+    let before = slot.state().turns;
+    while Instant::now() < end && matches!(&*slot.state(), s if s.waiting > 0 && s.turns == before) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn slot_of(lock: &Path) -> Arc<Slot> {
+    SLOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(lock.into()).or_default().clone()
+}
+
 /// Become the writer of the workspace, waiting at most `wait`. The error of a
 /// wait in vain names the lock file and who has it.
 pub fn hold(root: &Path, wait: Duration) -> Result<Held, Fail> {
@@ -123,25 +197,29 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, Fail> {
 fn take(root: &Path, wait: Duration) -> Result<(Held, bool), Fail> {
     let until = Instant::now() + wait;
     let path = lock_path(root)?;
-    let slot = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_default().clone();
+    let slot = slot_of(&path);
     let me = std::thread::current().id();
     let held = || Held { slot: slot.clone(), _thread: PhantomData };
     let mut s = slot.state();
     loop {
+        let beside = s.beside;
         match &mut s.owner {
             Some((t, n)) if *t == me => {
                 *n += 1;
                 return Ok((held(), false));
             }
-            None => break,
-            Some(_) => {}
+            None if beside.is_none_or(|t| t == me) => break,
+            _ => {}
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(in_vain(&path, wait, "another write of this process"));
         }
+        s.waiting += 1;
         s = slot.free.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+        s.waiting -= 1;
     }
+    s.turns += 1;
     // from here on an error drops `held`, which gives the turn to the next thread
     s.owner = Some((me, 1));
     let held = held();
@@ -223,6 +301,33 @@ mod tests {
         assert!(!others(d.path()));
         drop(second);
         assert!(others(d.path()));
+    }
+
+    #[test]
+    fn beside_the_one_that_saves_one_more_writes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let elsewhere = |f: &(dyn Fn() -> bool + Sync)| std::thread::scope(|t| t.spawn(f).join().unwrap());
+        let saves = hold(root, SHORT).unwrap();
+        assert!(!elsewhere(&|| beside(root, SHORT).is_ok()), "any other write is waited for");
+        saves.saves();
+        let (tell, told) = std::sync::mpsc::channel::<()>();
+        let (up, there) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            t.spawn(move || {
+                let b = beside(root, SHORT).unwrap();
+                up.send(matches!(b, Beside::Saver { .. })).unwrap();
+                told.recv().unwrap();
+            });
+            assert!(there.recv().unwrap());
+            // one at a time, and nobody else gets the lock when the saver is done
+            assert!(!elsewhere(&|| beside(root, SHORT).is_ok()) && !elsewhere(&|| hold(root, SHORT).is_ok()));
+            drop(saves);
+            assert!(!others(root) && hold(root, SHORT).is_err() && !elsewhere(&|| beside(root, SHORT).is_ok()));
+            tell.send(()).unwrap();
+            hold(root, Duration::from_secs(20)).unwrap();
+            assert!(others(root));
+        });
     }
 
     #[test]

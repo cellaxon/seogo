@@ -334,6 +334,10 @@ enum Cmd {
         /// asking. `off`: it does not.
         #[arg(long, value_name = "MINUTES|off")]
         receive: Option<String>,
+        /// `on`: the server of this folder answers a write when it is safe on this PC, and puts it into the files later: for a
+        /// PC whose disk is often slow. `off`: it answers when the files are written (the default). Only on this PC.
+        #[arg(long, value_name = "on|off")]
+        answer_first: Option<String>,
         /// The people of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
         /// the room that is chosen there. It is turned on there by a person. `none`: no panel, and never ask.
         #[arg(long, value_name = "NAME")]
@@ -1480,6 +1484,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             nightly_at,
             pc_name,
             receive,
+            answer_first,
             panel,
             panel_group,
             panel_picture,
@@ -1500,6 +1505,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 nightly_at,
                 pc_name,
                 receive,
+                answer_first,
                 panel,
                 panel_group,
                 panel_picture,
@@ -1515,7 +1521,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 say.show(&r, plan.as_ref().filter(|_| r["applied"] == true));
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
-            let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
+            let whole = apply && !yes && !ask.only_chats() && !ask.only_server();
             let (plan, r) = setup_this_pc(&ws, apply, yes, recheck, ask, &say)?;
             say.show(&r, plan.as_ref());
             if whole && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -1754,16 +1760,16 @@ fn setup_this_pc(
     if person
         && ask.connect.is_none()
         && ask.nightly.is_none()
-        && !ask.only_receive()
+        && !ask.only_server()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {
         ask = connect::Ask { connect: a.connect, home_room: a.home_room, lang: a.lang, nightly: a.nightly, ..ask };
     }
-    if person && !ask.only_chats() && !ask.only_receive() {
+    if person && !ask.only_chats() && !ask.only_server() {
         let name = seogo::panel::install::question(ws, &*ws.config()?, &host, &ask, &mut prompt)?;
         ask.panel = name.or(ask.panel);
     }
-    if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
+    if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_server() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root, &say.lang)?;
     }
     ask.picture_later = person;

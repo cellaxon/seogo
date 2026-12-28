@@ -1531,6 +1531,7 @@ empty config; an invalid one is a `check` error.
 
 `[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
 local config that has it: before [going back](compatibility.md#going-back-from-040-to-031) run `seogo flush --stop`, settle the conflicts and remove the table.
+`seogo setup --answer-first` changes `mode` without an editor ([below](#answering-first)).
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -1647,6 +1648,19 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 
 With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
 (`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
+
+### Answering first
+
+For a PC whose disk is often slow or busy: the HTTP server answers a write when it is safely in a log on this PC, and puts it into the files later
+([what that means](write-guarantees.md#writes-that-are-answered-first)).
+
+| command | meaning |
+|---|---|
+| `seogo setup --answer-first on` | Only shows what it means, and the code of the plan. |
+| `seogo setup --apply --answer-first on` | Writes `[accept] mode = "async"` into the [local config](#local-config) of this PC after a yes; all else in that file stays. It begins when the HTTP server is started again. |
+| `seogo setup --apply --answer-first off` | The default again: writes `mode = "sync"`, saves what waits (like `seogo flush --stop`), and a server that runs answers from then on when the files are written, without a restart. When something cannot be saved, the step has failed and `seogo flush --stop` says what is left. |
+
+Alone it does only this, and the folder needs no `.seogo/setup.toml` for it. `seogo doctor` says how many answered writes wait and how fast the log is. To see the files of what was answered now, run `seogo flush`.
 
 ### Receiving from other PCs
 
