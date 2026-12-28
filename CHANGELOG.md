@@ -2,7 +2,20 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.6.2 (2026-12-28)
+
+Writes that are answered first hold on a slow disk and can be turned on with one command, a backup asks about memories that look private, an open room hears of changed rules, and a weekly look if you want one.
+No format changes, and no new setting.
+
+### Changes to make
+
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+  `min_seogo` can stay as it is.
+- **A backup that runs by a schedule:** add `--hidden-memories in` (as it was until now) or `out`, and `--pictures`, to its command. A question now ends with exit code 1, and nothing is made.
+- **A script that looks for a sentence on the screen** has to look for the new one: "personas" and "computer" ([below](#everything-062)). JSON, commands and options stay.
+- **Going back to 0.6.1:** turn off what you turned on, first `seogo setup --apply --answer-first off`, then `seogo setup --apply --weekly off`, and then run `seogo update --back` ([more](docs/compatibility.md#going-back-from-062-to-061)).
+
+### <a id="everything-062"></a>Everything
 
 - **For a computer whose disk is often slow: `seogo setup --apply --answer-first on`.** The server of this folder then answers a write when it is safe on this computer, and puts it into the files later. That has been there since 0.4.0, but only as a setting to be
   written by hand. Restart the server after it. `off` saves what waits and takes it back at once, without a restart. The default stays as it is ([more](docs/config.md#answering-first)).
