@@ -575,12 +575,6 @@ pub fn after_setup(ws: &Workspace, host: &Host, ask: &mut dyn FnMut(&str) -> Res
 
 // ------------------------------------------------------------------ on a terminal
 
-/// Whether an answer to a question for a number is a name for the panel: no number, no yes or no.
-fn own_name(answer: &str) -> bool {
-    let no_name = ["y", "yes", "n", "no", "\u{C608}", "\u{B124}", "\u{C544}\u{B2C8}\u{C624}"];
-    check_name(answer).is_ok() && !answer.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation()) && !no_name.contains(&answer.to_lowercase().as_str())
-}
-
 /// Ask once which name the panel gets. None: there is nothing to ask, or the input is over.
 pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<String>, String> {
     if asked.panel.is_some() || record(&ws.root)?.is_some() {
@@ -611,17 +605,16 @@ pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mu
         let n = match answer.parse::<usize>() {
             _ if answer.is_empty() => Some(0),
             Ok(n) => n.checked_sub(1),
-            Err(_) if answer == "none" => Some(none),
+            Err(_) if answer.eq_ignore_ascii_case("none") => Some(none),
             Err(_) => lines.iter().position(is),
         };
         match n {
             Some(n) if n == none => return Ok(Some("none".into())),
             Some(n) if n < own => return Ok(Some(names[n].clone())),
             Some(n) if n == own => {}
-            // the name itself, without the number of "my own name" before it
-            _ if own_name(answer) => return Ok(Some(answer.to_string())),
             _ => {
-                why = say(&lang, "ask-wrong", &[("answer", answer.to_string()), ("most", lines.len().to_string()), ("n", MOST_NAME.to_string())]) + "\n";
+                let own = (own + 1).to_string();
+                why = say(&lang, "ask-wrong", &[("answer", answer.to_string()), ("most", lines.len().to_string()), ("own", own)]) + "\n";
                 continue;
             }
         }
@@ -632,7 +625,7 @@ pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mu
             if line.is_empty() {
                 return Ok(None);
             }
-            if check_name(line.trim()).is_ok() && line.trim() != "none" {
+            if check_name(line.trim()).is_ok() && !line.trim().eq_ignore_ascii_case("none") {
                 return Ok(Some(line.trim().to_string()));
             }
             why = say(&lang, "ask-own-wrong", &[("n", MOST_NAME.to_string())]) + "\n";

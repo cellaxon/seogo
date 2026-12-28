@@ -705,6 +705,7 @@ fn enter_takes_the_language_of_the_folder_and_the_first_room() {
     let host = on(fx.client.home.clone(), &run);
     let ws = Workspace::open(&fx.ws.root, None).unwrap();
     let here = connect::language_here(&ws);
+    assert_eq!(here, "ko");
     let mut left = ["1\n", "\n", "\n"].iter();
     let mut asked = String::new();
     let got = connect::questions(&ws, &ws.config().unwrap(), &host, Some("en"), &mut |q: &str| {
