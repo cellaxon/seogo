@@ -599,7 +599,8 @@ fn what_waits_in_the_log_is_there_after_an_update() {
             );
         }
         let audit = std::fs::read_to_string(pc.root(name).join(".seogo/local/audit.jsonl")).unwrap();
-        assert_eq!(audit.lines().filter(|l| l.contains("wiki_page_create") && l.contains("\"op\"")).count(), 3, "{name}: {audit}");
+        let saved = running::stayed(&audit).iter().filter(|e| e["tool"] == "wiki_page_create" && e["op"].is_string()).count();
+        assert_eq!(saved, 3, "{name}: {audit}");
     }
 }
 

@@ -31,6 +31,12 @@ struct Pc {
     env: Vec<(String, String)>,
 }
 
+/// A server that ended before it answered.
+struct Ended {
+    port_taken: bool,
+    said: String,
+}
+
 impl Pc {
     /// A server that is held at `step` of the next save, and saves only when it is asked to.
     fn new(mode: &str, step: &str, sqlite: bool) -> Pc {
@@ -58,19 +64,36 @@ impl Pc {
         w.fx.write("docs/guide.md", "# Guide\n\nWords.\n");
         let hold = w.fx.dir.path().join("hold");
         std::fs::write(&hold, "").unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let (name, what) = fault(&hold);
         let env: Vec<_> = env.iter().copied().chain([(name, what.as_str())]).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let server = Mutex::new(Pc::serve(&w, port, &env));
+        // another test may take the free port first: then this server ends, and gets another one
+        let (server, port) = (0..20)
+            .find_map(|_| {
+                let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+                match Pc::serve(&w, port, &env) {
+                    Ok(s) => Some((Mutex::new(s), port)),
+                    Err(e) if e.port_taken => None,
+                    Err(e) => panic!("the first start: {}", e.said),
+                }
+            })
+            .expect("twenty free ports were taken by others");
         Pc { w, server, port: port.into(), hold, env }
     }
 
-    fn serve(w: &World, port: u16, env: &[(String, String)]) -> running::Server {
+    /// A server that answers, or how it ended and what it said.
+    fn serve(w: &World, port: u16, env: &[(String, String)]) -> Result<running::Server, Ended> {
+        let file = w.fx.dir.path().join("server-said.txt");
         let mut c = w.command();
-        c.envs(env.iter().map(|(k, v)| (k, v)));
+        c.envs(env.iter().map(|(k, v)| (k, v))).stderr(std::fs::File::create(&file).unwrap());
         let mut server = running::Server(c.args(["serve", "--http", "--port", &port.to_string()]).spawn().unwrap());
-        assert!(w.ready(&mut server.0, port));
-        server
+        if w.ready(&mut server.0, port) {
+            return Ok(server);
+        }
+        let how = server.0.wait().unwrap();
+        let said = String::from_utf8_lossy(&std::fs::read(file).unwrap()).to_string();
+        // (only what opens the port says it like this)
+        let port_taken = said.contains(&format!("127.0.0.1:{port}: "));
+        Err(Ended { port_taken, said: format!("the server ended with {how} and said: {said}") })
     }
 
     /// End the server as a power failure does, and do something before the next one starts.
@@ -79,7 +102,16 @@ impl Pc {
         s.0.kill().unwrap();
         s.0.wait().unwrap();
         meanwhile();
-        *s = Pc::serve(&self.w, self.port as u16, &self.env);
+        // the same port, as clients know it: when another program has it, only waiting helps
+        // (a connection that is over keeps it for a minute on Linux)
+        let end = Instant::now() + Duration::from_secs(90);
+        *s = loop {
+            match Pc::serve(&self.w, self.port as u16, &self.env) {
+                Ok(s) => break s,
+                Err(e) if e.port_taken && Instant::now() < end => std::thread::sleep(Duration::from_millis(500)),
+                Err(e) => panic!("the start after a kill: {}", e.said),
+            }
+        };
     }
 
     fn call(&self, tool: &str, args: &Value) -> (Result<Value, Value>, Duration) {
@@ -167,6 +199,26 @@ fn writes() -> Vec<(&'static str, Value, &'static str)> {
     ]
 }
 
+/// Whether an answered write is in the audit log more than once. A save that was taken back does not count.
+fn saved_twice(audit: &str) -> bool {
+    let mut ops: Vec<String> = running::stayed(audit).iter().filter_map(|e| e["op"].as_str().map(String::from)).collect();
+    let all = ops.len();
+    ops.sort();
+    ops.dedup();
+    ops.len() < all
+}
+
+#[test]
+fn a_save_that_was_taken_back_is_not_one_of_two() {
+    let first = r#"{"op":"a","txn":"1","tool":"memory_add"}"#;
+    let again = r#"{"op":"a","txn":"2","tool":"memory_add"}"#;
+    let back = r#"{"txn":"1","rolled_back":true,"complete":true}"#;
+    assert!(!saved_twice(&[first, back, again].join("\n")));
+    assert!(saved_twice(&[first, again].join("\n")));
+    // a third one is one too many, whichever was taken back
+    assert!(saved_twice(&[first, back, again, &again.replace("\"2\"", "\"3\"")].join("\n")));
+}
+
 /// Every write is in the files once, and so is its audit entry.
 fn once(pc: &Pc, sqlite: bool) {
     let files = ledger::files(pc.w.fx.root());
@@ -175,11 +227,7 @@ fn once(pc: &Pc, sqlite: bool) {
         let n: usize = files.iter().filter(|(p, _)| !p.ends_with("log.md") && !p.contains(".seogo/")).map(|(_, t)| t.matches(word).count()).sum();
         assert_eq!(n, 1, "{tool} {word}: {files:?}");
     }
-    let mut ops: Vec<String> = audit.lines().filter_map(|l| serde_json::from_str::<Value>(l).unwrap()["op"].as_str().map(String::from)).collect();
-    let all = ops.len();
-    ops.sort();
-    ops.dedup();
-    assert_eq!(ops.len(), all, "an answered write was saved twice: {audit}");
+    assert!(!saved_twice(&audit), "an answered write was saved twice: {audit}");
     for (owner, word) in [("0001", "Quartz tea"), ("0002", "Granite tea")] {
         let v = pc.ok("memory_list", json!({"id": owner}));
         assert_eq!(v["items"].as_array().unwrap().iter().filter(|m| m["text"].as_str().unwrap().contains(word)).count(), 1, "{v}");
@@ -429,7 +477,9 @@ fn a_full_disk_loses_nothing_that_was_answered() {
     std::thread::scope(|t| {
         for folder in ["", "ws", "state"] {
             for killed in [false, true] {
-                t.spawn(move || no_room(folder, killed));
+                // (what goes wrong is said with the name of the case)
+                let case = format!("no room in {folder:?}, killed: {killed}");
+                std::thread::Builder::new().name(case).spawn_scoped(t, move || no_room(folder, killed)).unwrap();
             }
         }
     });

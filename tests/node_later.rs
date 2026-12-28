@@ -770,7 +770,7 @@ fn photos_are_there_after_a_kill_right_after_the_answer() {
         killed("workspace_undo", json!({"id": u["request_id"]}), 500);
         // the audit log names the list once for each write
         let audit = fx.read(&fx.ws.config().unwrap().write.audit_log);
-        for e in audit.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()) {
+        for e in stayed(&audit) {
             assert_eq!(e["files"].as_array().unwrap().len(), 1, "{}", e["tool"]);
         }
         let a = killed("resource_register", json!({"id": "0001", "kind": "portrait", "source": "inbox/one.txt", "text": "x"}), 1);

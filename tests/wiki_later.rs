@@ -270,8 +270,7 @@ fn both_ways(crlf: bool) {
     }
     // one entry per write, in order, that names the same files
     let audit = |fx: &common::Fx| -> Vec<(Value, Value, Value)> {
-        let e = |l: &str| serde_json::from_str::<Value>(l).unwrap();
-        fx.read(".seogo/local/audit.jsonl").lines().map(e).map(|e| (e["tool"].clone(), e["targets"].clone(), e["actor"].clone())).collect()
+        stayed(&fx.read(".seogo/local/audit.jsonl")).iter().map(|e| (e["tool"].clone(), e["targets"].clone(), e["actor"].clone())).collect()
     };
     assert_eq!(audit(&a), audit(&b));
     assert_eq!(audit(&a), audit(&c));

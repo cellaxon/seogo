@@ -120,7 +120,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.1, with a `deprecated` note, and go away in a later version | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.2, with a `deprecated` note, and go away in a later version | n/a |
 
 Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
 
@@ -145,6 +145,8 @@ Added in 0.6.0. No setting is new, and 0.5.0 reads every folder.
 | `seogo pack import`, `seogo pack export`, `seogo backup`, `seogo restore`, `seogo init --pack`, `all` and `one` for `seogo init --starter`, `seogo setup --json` | commands | n/a |
 
 Added in 0.6.1: only the topic `panel` of `workspace_guide` and `seogo guide`. No setting and no format is new, and 0.6.0 reads every folder.
+
+Added in 0.6.2: `--answer-first`, `--weekly` and `--weekly-at` for `seogo setup`, `--needs-look` for `seogo summary`, `--hidden-memories` for `seogo backup`, and `room_changed` in the answer of a tool. No setting and no format is new, and 0.6.1 reads every folder.
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -172,14 +174,20 @@ answers `invalid_argument` (unknown field).
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
 
-### Going back to 0.6.1
+### Going back from 0.6.2 to 0.6.1
 
-`seogo update --back`, or install 0.6.1 and restart the servers. The formats are the same, also of the log of [answered writes](write-guarantees.md#writes-that-are-answered-first): either version saves what the
+In this order, with 0.6.2 still installed for the first two:
+
+1. `seogo setup --apply --answer-first off`, when you turned it on. It saves what waits; go on when it says that it is done.
+2. `seogo setup --apply --weekly off`, when you turned it on.
+3. `seogo update --back`, or install 0.6.1 and restart the servers.
+
+Nothing is lost without the first two. The formats are the same, also of the log of [answered writes](write-guarantees.md#writes-that-are-answered-first): either version saves what the
 other one answered (tested with the released program). 0.6.1 does not know `seogo setup --answer-first`; what it wrote, `mode` in `[accept]` of the local config, is known since 0.4.0 and can stay.
-0.6.1 has the errors that are named in the [changelog](../CHANGELOG.md) for writes that are answered first. To go back without them, run `seogo setup --apply --answer-first off` before.
+0.6.1 has the errors that are named in the [changelog](../CHANGELOG.md) for writes that are answered first. That is what the first step is for.
 
 A [weekly job](config.md#connections) in Orca runs a command that 0.6.1 does not know. Its check beforehand fails, so Orca skips it without a word and starts no agent. 0.6.1 does not take it for the daily job, and `seogo setup --connect none` of 0.6.1 does not
-remove it: run `seogo setup --apply --weekly off` before, or remove it in Orca.
+remove it. When the second step was forgotten, remove it in Orca.
 
 ### Going back from 0.6.1 to 0.6.0
 
