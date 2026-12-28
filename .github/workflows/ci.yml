@@ -1,10 +1,12 @@
 name: ci
 # A branch with a pull request is checked once: as the pull request. The leak
-# check runs on every push (leakcheck.yml).
+# check runs on every push (leakcheck.yml). A release runs all of this too, on the
+# commit of its tag (release.yml): so every action is named by its commit.
 on:
   push:
     branches: [main, async-writes-main]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 # A new commit in a pull request ends the run of the one before. A push has a
@@ -17,48 +19,61 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: &cache
+          # one of each pull request would fill the 10 GB of the repository, and push out that of main
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.100"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: *cache
       - run: cargo check --locked --all-targets
   deny:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories licenses bans sources
   test:
     strategy:
       fail-fast: false
       matrix:
-        # On Windows all tests take 40 minutes, so its parts run next to each other
-        # (scripts/test-part.sh: every test is in one of them).
+        # The parts of the tests run next to each other (scripts/test-part.sh: every test
+        # is in one of them).
         # macOS is off for now; to turn it back on, add { os: macos-latest, part: all }
         include:
-          - { os: ubuntu-latest, part: all }
           - { os: windows-latest, part: sync }
+          - { os: windows-latest, part: receive }
+          - { os: windows-latest, part: rename }
           - { os: windows-latest, part: accept }
           - { os: windows-latest, part: rest }
+          - { os: ubuntu-latest, part: "sync,receive,rename" }
+          - { os: ubuntu-latest, part: "accept,rest" }
+          - { os: ubuntu-24.04-arm, part: "sync,receive,rename" }
+          - { os: ubuntu-24.04-arm, part: "accept,rest" }
     name: test (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    # each takes up to 20 minutes: one that hangs is not waited for
+    # each takes about 10 minutes: one that hangs is not waited for
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: *cache
       # seogo must work without any agent client installed: fail if one is on PATH
       - name: no agent clients on PATH
         shell: bash
@@ -66,7 +81,6 @@ jobs:
           for c in orca claude codex gemini; do
             if command -v "$c" >/dev/null 2>&1; then echo "$c is on PATH; tests must run without clients"; exit 1; fi
           done
-      - run: cargo build --locked --all-targets
       - run: sh scripts/test-part.sh ${{ matrix.part }}
         shell: bash
   installers:
@@ -78,8 +92,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: *cache
       - run: cargo build --locked --release
       - name: install from a local package (unix)
         if: runner.os != 'Windows'
