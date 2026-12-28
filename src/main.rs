@@ -29,7 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the MCP server (default: stdio). Hooks come only from the per-PC local config.
+    /// Run the MCP server (default: stdio). Hooks come only from the per-computer local config.
     Serve {
         #[arg(long, conflicts_with = "stdio")]
         http: bool,
@@ -59,7 +59,7 @@ enum Cmd {
         /// Take this many members at random: besides --people, or when --for calls nobody.
         #[arg(long, conflicts_with = "size")]
         pick: Option<usize>,
-        /// Leave out what the conversation has: "room" and people.
+        /// Leave out what the conversation has: "room" and personas.
         #[arg(long, value_delimiter = ',')]
         have: Vec<String>,
         #[arg(long, value_delimiter = ',')]
@@ -145,7 +145,7 @@ enum Cmd {
     Export {
         #[arg(long)]
         to: String,
-        /// Only the private memory, to take it to another PC or keep a copy.
+        /// Only the private memory, to take it to another computer or keep a copy.
         #[arg(long)]
         private_only: bool,
         #[arg(long)]
@@ -205,10 +205,10 @@ enum Cmd {
         /// Records of the past to change as well: paths or "dated".
         #[arg(long, value_delimiter = ',')]
         past: Vec<String>,
-        /// Only the memories on this PC, after another PC changed the name.
+        /// Only the memories on this computer, after another computer changed the name.
         #[arg(long)]
         memory: bool,
-        /// Every other PC has synced, or an older seogo there does not matter: go on.
+        /// Every other computer has synced, or an older seogo there does not matter: go on.
         #[arg(long)]
         old_pcs: bool,
         /// Only count where the old names are left; changes nothing.
@@ -235,7 +235,7 @@ enum Cmd {
         #[arg(long)]
         accept_loss: bool,
     },
-    /// Share with other PCs: commit seogo's changes, pull with rebase, check;
+    /// Share with other computers: commit seogo's changes, pull with rebase, check;
     /// push only with --push after confirmation. Tags are never pushed.
     Sync {
         /// Show what would happen (fetches, but changes nothing else).
@@ -283,7 +283,7 @@ enum Cmd {
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
     },
-    /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
+    /// Set this computer up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
         #[arg(long)]
@@ -294,12 +294,12 @@ enum Cmd {
         /// answer of `seogo setup`). If anything changed since, nothing runs.
         #[arg(long, value_name = "CODE", requires = "apply", conflicts_with = "yes")]
         plan: Option<String>,
-        /// Check again the command steps this PC recorded as set up.
+        /// Check again the command steps this computer recorded as set up.
         #[arg(long)]
         recheck: bool,
-        /// Let an agent program on this PC answer from this workspace, e.g. a
+        /// Let an agent program on this computer answer from this workspace, e.g. a
         /// bot: its tools and a section in its instructions. `none`: no
-        /// connection, and never ask. Remembered on this PC.
+        /// connection, and never ask. Remembered on this computer.
         #[arg(long, value_name = "CLIENT=NAME")]
         connect: Option<String>,
         /// The room of its main chat (needed when there are several).
@@ -336,11 +336,11 @@ enum Cmd {
         /// the answer of node_rename. In each the agent answers once.
         #[arg(long, value_name = "NUMBER", conflicts_with_all = ["open_chat", "open_chats"])]
         tell_chats: Option<String>,
-        /// How the other PCs of this folder see this one, with the version of its seogo ("" = only a number). It is sent
+        /// How the other computers of this folder see this one, with the version of its seogo ("" = only a number). It is sent
         /// with the next `seogo sync`; in a public repository everybody sees it.
         #[arg(long, value_name = "NAME")]
         pc_name: Option<String>,
-        /// Every so many minutes (5 to 1440) the server of this folder puts what other PCs pushed into it, without
+        /// Every so many minutes (5 to 1440) the server of this folder puts what other computers pushed into it, without
         /// asking. `off`: it does not.
         #[arg(long, value_name = "MINUTES|off")]
         receive: Option<String>,
@@ -348,7 +348,7 @@ enum Cmd {
         /// computer whose disk is often slow. `off`: it answers when the files are written (the default). Only on this computer.
         #[arg(long, value_name = "on|off")]
         answer_first: Option<String>,
-        /// The people of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
+        /// The personas of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
         /// the room that is chosen there. It is turned on there by a person. `none`: no panel, and never ask.
         #[arg(long, value_name = "NAME")]
         panel: Option<String>,
@@ -362,7 +362,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Check this PC against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
+    /// Check this computer against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
     Doctor {
         /// `text` says it in plain words: what can be fixed, what a person should look at, and how much is good. Default: json, with --fix text.
         #[arg(long, value_parser = ["json", "text"])]
@@ -377,19 +377,19 @@ enum Cmd {
         #[arg(long, requires = "fix", value_name = "CODE")]
         plan: Option<String>,
     },
-    /// Copy excluded files to and from the per-PC mirror folder (never deletes).
+    /// Copy excluded files to and from the per-computer mirror folder (never deletes).
     Mirror {
         /// Read every file that both sides have. Without it a file with the same size and time counts as the same.
         #[arg(long)]
         compare: bool,
         #[arg(long)]
         dry_run: bool,
-        /// Whether this PC may copy private memory to its mirror folder. Copies nothing by itself.
+        /// Whether this computer may copy private memory to its mirror folder. Copies nothing by itself.
         #[arg(long, value_parser = ["yes", "no"], conflicts_with_all = ["compare", "dry_run"])]
         private: Option<String>,
     },
-    /// Begin: make a folder for a team, or join one that is there (a clone), and set this PC up for it. Asks what the options
-    /// do not answer, and shows what it does on this PC before it does it.
+    /// Begin: make a folder for a team, or join one that is there (a clone), and set this computer up for it. Asks what the options
+    /// do not answer, and shows what it does on this computer before it does it.
     Init {
         /// The folder; it is made when it is not there. Without it: this one.
         dir: Option<PathBuf>,
@@ -399,17 +399,17 @@ enum Cmd {
         /// With personas, who is in the first room: Seorangi, Bori and Dduktak (all), only Seorangi (one), or nobody and no room (no). yes is the same as all.
         #[arg(long, value_parser = ["all", "one", "no", "yes"])]
         starter: Option<String>,
-        /// Language of the first person.
+        /// Language of the first persona.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::languages()))]
         lang: Option<String>,
         /// Who may write: nobody, agents memories only, or everything.
         #[arg(long, value_parser = ["read-only", "memory", "full"])]
         access: Option<String>,
-        /// Asked something about themselves that is not written down, people decide and remember it, ask you, or say that they do
+        /// Asked something about themselves that is not written down, personas decide and remember it, ask you, or say that they do
         /// not know. For real people: unknown.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
         personal: Option<String>,
-        /// What world the people live in, the background everybody shares: company, school, village, kingdom or
+        /// What world the personas live in, the background everybody shares: company, school, village, kingdom or
         /// ship from the list, or your own, e.g. "a small bakery" ("" = none).
         #[arg(long)]
         world: Option<String>,
@@ -422,10 +422,10 @@ enum Cmd {
         /// Who you are in that world.
         #[arg(long)]
         user: Option<String>,
-        /// What people call you.
+        /// What the personas call you.
         #[arg(long)]
         call: Option<String>,
-        /// What you say about health, money and family: written down on this PC only, outside git.
+        /// What you say about health, money and family: written down on this computer only, outside git.
         #[arg(long, value_parser = ["yes", "no"])]
         private: Option<String>,
         /// Rooms that may write, comma-separated ("" = none); each needs its token.
@@ -440,7 +440,7 @@ enum Cmd {
         /// Port of the HTTP server.
         #[arg(long, value_parser = clap::value_parser!(u16))]
         port: Option<u16>,
-        /// A pack (a folder, a zip or an address on GitHub) with people, rooms and a world for the new folder. The first
+        /// A pack (a folder, a zip or an address on GitHub) with personas, rooms and a world for the new folder. The first
         /// call only shows what is in it and gives a code; at a terminal it asks.
         #[arg(long, value_name = "FOLDER|ZIP|URL", conflicts_with_all = ["preset", "world", "world_name", "world_facts"])]
         pack: Option<PathBuf>,
@@ -450,7 +450,7 @@ enum Cmd {
         #[arg(long, value_name = "CODE", requires = "pack")]
         pack_code: Option<String>,
     },
-    /// Put another version of seogo on this PC and restart its servers with it, one at a time. Shows what it does and asks
+    /// Put another version of seogo on this computer and restart its servers with it, one at a time. Shows what it does and asks
     /// first; when a server does not start, everything goes back. Also goes on with an update that was cut off.
     Update {
         /// This version, e.g. 0.5.1 (without it: the newest).
@@ -478,7 +478,7 @@ enum Cmd {
         #[arg(long, hide = true, requires = "log")]
         between: bool,
     },
-    /// Packs: a made-up world, its people and its rooms, for others to put into their own folder.
+    /// Packs: a made-up world, its personas and its rooms, for others to put into their own folder.
     /// (`seogo export` and `seogo import` move memories.)
     Pack {
         #[command(subcommand)]
@@ -491,7 +491,7 @@ enum Cmd {
     /// memories are only counted; --private puts them into a file of their own, which needs a yes:
     /// the first call gives a code, and the same command with --confirm <code> makes both files.
     Backup {
-        /// Only these people, by number or name, with their memories.
+        /// Only these personas, by number or name, with their memories.
         #[arg(long, value_delimiter = ',', value_name = "WHO")]
         people: Vec<String>,
         /// Only these rooms, with who is in them.
@@ -517,7 +517,7 @@ enum Cmd {
         #[arg(long, value_name = "CODE")]
         confirm: Option<String>,
     },
-    /// Put a backup back: with --into as a new folder, with --people single people into this folder,
+    /// Put a backup back: with --into as a new folder, with --people single personas into this folder,
     /// and a file of private memories into this folder.
     ///
     /// The first call changes nothing: it shows what would come back, asks for what is open, and gives
@@ -530,7 +530,7 @@ enum Cmd {
         /// The new folder. No command of its .seogo/setup.toml runs by itself.
         #[arg(long, value_name = "NEW FOLDER", conflicts_with_all = ["people", "back", "take"])]
         into: Option<PathBuf>,
-        /// People of the backup who come back into this folder, by number or name.
+        /// Personas of the backup who come back into this folder, by number or name.
         #[arg(long, value_delimiter = ',', value_name = "WHO")]
         people: Vec<String>,
         /// Whether somebody who left since comes back to work.
@@ -560,7 +560,7 @@ enum Cmd {
         #[arg(long)]
         side: Option<u32>,
     },
-    /// What the panel of people beside the chats asks and does (`seogo setup --panel`). Prints JSON.
+    /// What the panel of personas beside the chats asks and does (`seogo setup --panel`). Prints JSON.
     Panel {
         #[command(subcommand)]
         cmd: PanelCmd,
@@ -597,7 +597,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum PackCmd {
-    /// Make a pack out of people, rooms and the world of this folder, for others. (For yourself, with
+    /// Make a pack out of personas, rooms and the world of this folder, for others. (For yourself, with
     /// memories: `seogo backup`.)
     ///
     /// The first call makes nothing: it shows what would be in the pack and what a person should look
@@ -614,7 +614,7 @@ enum PackCmd {
         #[arg(long, value_name = "FILE")]
         text: Option<PathBuf>,
     },
-    /// Take the people, the rooms and the world of a pack into this folder, or with --into make a
+    /// Take the personas, the rooms and the world of a pack into this folder, or with --into make a
     /// new folder of them. (For memories of another program: `seogo import`.)
     ///
     /// The first call changes nothing: it shows what would come in and what a person should look at,
@@ -636,7 +636,7 @@ enum PackCmd {
         /// The code of the call before, after a person said yes.
         #[arg(long, value_name = "CODE")]
         confirm: Option<String>,
-        /// For a new folder: the language of the first person and the rules (default: that of the pack).
+        /// For a new folder: the language of the first persona and the rules (default: that of the pack).
         #[arg(long, requires = "into")]
         lang: Option<String>,
         /// For a new folder: who may write, read-only, memory or full (default: full).
@@ -651,7 +651,7 @@ enum PackCmd {
 /// What is in a new pack.
 #[derive(clap::Args)]
 struct PackExport {
-    /// Only these people, by number or name, and the world (default: everybody who works, the rooms and the world).
+    /// Only these personas, by number or name, and the world (default: everybody who works, the rooms and the world).
     #[arg(long, value_delimiter = ',', value_name = "WHO")]
     people: Vec<String>,
     /// Only these rooms, with who is in them (or with --people), and the world.
@@ -665,7 +665,7 @@ struct PackExport {
     /// Pictures beside portraits and references, and every photo: ids of `resource_list`.
     #[arg(long, value_delimiter = ',', value_name = "ID")]
     photos: Vec<String>,
-    /// Leave out: a person, room:<room>, fact:<id> or picture:<id>.
+    /// Leave out: a persona, room:<room>, fact:<id> or picture:<id>.
     #[arg(long, value_delimiter = ',', value_name = "WHAT")]
     without: Vec<String>,
     /// A value that is missing or another one: <what>.<field>=<value>, for example sora.role=Baker,
@@ -676,7 +676,7 @@ struct PackExport {
     /// profile, notes, name, role, emoji, voice or purpose. Remembered in .seogo/pack-map.toml.
     #[arg(long, value_delimiter = ',', value_name = "PART=NAME")]
     map: Vec<String>,
-    /// What people call the pack (default: its world, or its one person).
+    /// What people call the pack (default: its world, or its one persona).
     #[arg(long)]
     name: Option<String>,
     /// Its short name for files and programs, the same in every version (default: made of the name).
@@ -713,7 +713,7 @@ struct PackExport {
 /// What the user chose about a pack.
 #[derive(clap::Args)]
 struct PackChoice {
-    /// Keys of people who stay out, and of rooms as room:<key>.
+    /// Keys of personas who stay out, and of rooms as room:<key>.
     #[arg(long, value_delimiter = ',', value_name = "KEY")]
     without: Vec<String>,
     /// Another name, or a value that is missing: <key>.<field>=<value>, for example
@@ -724,9 +724,9 @@ struct PackChoice {
 
 #[derive(Subcommand)]
 enum PanelCmd {
-    /// The people who work now, the rooms, and how many chats each room has.
+    /// The personas who work now, the rooms, and how many chats each room has.
     Show,
-    /// The pictures of these people, as far as they fit into one answer.
+    /// The pictures of these personas, as far as they fit into one answer.
     Faces {
         #[arg(long = "id", required = true, value_name = "ID")]
         ids: Vec<String>,
@@ -747,7 +747,7 @@ enum PanelCmd {
     /// Open the page of the agent program where a person turns the panel on. When it is on
     /// already, show the panel.
     Settings,
-    /// Give the connected bot the portrait of the first person of its home room: opens the chat of
+    /// Give the connected bot the portrait of the first persona of its home room: opens the chat of
     /// the bot and says what you select there. Without a terminal it opens nothing and prints JSON.
     BotPicture,
 }
@@ -1969,7 +1969,9 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions,
     if !person {
         println!("Next:");
         go_there.iter().for_each(|c| println!("  {c}"));
-        println!("  seogo setup      shows what it would do on this PC. Show that to the person who owns it; its last lines say how to go on after a yes");
+        println!(
+            "  seogo setup      shows what it would do on this computer. Show that to the person who owns it; its last lines say how to go on after a yes"
+        );
         return Ok(0);
     }
     println!("\n{}", say.init("this_pc"));

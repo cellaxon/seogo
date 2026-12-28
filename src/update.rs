@@ -561,7 +561,7 @@ impl Plan {
             line(format!("  not running     {}: it is not started", i.server.title()));
         }
         others_text(&self.others).into_iter().for_each(&mut line);
-        line("  folders without a server on this PC are not in this list".into());
+        line("  folders without a server on this computer are not in this list".into());
         if self.restarts().count() > 0 {
             line(match &self.had {
                 Some(p) if reads_later_state(p) => {
@@ -631,7 +631,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         let from = r.from.as_ref().map_or("?", |p| p.version.as_str());
         eprintln!("The update from seogo {from} to {} was cut off. This is what is left:", r.to.version);
     } else if confirm.is_some() {
-        eprintln!("Looking at the servers and folders of this PC");
+        eprintln!("Looking at the servers and folders of this computer");
     }
     let m = Manager::here();
     let last = place.read::<Shown>("plan.json");

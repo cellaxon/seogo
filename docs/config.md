@@ -912,7 +912,7 @@ kind = "inline"
 records = [
   { id = "world", name = "Reedwater, a village of glass houses" },
   { id = "user", name = "The user" },
-  { id = "user-private", name = "The user, on this PC only", memory = "private" },
+  { id = "user-private", name = "The user, on this computer only", memory = "private" },
 ]
 ```
 

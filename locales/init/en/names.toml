@@ -12,14 +12,14 @@ voice_line = "Voice"
 notes = "The story, hobbies, work and examples of the voice. When asked, or when an answer needs it."
 # asked by `seogo init`; the three words are the answers
 personal = """
-You ask a person something about themselves that is not written down (where they live, what they like to eat). What should they do?
-  invent  : decide on something that fits their profile, answer, and remember it (for made-up people)
+You ask a persona something about themselves that is not written down (where they live, what they like to eat). What should they do?
+  invent  : decide on something that fits their profile, answer, and remember it (for made-up personas)
   ask     : ask you before anything is decided
   unknown : say that they do not know
-Are your people real? Then choose unknown: nothing about a real person may be made up."""
+Are your personas real people? Then choose unknown: nothing about a real person may be made up."""
 # asked by `seogo init`, each may be left empty; the answers are written down as they are
 world = """
-What world do your people live in? The world is the background everybody shares.
+What world do your personas live in? The world is the background everybody shares.
 Choose a number or write your own, e.g. a small bakery, a country of floating islands. Enter: skip."""
 # the line after the worlds to choose from, and what is asked then
 own_pack = "From a pack that I have"
@@ -35,10 +35,10 @@ Who shall be in the first room, with its rules?
   one : only Seorangi
   no  : nobody"""
 # asked by `seogo init`, yes or no
-private = "Health, money, family matters: shall what you say about them be written down on this PC only, outside git?"
+private = "Health, money, family matters: shall what you say about them be written down on this computer only, outside git?"
 # asked before these: the rest in the first conversation, or here
 later = """
-The rest (the world your people live in, who you are, what they do about details nobody wrote down, what stays on this PC): when?
+The rest (the world your personas live in, who you are, what they do about details nobody wrote down, what stays on this computer): when?
   later : in your first conversation, with {name}
   now   : here"""
 # what the world is and its name together, for the configuration and the rule
@@ -52,7 +52,7 @@ called_only = "- Who answers: whoever is called. When nobody is called, the one 
 # the names in the configuration
 world_default = "World"
 user_default = "User"
-private_default = "User, on this PC only"
+private_default = "User, on this computer only"
 # how the answers are written down, one memory each
 world_memory = "This world: {world}"
 user_memory = "The user's part in this world: {user}"

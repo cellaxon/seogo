@@ -309,20 +309,20 @@ fn init_asks_about_personal_details() {
     {
         let d = tempfile::tempdir().unwrap();
         let out = init_with_options(d.path(), &open, typed).unwrap();
-        assert!(out.contains("made-up people") && rule(d.path()).contains(heading), "{typed:?}: {out}");
+        assert!(out.contains("made-up personas") && rule(d.path()).contains(heading), "{typed:?}: {out}");
     }
     // left for the first conversation, which is also what Enter chooses
     for typed in ["later\n", "\n", ""] {
         let d = tempfile::tempdir().unwrap();
         let out = init_with_options(d.path(), &open, typed).unwrap();
-        assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{typed:?}: {out}");
+        assert!(!out.contains("made-up personas") && rule(d.path()).contains("Make nothing up"), "{typed:?}: {out}");
     }
     let d = tempfile::tempdir().unwrap();
     let closed = server::InitOptions { access: some("read-only"), personal: None, ..starter("en") };
     let e = init_with_options(d.path(), &server::InitOptions { personal: some("invent"), ..closed.clone() }, "").unwrap_err();
     assert!(e.contains("another one next time") && files(d.path()).is_empty(), "{e}");
     let out = init_with_options(d.path(), &closed, "").unwrap();
-    assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{out}");
+    assert!(!out.contains("made-up personas") && rule(d.path()).contains("Make nothing up"), "{out}");
 }
 
 /// The texts of the memories of one owner.
@@ -765,7 +765,7 @@ fn init_leaves_people_alone_who_are_there() {
     assert!(e.contains("without people"), "{e}");
     assert_eq!(files(d.path()), ["people/ada/PROFILE.md"]);
     let out = init_with_options(d.path(), &server::InitOptions::default(), "personas\nread-only\n47999\n").unwrap();
-    assert!(out.contains("No first person is put in") && !d.path().join("people.jsonl").exists(), "{out}");
+    assert!(out.contains("No first persona is put in") && !d.path().join("people.jsonl").exists(), "{out}");
 }
 
 /// Writing is on only when somebody said so, not because the input was over.
@@ -933,8 +933,8 @@ fn init_at_a_terminal_asks_before_it_changes_the_pc() {
     p.stdin.take().unwrap().write_all("\n".repeat(30).as_bytes()).unwrap();
     let o = p.wait_with_output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(o.status.success() && out.contains("Now this PC") && out.contains("[y/N]"), "{out}");
-    assert!(out.contains("Nothing was done on this PC") && out.contains("seogo setup --apply"), "{out}");
+    assert!(o.status.success() && out.contains("Now this computer") && out.contains("[y/N]"), "{out}");
+    assert!(out.contains("Nothing was done on this computer") && out.contains("seogo setup --apply"), "{out}");
     assert!(d.path().join("my-team/seogo.toml").is_file() && !d.path().join("pc/workspaces").exists());
 }
 

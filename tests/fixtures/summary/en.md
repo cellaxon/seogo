@@ -1,13 +1,13 @@
 **seogo summary: 2026-01-05**
 
-Times are UTC+9. Only what was written on this PC is counted.
+Times are UTC+9. Only what was written on this computer is counted.
 
 **To look at: 16**
 
 There may be more. Not known: memory, failed commits and syncs.
 
 - 01-05 23:30: the commit failed: `git read-tree 1a2b3c: stopped after 120s`. 2 times, the last at 01-05 23:50. It has not worked since.
-- Answered writes that should be in the files by now: 3, the oldest since 01-05 22:00. Nothing is lost: they are in a log on this PC. `seogo doctor` says what is in the way.
+- Answered writes that should be in the files by now: 3, the oldest since 01-05 22:00. Nothing is lost: they are in a log on this computer. `seogo doctor` says what is in the way.
 - Answered writes that are not in the files, because someone else changed the same lines: 1. Their text is kept. `seogo call write_resolve` shows and settles them.
 - Left out of the commits, probably by mistake: `wiki/log.md`. seogo writes this file itself. Look at its changes.
 - Files left out of the commits, because they were changed outside seogo: 1.
@@ -15,13 +15,13 @@ There may be more. Not known: memory, failed commits and syncs.
 - The mirror of the files that are not in git is not complete, last run 01-05 23:50: `1 file(s) were left`. Commits and pushes are not affected; `seogo mirror` runs it again and names the files.
 - Files that differ here and in the mirror: 2. None is overwritten; `seogo mirror` names them.
 - Files waiting for a commit for more than a day: 21, the oldest since 01-04 12:00.
-- Commits that are only on this PC: 7.
+- Commits that are only on this computer: 7.
 - The check of the folder found errors: 4. `wiki/a.md: no title`, `wiki/b.md: no title`, `wiki/c.md: no title`, and 1 more.
 - The check of the folder has warnings: 1. `wiki/d.md is long`.
-- This PC has no token for the seogo server.
-- Rooms without a token on this PC: 2.
-- Memory entries that wait on this PC and are not saved: 3.
-- The seogo server does not start by itself on this PC.
+- This computer has no token for the seogo server.
+- Rooms without a token on this computer: 2.
+- Memory entries that wait on this computer and are not saved: 3.
+- The seogo server does not start by itself on this computer.
 
 **Writes: 47**
 
@@ -36,7 +36,7 @@ There may be more. Not known: memory, failed commits and syncs.
   - Changed: `wiki/plan.md` (4)
   - Moved: `wiki/old.md` → `wiki/new.md`
 - Memory: owners 12, entries added 38, changed 0, archived 1
-- Commits by seogo, with those of other PCs: 2 (01-05 13:21, 01-05 15:44)
+- Commits by seogo, with those of other computers: 2 (01-05 13:21, 01-05 15:44)
 - Not committed now: files 21, writes 40
 - Not pushed now: commits 7, last push 01-03 23:34
 - **Left out of the commits: 2**

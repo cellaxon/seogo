@@ -9,7 +9,7 @@
 # there and logged in, who built it, and installs the binary into --dir (default:
 # $SEOGO_INSTALL_DIR or ~/.local/bin).
 # When a seogo is installed there already, the new one takes over (`seogo update`):
-# it shows what it does, asks, and restarts the servers of this PC. Without a
+# it shows what it does, asks, and restarts the servers of this computer. Without a
 # terminal it installs nothing, prints the plan and the command that carries it out,
 # and ends with 3. --program-only replaces the program and nothing else.
 # An older version than the installed one is refused where the servers would not be
@@ -123,7 +123,7 @@ else
   has="$("$dir/seogo" --version 2>/dev/null || true)"; has="${has#seogo }"
   gets="$("$fresh" --version)"; gets="${gets#seogo }"
   if [ -z "$older" ] && [ -n "$has" ] && lower "$gets" "$has"; then
-    echo "seogo: seogo $has is installed, and this is the older $gets: nothing was installed. The servers of this PC would get it at their next start," >&2
+    echo "seogo: seogo $has is installed, and this is the older $gets: nothing was installed. The servers of this computer would get it at their next start," >&2
     echo "  whether or not it can read their folders. To go back: \"$dir/seogo\" update --back, or see" >&2
     echo "  https://github.com/cellaxon/seogo/blob/main/docs/release-checklist.md#3-go-back. To install it all the same: --older" >&2
     exit 1
@@ -149,4 +149,4 @@ case ":$PATH:" in
     echo "seogo: programs that were open before, like Orca, know seogo after a restart; until then its full path works there: \"$dir/seogo\"" ;;
 esac
 [ "$os" != Darwin ] || echo "seogo: note: the macOS build is not tested; please report what fails"
-[ -n "$here" ] || echo "next: seogo init my-team      makes a folder for your team and sets this PC up for it"
+[ -n "$here" ] || echo "next: seogo init my-team      makes a folder for your team and sets this computer up for it"
