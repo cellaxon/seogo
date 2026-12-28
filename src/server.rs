@@ -517,7 +517,7 @@ impl Seogo {
             return ok(crate::saver::for_agent(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root))));
         }
         crate::accept::begin().map_err(fail)?;
-        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, false, None)))
+        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, crate::saver::PATIENCE, false, None)))
     }
 
     #[tool(
@@ -1438,8 +1438,10 @@ impl ServerHandler for Seogo {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let (asked, mut found) = (crate::room_news::asked(&request), None);
+        // (one that a client started for itself looks at the files, with `--direct` too)
+        let alone = context.extensions.get::<axum::http::request::Parts>().is_none();
         let r = self.call_and_log(request, context, &mut found).await?;
-        Ok(self.rooms.with(&self.ws, self.forward.is_some(), asked, found, r).await)
+        Ok(self.rooms.with(&self.ws, alone, asked, found, r).await)
     }
 
     async fn list_tools(

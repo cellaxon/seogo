@@ -695,7 +695,11 @@ fn enter_takes_the_language_of_the_folder_and_the_first_room() {
     add_room(&fx, "02", "Second");
     let rooms: Vec<_> = fx.ws.snapshot().unwrap().graph.of_type("room").map(|(_, n)| n.docs[0].path.clone()).collect();
     for r in rooms {
-        std::fs::write(fx.ws.root.join(r), "# \u{BC29}\n\u{C6B0}\u{B9AC}\u{AC00} \u{D568}\u{AED8} \u{C77C}\u{D558}\u{B294} \u{BC29}\u{C785}\u{B2C8}\u{B2E4}.\n").unwrap();
+        std::fs::write(
+            fx.ws.root.join(r),
+            "# \u{BC29}\n\u{C6B0}\u{B9AC}\u{AC00} \u{D568}\u{AED8} \u{C77C}\u{D558}\u{B294} \u{BC29}\u{C785}\u{B2C8}\u{B2E4}.\n",
+        )
+        .unwrap();
     }
     let run = |argv: &[String], _| fx.client.answer(argv);
     let host = on(fx.client.home.clone(), &run);

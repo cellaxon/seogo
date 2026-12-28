@@ -3,7 +3,7 @@
 
 use super::draft::{Draft, Group, Text, groups, is_record, lists_of, whole};
 use super::lost::audited;
-use super::{BATCH, FAILURES, INDEX_LOCKED, LOCK_WAIT, LOOK, MOST_PAUSE, Msg, Outside, Saver, State, Trouble, UNLOCK, lock};
+use super::{BATCH, FAILURES, INDEX_LOCKED, LOCK_WAIT, LOOK, MOST_PAUSE, Msg, Outside, Saver, State, Trouble, UNLOCK, caught, lock};
 use crate::accept_log::{Accept, Entry, FileOp};
 use crate::store::Workspace;
 use crate::txn::{self, fault};
@@ -26,7 +26,9 @@ impl Saver {
                 Some(wait) if !wait.is_zero() => s = self.changed.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner()).0,
                 Some(_) => {
                     drop(s);
-                    self.round(ws);
+                    if let Err(e) = caught(|| self.round(ws)) {
+                        self.trouble(&[], e, false);
+                    }
                     // a server that accepts nothing leaves no mark behind
                     if !self.accepting()
                         && let Err(e) = self.unmark(ws)
@@ -331,8 +333,13 @@ impl Saver {
         Ok(audited(&text, &ops))
     }
 
-    /// Save these writes in one transaction; `saved` are in the files already.
+    /// [`Saver::save_these`]. A panic is a failure of these writes alone, and the others are saved.
     fn save(&self, ws: &Workspace, batch: &[Group], saved: &HashSet<String>) -> Result<(), Failed> {
+        caught(|| self.save_these(ws, batch, saved)).unwrap_or_else(|e| Err(Failed::These(e)))
+    }
+
+    /// Save these writes in one transaction; `saved` are in the files already.
+    fn save_these(&self, ws: &Workspace, batch: &[Group], saved: &HashSet<String>) -> Result<(), Failed> {
         let root = &ws.root;
         fault::run("save_begin");
         let (_held, cfg) = self.enter(ws, true)?;

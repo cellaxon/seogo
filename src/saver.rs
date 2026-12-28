@@ -88,6 +88,8 @@ const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
 const UNLOCK: &str = "; seogo saves when that file is gone. If no git runs any more, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete that file, put those files back, start the servers again. If not: delete that file";
 /// What an answer says instead.
 const TELL: &str = "tell a person: `seogo flush` says what to do";
+/// How the error of a panic in one of the threads begins ([`caught`]).
+const BROKEN: &str = "internal error in seogo";
 /// So many failures one after another, and files no longer count as getting on.
 const FAILURES: usize = 5;
 /// Saving that is held up for longer than this is reported.
@@ -217,6 +219,11 @@ impl Trouble {
 
     fn failing(&self) -> bool {
         !self.git || self.long()
+    }
+
+    /// It does not look as if it passed by itself.
+    fn often(&self) -> bool {
+        !self.git && (self.tries >= 3 || self.error.starts_with(BROKEN))
     }
 }
 
@@ -446,7 +453,7 @@ impl Saver {
                         if n == 0 {
                             return;
                         }
-                        ws.index(n);
+                        let _ = caught(|| ws.index(n));
                         s.changed.notify_all();
                     }
                 }),
@@ -566,7 +573,7 @@ impl Saver {
     /// Whether saving fails, for the answer of a write.
     pub fn warning(&self) -> Option<String> {
         let s = self.state();
-        let old = s.trouble.values().any(|t| t.long() || !t.git && t.tries >= 3);
+        let old = s.trouble.values().any(|t| t.long() || t.often());
         old.then(|| format!("{} answered write(s) cannot be put into the files yet: {}. They are safe; {TELL}", s.queue.len(), s.reason()))
     }
 
@@ -597,34 +604,49 @@ impl Saver {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            if log.is_none() {
-                log = self.reopen(ws);
-            }
-            let (mut writes, mut stop) = (Vec::new(), false);
-            for m in first.into_iter().chain(inbox.try_iter()) {
-                match m {
-                    Msg::Accept { from, write, rest, gate, reply } => match self.order(from, &write, rest, gate, log.is_some()) {
-                        Ok(n) => writes.push((n, write, reply)),
-                        Err(no) => _ = reply.send(Err(no)),
-                    },
-                    Msg::Note { entry, reply } => {
-                        // it speaks of writes answered long ago: those of this turn are not among them
-                        let r = append(&mut log, &[entry]);
-                        let _ = reply.send(r.map_err(|e| self.failed(&mut log, e)));
-                    }
-                    Msg::Sweep => {
-                        if let Some(Err(e)) = log.as_mut().map(Log::sweep) {
-                            eprintln!("seogo: accept log: {e}");
-                        }
-                    }
-                    Msg::Stop => stop = true,
+            let mut stop = matches!(first, Some(Msg::Stop));
+            let r = caught(|| self.turn(ws, &mut log, first, inbox, &mut stop));
+            if let Err(e) = r {
+                // whoever sent one of these hears that the outcome is not known. The log is
+                // read again, which finds out
+                {
+                    let mut s = self.state();
+                    s.shown = s.given;
                 }
+                self.failed(&mut log, Refused::Unknown(e));
             }
-            self.put(ws, &mut log, writes);
             if stop {
                 return;
             }
         }
+    }
+
+    /// What came in, in one go.
+    fn turn(&self, ws: &Workspace, log: &mut Option<Log>, first: Option<Msg>, inbox: &Receiver<Msg>, stop: &mut bool) {
+        if log.is_none() {
+            *log = self.reopen(ws);
+        }
+        let mut writes = Vec::new();
+        for m in first.into_iter().chain(inbox.try_iter()) {
+            match m {
+                Msg::Accept { from, write, rest, gate, reply } => match self.order(from, &write, rest, gate, log.is_some()) {
+                    Ok(n) => writes.push((n, write, reply)),
+                    Err(no) => _ = reply.send(Err(no)),
+                },
+                Msg::Note { entry, reply } => {
+                    // it speaks of writes answered long ago: those of this turn are not among them
+                    let r = append(log, &[entry]);
+                    let _ = reply.send(r.map_err(|e| self.failed(log, e)));
+                }
+                Msg::Sweep => {
+                    if let Some(Err(e)) = log.as_mut().map(Log::sweep) {
+                        eprintln!("seogo: accept log: {e}");
+                    }
+                }
+                Msg::Stop => *stop = true,
+            }
+        }
+        self.put(ws, log, writes);
     }
 
     /// Give a write its place, if it can be accepted.
@@ -785,7 +807,8 @@ impl Saver {
             s.trouble.values_mut().for_each(|t| (t.tries, t.next) = (0, begun));
         }
         self.changed.notify_all();
-        let left = |s: &State| s.queue.range(..=upto).count();
+        // also one that has its place and is just on its way into the log
+        let left = |s: &State| s.queue.range(..=upto).count() + upto.min(s.given).saturating_sub(s.shown) as usize;
         let all = left(&s);
         let mut now = all;
         let mut going = false;
@@ -923,7 +946,7 @@ impl Saver {
             "damaged"
         } else if long(failing, 3600) || (s.full() && !s.trouble.is_empty()) {
             "stuck"
-        } else if long(failing, 60) || s.trouble.values().any(|t| !t.git && t.tries >= 3) || s.log_error.is_some() {
+        } else if long(failing, 60) || s.trouble.values().any(Trouble::often) || s.log_error.is_some() {
             "failing"
         } else if conflicts > 0 {
             "conflict"
@@ -965,6 +988,15 @@ impl State {
 
 fn append(log: &mut Option<Log>, entries: &[Entry]) -> Result<(), Refused> {
     log.as_mut().map_or_else(|| Err(Refused::Clean("the log of accepted writes is closed".into())), |l| l.append(entries))
+}
+
+/// A panic is a bug, but the threads go on after it: nobody else saves what was answered. Where it
+/// was is in the log of the server by then.
+fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| {
+        let what = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|t| t.to_string()));
+        format!("{BROKEN} ({}). Its log says where. Restart the server when this does not pass", what.as_deref().unwrap_or("a panic"))
+    })
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

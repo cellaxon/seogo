@@ -236,6 +236,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
   again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
   name of the lock; what to do is in `seogo flush`, `/health` and (a lock older than 10 minutes) `seogo doctor`, not in the answer to an agent, also not in that of `workspace_flush`. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
+- **An error inside seogo while it saves** (a bug) is a failure like others: all other writes are saved, it is tried again, and the answer of
+  the next write (`storage_warning`), `/health` and `seogo doctor` say it at once. The log of the server says where it was.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
 - **While another process has the writer lock** (`seogo sync` while it puts the commits together and checks them), writes are

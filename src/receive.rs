@@ -462,7 +462,9 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
         txn::fault::run("receive_copy");
         let next = match clock.within(|| prepare(ws, &here, &there))? {
             Got::Ready(n) => n,
-            Got::Conflict(files, e) if files.is_empty() => return refuse(format!("git could not put the commits of this computer on top of those of {up} ({e})")),
+            Got::Conflict(files, e) if files.is_empty() => {
+                return refuse(format!("git could not put the commits of this computer on top of those of {up} ({e})"));
+            }
             Got::Conflict(files, _) => {
                 return Err(lasts(format!(
                     "commits of {up} and of this computer change the same lines of {}; `git pull --rebase` by hand, then settle them",

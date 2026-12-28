@@ -435,7 +435,7 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
         let stop = c.args.get("stop") == Some(&json!(true));
         // a part of it: the command says how far it is, and asks for the next
         let part = (c.args.get("part") == Some(&json!(true))).then(|| crate::saver::Further::of(&c.args));
-        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop, part)).await {
+        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, crate::saver::PATIENCE, stop, part)).await {
             Ok(v) => axum::Json(json!({"seogo": crate::util::version(), "is_error": false, "text": v.to_string()})).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         };

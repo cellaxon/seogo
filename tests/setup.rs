@@ -1112,6 +1112,19 @@ fn seogow_runs_seogo_and_passes_the_exit_code() {
     assert!(!bad.success());
 }
 
+/// What the server says of writes it answered and cannot save is in `seogo doctor`.
+#[test]
+fn doctor_says_that_the_server_cannot_save() {
+    let of = |state: &str| setup::writes_report(&serde_json::json!({"writes": {"state": state, "last_error": "the reason"}}));
+    for state in ["ok", "waiting", "late", "conflict"] {
+        assert_eq!(of(state), None, "{state}");
+    }
+    for (state, status) in [("starting", "warn"), ("failing", "warn"), ("stuck", "error")] {
+        let i = of(state).unwrap();
+        assert!(i["check"] == "answered writes" && i["status"] == status && i["detail"].as_str().unwrap().ends_with(": the reason"), "{i}");
+    }
+}
+
 /// The `watch` item warns when the server falls behind outside changes or
 /// runs at low priority, also for an older server without the new fields.
 #[test]

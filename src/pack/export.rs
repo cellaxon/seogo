@@ -399,6 +399,9 @@ impl Draft {
 
     /// Facts that git leaves out, though not all memories: somebody may want them private.
     fn left_out_by_git(&mut self, hidden: &Hidden) {
+        if let Some(e) = &hidden.failed {
+            self.notes.push(hidden.unknown(e));
+        }
         for f in self.facts.iter_mut().filter(|f| f["id"].as_str().is_some_and(|id| hidden.chosen(id))) {
             f["git"] = json!("left out");
         }

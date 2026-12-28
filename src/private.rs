@@ -590,7 +590,9 @@ fn note_here(ids: &[String], notes: &mut Vec<String>) {
     let dir = of_this_pc();
     let done = txn::lock_file(&dir.join("purged.lock"), txn::LOCK_TIMEOUT).map_err(|e| e.to_string()).and_then(|_lock| note_gone(&dir, ids));
     if let Err(e) = done {
-        notes.push(format!("this computer could not write down the number for its other folders ({e}): an older backup could bring it back into another folder"));
+        notes.push(format!(
+            "this computer could not write down the number for its other folders ({e}): an older backup could bring it back into another folder"
+        ));
     }
 }
 
@@ -651,7 +653,8 @@ fn family(all: &[MemoryItem], id: &str) -> Vec<MemoryItem> {
 }
 
 /// What a deletion cannot reach.
-const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat in which it was said, other backups of this folder, and copies on other computers";
+const NOT_REACHED: &str =
+    "seogo does not delete what is not its own: the chat in which it was said, other backups of this folder, and copies on other computers";
 
 /// `memory_forget` with `purge`: delete an entry of a private owner, its older texts
 /// and every copy seogo made. Without the right code it only says what would go.

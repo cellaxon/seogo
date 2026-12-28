@@ -213,11 +213,15 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
                     Some((st, at)) if s.step == "autostart" && matches!(st.as_str(), "ok" | "done") && !is_there(ws, &s) => item(
                         "autostart",
                         "warn",
-                        format!("set up on this computer {at}, but the task is not there any more; `seogo doctor --fix` or `seogo setup --apply` makes it again"),
+                        format!(
+                            "set up on this computer {at}, but the task is not there any more; `seogo doctor --fix` or `seogo setup --apply` makes it again"
+                        ),
                     ),
                     Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this computer {at}; not re-run)")),
                     Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this computer")),
-                    _ if s.optional => item(&s.step, "info", "not confirmed on this computer; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
+                    _ if s.optional => {
+                        item(&s.step, "info", "not confirmed on this computer; `seogo setup` shows the commands, `seogo setup --apply` runs them")
+                    }
                     _ => item(&s.step, "warn", "not confirmed on this computer; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
                 };
                 items.push(if s.step.starts_with("client ") { coded(i, "client") } else { i });
@@ -632,16 +636,19 @@ pub fn server_items(cfg: &crate::config::Config) -> Vec<Value> {
         return vec![item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"))];
     };
     let v: Value = serde_json::from_str(&body).unwrap_or_default();
-    let mut items = vec![watch_report(&v)];
-    if v["writes"]["state"] == "starting" {
-        let why = v["writes"]["last_error"].as_str().unwrap_or_default();
-        items.push(item(
-            "answered writes",
-            "warn",
-            format!("the server answers writes only when they are in the files, until it has their log; it goes on trying: {why}"),
-        ));
-    }
-    items
+    std::iter::once(watch_report(&v)).chain(writes_report(&v)).collect()
+}
+
+/// The `answered writes` item for a server's /health answer, when it cannot save them, or not accept any yet.
+pub fn writes_report(v: &Value) -> Option<Value> {
+    let why = v["writes"]["last_error"].as_str().unwrap_or_default();
+    let (status, what) = match v["writes"]["state"].as_str() {
+        Some("starting") => ("warn", "the server answers writes only when they are in the files, until it has their log; it goes on trying"),
+        Some("failing") => ("warn", "the server cannot put answered writes into the files. They are safe in its log, and it goes on trying"),
+        Some("stuck") => ("error", "the server cannot put answered writes into the files, for long or for many. They are safe in its log"),
+        _ => return None,
+    };
+    Some(item("answered writes", status, format!("{what}: {why}")))
 }
 
 /// The `watch` item for a server's /health answer.

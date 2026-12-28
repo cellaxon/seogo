@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::connect;
 use crate::saver;
 use crate::store::Workspace;
-pub use doctor::{call_log_item, doctor, doctor_connected, server_items, watch_report};
+pub use doctor::{call_log_item, doctor, doctor_connected, server_items, watch_report, writes_report};
 use doctor::{is_there, lfs_hooked, server_schedule};
 pub use mirror::{allow_private_mirror, mirror, mirror_dir, mirror_in};
 pub(crate) use mirror::{last_mirror, note_mirror};
@@ -513,7 +513,8 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     if let Some(n) = conn.and_then(|c| c.ask.pc_name.as_deref()) {
         crate::pcs::check_name(n)?;
         let now = crate::pcs::name(&ws.root).unwrap_or_default();
-        let what = if n.trim().is_empty() { "the other computers see only a number".into() } else { format!("the other computers see this one as {:?}", n.trim()) };
+        let what =
+            if n.trim().is_empty() { "the other computers see only a number".into() } else { format!("the other computers see this one as {:?}", n.trim()) };
         let detail = format!("{what}, after the next `seogo sync` that sends something. In a public repository everybody sees it");
         act(&mut actions, apply, "PC name", now != n.trim(), detail, &mut || crate::pcs::set_name(&ws.root, n).map(|()| String::new()));
     }

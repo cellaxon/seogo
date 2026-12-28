@@ -955,3 +955,164 @@ fn after_the_kill() {
     // the last thing to be done; a panic above must not look like it
     (1..=count).for_each(|n| println!("saved {n}"));
 }
+
+/// Panics on this thread at a step as long as `on`, each time.
+fn breaks(point: &'static str, on: Arc<AtomicBool>) {
+    fault::on(point, move || {
+        breaks(point, on.clone());
+        if on.load(Ordering::SeqCst) {
+            panic!("made up at {point}");
+        }
+    });
+}
+
+/// A bug in the thread that saves is a failure like others: what was answered waits in the log and is
+/// saved once when it is over, everybody who writes hears of it at once, and the state says it.
+#[test]
+fn a_panic_while_saving_loses_nothing_and_is_said() {
+    common::isolate_state();
+    for point in ["save_look", "save_begin", "save_files"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("0", vec![put("0.md", None, "0")])).unwrap();
+        let on = Arc::new(AtomicBool::new(true));
+        let bug = on.clone();
+        s.when_saved("0", move || breaks(point, bug));
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        assert_eq!((s.warning(), &s.status(root)["state"]), (None, &json!("ok")));
+        for op in ["1", "2"] {
+            s.accept(s.number(), write(op, vec![put(&format!("{op}.md"), None, op), line(op)])).unwrap();
+        }
+        wait_for("the failure", || {
+            let r = s.flush(&ws, Duration::from_secs(1));
+            assert!(r["ok"] == false, "{point}: {r}");
+            r["error"].as_str().unwrap().contains("made up at")
+        });
+        assert!(s.warning().is_some_and(|w| w.contains("internal error in seogo") && w.contains("They are safe")), "{point}: {:?}", s.warning());
+        let v = s.status(root);
+        assert!(v["state"] == "failing" && v["last_error"].as_str().unwrap().contains(point), "{v}");
+        // the log still takes others
+        s.accept(s.number(), write("3", vec![put("3.md", None, "3")])).unwrap();
+        on.store(false, Ordering::SeqCst);
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true, "{point}");
+        assert_eq!((s.warning(), &s.status(root)["state"]), (None, &json!("ok")));
+        let mut all = ops(root);
+        all.sort();
+        assert_eq!((all.join(" "), text(root, LIST).unwrap()), ("0 1 2 3".into(), "1\n2\n".into()), "{point}");
+        s.stop(&ws, PATIENCE);
+        assert!(accept_place::mark(root).unwrap().is_none(), "{point}");
+    }
+}
+
+/// The same in the thread that accepts: whoever sent the write hears that it is not known whether it
+/// counts, and the log says it afterwards.
+#[test]
+fn a_panic_while_accepting_is_not_the_end_of_accepting() {
+    common::isolate_state();
+    // before it is in the log, and after
+    for (point, counts) in [("", false), ("log_synced", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+        // (asked on the thread that accepts)
+        let rest = Box::new(move |_: &str| {
+            if point.is_empty() {
+                panic!("made up");
+            }
+            fault::on(point, || panic!("made up"));
+            false
+        });
+        let r = s.accept_with(0, write("2", vec![put("2.md", None, "2")]), Some(rest));
+        assert!(matches!(r, Err(No::Unknown(_))), "{point}: {r:?}");
+        // the next ones are accepted as soon as the log was read again
+        wait_for("the log", || s.accept(s.number(), write("3", vec![put("3.md", None, "3")])).is_ok());
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        assert_eq!((text(root, "1.md").is_some(), text(root, "2.md").is_some(), text(root, "3.md").is_some()), (true, counts, true), "{point}");
+        s.stop(&ws, PATIENCE);
+        assert!(accept_place::mark(root).unwrap().is_none(), "{point}");
+    }
+}
+
+/// `seogo flush --stop` while a write is on its way into the log: that one is saved too, before it is
+/// said that nothing waits.
+#[test]
+fn stopping_waits_for_a_write_that_is_being_accepted() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("1.md", None, "1")])).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let ((at, there), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+    let hold = std::sync::Mutex::new(Some((at, wait)));
+    let rest = Box::new(move |_: &str| {
+        let (at, wait) = hold.lock().unwrap().take().unwrap();
+        fault::on("log_synced", move || {
+            at.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        false
+    });
+    let (saver, ws) = (&s, &ws);
+    // (`go` ends with this, so that a failure does not wait for ever)
+    std::thread::scope(move |t| {
+        let sent = t.spawn(move || saver.accept_with(0, write("2", vec![put("2.md", None, "2")]), Some(rest)));
+        there.recv().unwrap();
+        let stop = t.spawn(move || saver::flush_command(ws, true, false).unwrap());
+        wait_for("the end of accepting", || !saver.accepting());
+        // time to answer too early
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished(), "a write is on its way");
+        go.send(()).unwrap();
+        sent.join().unwrap().unwrap();
+        let r = stop.join().unwrap();
+        assert!(r["ok"] == true && r["saved"] == 1 && text(root, "2.md").is_some(), "{r}");
+    });
+    assert!(accept_place::mark(root).unwrap().is_none());
+    s.stop(ws, PATIENCE);
+}
+
+/// What waits for others only as long as it was told does that also in the process that saves.
+#[test]
+fn whoever_waits_for_what_cannot_be_saved_waits_no_longer_than_it_said() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let ws = workspace(d.path());
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("0", vec![put("0.md", None, "0")])).unwrap();
+    let on = Arc::new(AtomicBool::new(true));
+    let fails = on.clone();
+    s.when_saved("0", move || fails_while(fails, Arc::default()));
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    s.accept(s.number(), write("1", vec![put("1.md", None, "1")])).unwrap();
+    let begun = Instant::now();
+    let r = saver::settle(&ws, Duration::from_millis(500)).unwrap().unwrap();
+    // (7 s before)
+    assert!(r["ok"] == false && begun.elapsed() < Duration::from_secs(5), "{:?} {r}", begun.elapsed());
+    on.store(false, Ordering::SeqCst);
+    s.stop(&ws, PATIENCE);
+}
+
+/// Another process that reads a list while the server saves it sees each line once.
+#[test]
+fn a_list_that_is_saved_while_another_process_reads_it_has_each_line_once() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![line("one")])).unwrap();
+    // (it has a layer of its own, as another process does)
+    let other = open(root);
+    other.snapshot().unwrap();
+    let (s2, ws2) = (s.clone(), ws.clone());
+    fault::on("read_waiting", move || assert_eq!(s2.flush(&ws2, PATIENCE)["ok"], true));
+    let seen = other.read_file(LIST).unwrap().unwrap();
+    assert_eq!(String::from_utf8(seen).unwrap(), "one\n");
+    s.stop(&ws, PATIENCE);
+}
