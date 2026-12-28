@@ -736,6 +736,9 @@ fn a_folder_in_which_nobody_wrote_yet_starts_nobody() {
     assert_eq!(other.look("ws").0, 3, "a clone after setup");
 }
 
+/// A write to a card, without a number.
+const CARD: &str = "{\"id\": \"0001\", \"fields\": {\"role\": \"hello\"}, \"actor\": \"Seorangi\", \"room\": \"Home\"}";
+
 /// The log is gone and one trace of a write is there: as before, that is something to look at. So is a
 /// trace that cannot be read.
 #[test]
@@ -756,7 +759,15 @@ fn a_lost_log_is_something_to_look_at() {
     std::fs::remove_dir_all(&requests).unwrap();
     lost("only the lock of the owner");
     std::fs::remove_dir_all(&locks).unwrap();
+    lost("only what an undo needs");
+    std::fs::remove_dir_all(pc.folder("pc/undo")).unwrap();
     assert_eq!(pc.look("ws").0, 3, "no trace is left");
+    // a write without a number is not remembered as answered, and one of a card takes no lock of an owner
+    pc.ok(&["--workspace", "ws", "call", "node_update", "--json", CARD]);
+    assert!(!requests.exists() && !locks.exists());
+    std::fs::remove_file(d.join(LOG)).unwrap();
+    lost("a card was changed");
+    std::fs::remove_dir_all(pc.folder("pc/undo")).unwrap();
     let state = local.join("commit-state.json");
     std::fs::write(&state, "{\"last_id\": \"01\", \"pending\": {}}").unwrap();
     lost("a commit saw the log");

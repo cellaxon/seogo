@@ -8,7 +8,7 @@
 
 use crate::config::Config;
 use crate::store::Workspace;
-use crate::{accept_place, commit, requests, saver, txn, util};
+use crate::{accept_place, commit, requests, saver, txn, undo, util};
 use std::path::Path;
 
 /// The error says that a trace is there and cannot be read: then it is not known either.
@@ -21,7 +21,8 @@ pub(super) fn wrote(ws: &Workspace, cfg: &Config) -> Result<bool, String> {
         || unfinished(root)?
         || accept_place::had_writes(root, saver::log_folder(root)?.as_deref())?
         || (files && owner_locks(ws)?)
-        || requests::answered(root, &counts)?)
+        || requests::answered(root, &counts)?
+        || undo::wrote(root, &counts)?)
 }
 
 /// The names in a folder; none when it is not there.
