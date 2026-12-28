@@ -334,8 +334,8 @@ enum Cmd {
         /// asking. `off`: it does not.
         #[arg(long, value_name = "MINUTES|off")]
         receive: Option<String>,
-        /// `on`: the server of this folder answers a write when it is safe on this PC, and puts it into the files later: for a
-        /// PC whose disk is often slow. `off`: it answers when the files are written (the default). Only on this PC.
+        /// `on`: the server of this folder answers a write when it is safe on this computer, and puts it into the files later: for a
+        /// computer whose disk is often slow. `off`: it answers when the files are written (the default). Only on this computer.
         #[arg(long, value_name = "on|off")]
         answer_first: Option<String>,
         /// The people of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
@@ -496,6 +496,10 @@ enum Cmd {
         /// Which pictures and files (default: all).
         #[arg(long, value_parser = ["all", "portraits", "none"])]
         pictures: Option<String>,
+        /// Memories that a rule in .gitignore keeps out of git, though not those of others: do they go in? (default: the
+        /// first call asks when there are some)
+        #[arg(long, value_parser = ["in", "out"], value_name = "in|out")]
+        hidden_memories: Option<String>,
         /// The new file, or a folder for it (default: seogo-backups in your home folder). Never inside a seogo folder.
         #[arg(long, value_name = "FILE|FOLDER")]
         to: Option<PathBuf>,
@@ -1110,7 +1114,7 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
         let Some(v) = seogo::pack::person::few(&spoken(), &mut ask_there, &mut |t| println!("{t}"), last, call)? else { return Ok(1) };
         v
     } else {
-        call(None, code.as_deref())?
+        call(&Default::default(), code.as_deref())?
     };
     print(&v);
     Ok(i32::from(v["ok"] == false))
@@ -1120,8 +1124,8 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
 fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, String> {
     use seogo::backup::people::{Req, TOOL, restore};
     let given = r.confirm.is_some();
-    with_backup(r.confirm.clone(), "bring", &mut |answer, code| {
-        let r = Req { back: answer.map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
+    with_backup(r.confirm.clone(), "bring", &mut |answers, code| {
+        let r = Req { back: answers.values().next().map(|a| a == "yes").or(r.back), confirm: code.map(Into::into), ..r.clone() };
         if let Some(code) = code.filter(|_| !given) {
             seogo::approval::approve(&ws.root, code)?;
         }
@@ -1702,17 +1706,19 @@ fn run(cli: Cli) -> Result<i32, String> {
             println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
             Ok(i32::from(o.pack.is_none()))
         }
-        Cmd::Backup { people, room, world_only, private, pictures, to, confirm } => {
+        Cmd::Backup { people, room, world_only, private, pictures, hidden_memories, to, confirm } => {
             use seogo::backup::make::{Req, backup};
             let ws = workspace()?;
             let whole = |p: PathBuf| std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()));
-            let r = Req { people, rooms: room, world_only, private, pictures, to: to.map(whole).transpose()?, confirm: None };
+            let r = Req { people, rooms: room, world_only, private, pictures, hidden_memories, to: to.map(whole).transpose()?, confirm: None };
             let given = confirm.is_some();
-            with_backup(confirm, "both", &mut |answer, code| {
+            with_backup(confirm, "both", &mut |answers, code| {
                 if let Some(code) = code.filter(|_| !given) {
                     seogo::approval::approve(&ws.root, code)?;
                 }
-                backup(&ws, &Req { pictures: answer.map(Into::into).or(r.pictures.clone()), confirm: code.map(Into::into), ..r.clone() })
+                let of = |about: &str, given: &Option<String>| answers.get(about).or(given.as_ref()).cloned();
+                let (pictures, hidden_memories) = (of("pictures", &r.pictures), of("hidden_memories", &r.hidden_memories));
+                backup(&ws, &Req { pictures, hidden_memories, confirm: code.map(Into::into), ..r.clone() })
             })
         }
         Cmd::Restore { from, into, people, back, take, confirm } => {

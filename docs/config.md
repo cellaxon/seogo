@@ -786,11 +786,14 @@ seogo restore <backup> --into <new folder>      # everything, as a new folder
 seogo restore <backup> --people Sora            # Sora, into the folder you are in
 ```
 
-**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It asks nothing, because it is one new file on your PC. It works while the server runs, and nobody has to wait for large pictures.
+**`seogo backup`** writes one zip to `<home>/seogo-backups/`, or to `--to <file or folder>`, never into a seogo folder and never over a file. It is one new file on your PC, so it asks only when something is open (below). It works while the server runs, and nobody has to wait for large pictures.
 
 - In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this PC, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
+- **Memories that git leaves out.** When a rule in `.gitignore` keeps some memories out of git and not the others, somebody may want them private, so seogo asks before they are in a backup: `--hidden-memories in` or `out`. The question names the owners and how many, never a text.
+  A folder that keeps no memory in git at all is not asked about, only told so in `notes`; nor is one without git, or a file that git has although a rule names it. Owners with `memory = "private"` are not counted: they stay out anyway. `seogo doctor` says it too, `seogo export` in its `note`, and `seogo pack export` marks such a fact about the world with `"git": "left out"`.
+- **For a scheduled backup:** a question ends with exit code 1, `"ok": false` and `needs`, and nothing was made. Give the answers with the command: `seogo backup --pictures all --hidden-memories in`.
 - **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that, and names up to 20 of the files whose name is not the number of a memory: look there when a text of your own is missing). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
 - **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
 
@@ -1651,13 +1654,13 @@ With one connection the other options work without `--connect`. The client asks 
 
 ### Answering first
 
-For a PC whose disk is often slow or busy: the HTTP server answers a write when it is safely in a log on this PC, and puts it into the files later
+For a computer whose disk is often slow or busy: the HTTP server answers a write when it is safely in a log on this computer, and puts it into the files later
 ([what that means](write-guarantees.md#writes-that-are-answered-first)).
 
 | command | meaning |
 |---|---|
 | `seogo setup --answer-first on` | Only shows what it means, and the code of the plan. |
-| `seogo setup --apply --answer-first on` | Writes `[accept] mode = "async"` into the [local config](#local-config) of this PC after a yes; all else in that file stays. It begins when the HTTP server is started again. |
+| `seogo setup --apply --answer-first on` | Writes `[accept] mode = "async"` into the [local config](#local-config) of this computer after a yes; all else in that file stays. It begins when the HTTP server is started again. |
 | `seogo setup --apply --answer-first off` | The default again: writes `mode = "sync"`, saves what waits (like `seogo flush --stop`), and a server that runs answers from then on when the files are written, without a restart. When something cannot be saved, the step has failed and `seogo flush --stop` says what is left. |
 
 Alone it does only this, and the folder needs no `.seogo/setup.toml` for it. `seogo doctor` says how many answered writes wait and how fast the log is. To see the files of what was answered now, run `seogo flush`.

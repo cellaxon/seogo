@@ -286,6 +286,7 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 ### Make a backup
 
 - `seogo backup`, or only some: `seogo backup --people Sora,Ben`. Say where the file is, what is in it, how many private memories are **not** in it, and that it is not for others.
+- When the answer has `needs`, nothing was made: ask the user each `ask`, then run it again with the answers. About `hidden_memories`: name the owners and how many, and do not read those memories out.
 - Private memories go into a second file, only when the user wants that: `seogo backup --private`. Say that the file is not encrypted.
 
 ### Bring back

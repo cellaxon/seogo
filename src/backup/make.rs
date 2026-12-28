@@ -11,6 +11,7 @@
 use super::{FORMAT, LIST, List, MEMORIES, MOST_FILES, NOTE, PRIVATE, WORKSPACE, What, Who, never};
 use crate::config::{Config, SourceDef};
 use crate::graph::Node;
+use crate::hidden::{self, Hidden};
 use crate::memory::MemoryItem;
 use crate::pack::zip::Writer;
 use crate::pack::{export, files as names, import};
@@ -50,6 +51,8 @@ pub struct Req {
     pub private: bool,
     /// `all`, `portraits` or `none`.
     pub pictures: Option<String>,
+    /// Memories that git leaves out, though not those of others: `in` or `out`.
+    pub hidden_memories: Option<String>,
     pub to: Option<PathBuf>,
     pub confirm: Option<String>,
 }
@@ -60,6 +63,9 @@ pub fn backup(ws: &Workspace, r: &Req) -> Result<Value, String> {
     if !matches!(pictures, None | Some("all" | "portraits" | "none")) {
         return Err("--pictures is all, portraits (how people look: portraits and references) or none".into());
     }
+    if !matches!(r.hidden_memories.as_deref(), None | Some("in" | "out")) {
+        return Err("--hidden-memories is in or out".into());
+    }
     if r.world_only && !(r.people.is_empty() && r.rooms.is_empty()) {
         return Err("--world-only goes without --people and --room".into());
     }
@@ -68,13 +74,19 @@ pub fn backup(ws: &Workspace, r: &Req) -> Result<Value, String> {
         if let Some(left) = saved.left {
             return Err(format!("some answered writes are not in the files yet, so the backup would be of an older folder; nothing was made: {left}"));
         }
+        // git is asked while others may still write; under the lock only about what is new
+        let mut hidden = Hidden::default();
+        if let Some(svc) = ws.memory()? {
+            hidden.look(&ws.root, &*ws.config()?, &svc.backend.accepted()?.0);
+        }
+        txn::fault::run("backup_asked_git");
         // from here on nobody else writes, until what belongs together is read
         let _lock = ws.write_lock()?;
         ws.invalidate();
         let s = ws.snapshot()?;
-        let mut t = Taken::of(ws, &s, r)?;
-        if pictures.is_none() && t.of_pictures > MANY {
-            return Ok(ask_for_pictures(&t));
+        let mut t = Taken::of(ws, &s, r, &mut hidden)?;
+        if let Some(v) = t.questions(pictures) {
+            return Ok(v);
         }
         t.notes.append(&mut saved.notes);
         t.read_small(ws)?;
@@ -91,7 +103,7 @@ pub fn backup(ws: &Workspace, r: &Req) -> Result<Value, String> {
         let terminal = import::only_in_a_terminal(ws);
         // (which memories, not what is in them)
         let ids: Vec<[&str; 2]> = taken.private.iter().map(|m| [m.id.as_str(), m.updated.as_str()]).collect();
-        let of = json!([ids, r.people, r.rooms, r.world_only, pictures, to.to_string_lossy(), terminal]).to_string();
+        let of = json!([ids, r.people, r.rooms, r.world_only, pictures, r.hidden_memories, to.to_string_lossy(), terminal]).to_string();
         let c = txn::sha256(of.as_bytes()).rsplit(':').next().unwrap_or_default()[..16].to_string();
         if r.confirm.as_deref() != Some(c.as_str()) {
             let who = Caller { role: String::new(), room: String::new(), actor: "seogo backup".into() };
@@ -136,20 +148,6 @@ fn say_yes(code: &str, terminal: bool) -> String {
         );
     }
     format!("{show}. Ask. Only after a clear yes run the same command again with --confirm {code} (it works once, for 30 minutes)")
-}
-
-fn ask_for_pictures(t: &Taken) -> Value {
-    json!({
-        "dry_run": true, "pictures": {"all": util::size_text(t.of_pictures), "portraits": util::size_text(t.of_portraits)},
-        "needs": [{
-            "about": "pictures", "values": ["all", "portraits", "none"],
-            "ask": format!(
-                "the registered files are large ({}). Which of them go into the backup? --pictures all; --pictures portraits (only those that show how people look, {}); --pictures none",
-                util::size_text(t.of_pictures), util::size_text(t.of_portraits)
-            ),
-        }],
-        "next": "nothing was made. Ask the user, and run the same command again with the answer",
-    })
 }
 
 /// A file that goes in.
@@ -206,6 +204,10 @@ struct Taken {
     of_portraits: u64,
     /// Texts with something that looks like a password or a key.
     secrets: usize,
+    /// Memories that git leaves out and nobody decided about, by owner.
+    hidden: BTreeMap<String, usize>,
+    /// Those of them that stay out, as the user chose.
+    by_choice: usize,
 }
 
 /// Who and what was chosen. None: everything.
@@ -227,7 +229,38 @@ impl Some_ {
 }
 
 impl Taken {
-    fn of(ws: &Workspace, s: &Snapshot, r: &Req) -> Result<Taken, String> {
+    /// What has to be asked before anything is made.
+    fn questions(&self, pictures: Option<&str>) -> Option<Value> {
+        let mut v = json!({"ok": false, "dry_run": true});
+        let mut needs = Vec::new();
+        if pictures.is_none() && self.of_pictures > MANY {
+            let (all, portraits) = (util::size_text(self.of_pictures), util::size_text(self.of_portraits));
+            needs.push(json!({
+                "about": "pictures", "values": ["all", "portraits", "none"],
+                "ask": format!(
+                    "the registered files are large ({all}). Which of them go into the backup? --pictures all; --pictures portraits (only those that show how people look, {portraits}); --pictures none"
+                ),
+            }));
+            v["pictures"] = json!({"all": all, "portraits": portraits});
+        }
+        if !self.hidden.is_empty() {
+            needs.push(json!({
+                "about": "hidden_memories", "values": ["in", "out"],
+                "owners": self.hidden.iter().map(|(owner, n)| json!({"owner": owner, "count": n})).collect::<Vec<_>>(),
+                "ask": format!(
+                    "git leaves out {}, but not the others, so somebody may want them private. Put them into this backup? --hidden-memories in; --hidden-memories out",
+                    hidden::counted(&self.hidden)
+                ),
+            }));
+        }
+        (!needs.is_empty()).then(|| {
+            v["needs"] = json!(needs);
+            v["next"] = json!("nothing was made. Ask the user, and run the same command again with the answer");
+            v
+        })
+    }
+
+    fn of(ws: &Workspace, s: &Snapshot, r: &Req, hidden: &mut Hidden) -> Result<Taken, String> {
         let (cfg, g) = (&*s.cfg, &s.graph);
         let some = chosen(ws, s, r)?;
         let keeps = |n: &Node| some.as_ref().is_none_or(|c| c.has(n));
@@ -249,6 +282,8 @@ impl Taken {
             of_pictures: 0,
             of_portraits: 0,
             secrets: 0,
+            hidden: BTreeMap::new(),
+            by_choice: 0,
         };
         let people = persona::people_types(cfg);
         // (of every kind, also those that no pack can add to)
@@ -260,6 +295,7 @@ impl Taken {
         (t.list.people, t.list.rooms) = (who(&people), who(&rooms));
 
         t.all_memories(ws, s, some.as_ref())?;
+        t.hidden_memories(ws, &s.cfg, hidden, r.hidden_memories.as_deref())?;
         if let Some(n) = some.as_ref().map(|c| c.away).filter(|n| *n > 0) {
             t.notes.push(format!("{n} who were in these rooms rest or left, and are not in it: --people <names> takes them in too"));
         }
@@ -394,6 +430,32 @@ impl Taken {
         Ok(())
     }
 
+    /// What becomes of the memories that git leaves out.
+    fn hidden_memories(&mut self, ws: &Workspace, cfg: &Config, hidden: &mut Hidden, choice: Option<&str>) -> Result<(), String> {
+        hidden.look(&ws.root, cfg, &self.memories);
+        if let Some(e) = &hidden.failed {
+            if choice == Some("out") {
+                return Err(format!("git cannot say which memories it leaves out, so nothing was made: {e}"));
+            }
+            self.notes.push(format!("whether git leaves some of the memories out could not be looked at, and they are in it: {e}"));
+            return Ok(());
+        }
+        let owners = hidden.owners(&self.memories);
+        match choice {
+            _ if owners.is_empty() => {}
+            Some("out") => {
+                self.memories.retain(|m| !hidden.has(&m.id));
+                self.by_choice = owners.values().sum();
+                self.list.memories = self.memories.len();
+                self.notes.push(format!("{} are not in it, because git leaves them out and you chose that (--hidden-memories out)", hidden::counted(&owners)));
+            }
+            Some(_) => {}
+            None if hidden.all() => self.notes.push("git has none of the memories of this folder; they are in this backup".into()),
+            None => self.hidden = owners,
+        }
+        Ok(())
+    }
+
     /// Read what is small, while nobody writes.
     fn read_small(&mut self, ws: &Workspace) -> Result<(), String> {
         let mut left = SMALL_TOGETHER;
@@ -470,6 +532,9 @@ impl Taken {
         }
         if !self.private.is_empty() {
             v["private_memories_not_in_it"] = json!(self.private.len());
+        }
+        if self.by_choice > 0 {
+            v["left_out_by_choice"] = json!(self.by_choice);
         }
         if !self.list.missing.is_empty() {
             v["missing"] = json!({"count": self.list.missing.len(), "first": self.list.missing.iter().take(10).collect::<Vec<_>>()});

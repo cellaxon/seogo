@@ -78,6 +78,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     } else if let Some(w) = crate::private::not_here(ws, &cfg) {
         items.push(item("private memory", "info", w));
     }
+    if let Some(w) = crate::hidden::warning(ws, &cfg) {
+        items.push(item("private memory", "warn", w));
+    }
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));
     }

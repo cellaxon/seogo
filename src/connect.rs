@@ -412,7 +412,7 @@ pub struct Ask {
     pub pc_name: Option<String>,
     /// Minutes, or `off` ([`crate::receive`]).
     pub receive: Option<String>,
-    /// `on` or `off` (`[accept] mode` of this PC, [`crate::saver`]).
+    /// `on` or `off` (`[accept] mode` of this computer, [`crate::saver`]).
     pub answer_first: Option<String>,
     /// The name of the panel of people, or `none` ([`crate::panel`]).
     pub panel: Option<String>,
@@ -442,7 +442,7 @@ impl Ask {
         self.chats() && !self.changes() && self.pc_name.is_none() && !self.server() && !self.panels()
     }
 
-    /// Whether a setting of the server on this PC was asked for.
+    /// Whether a setting of the server on this computer was asked for.
     fn server(&self) -> bool {
         self.receive.is_some() || self.answer_first.is_some()
     }

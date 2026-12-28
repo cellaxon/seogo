@@ -29,6 +29,7 @@ pub mod gitfiles;
 pub mod graph;
 pub mod guide;
 mod held;
+mod hidden;
 pub mod idle;
 pub mod incident;
 mod ingit;

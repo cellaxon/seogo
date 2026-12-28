@@ -87,27 +87,38 @@ pub fn out(lang: &str, ask: Ask, say: &mut dyn FnMut(&str), call: Out) -> Result
     }
 }
 
-/// The same for a backup, whose questions each have a few answers: `call` gets the one answer and the
-/// code. None: nothing was done, and that was said.
+/// The same for a backup, whose questions each have a few answers: `call` gets the answers, by what they
+/// are about, and the code. None: nothing was done, and that was said.
 pub fn few(lang: &str, ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Few) -> Result<Option<Value>, String> {
-    let mut answer: Option<String> = None;
+    let mut answers = Answers::new();
     loop {
-        let mut v = call(answer.as_deref(), None)?;
+        let mut v = call(&answers, None)?;
         let need = v["needs"].take();
-        if let Some(n) = need.as_array().and_then(|n| n.first()).filter(|_| answer.is_none()) {
+        let open: Vec<&Value> = need.as_array().into_iter().flatten().filter(|n| !answers.contains_key(n["about"].as_str().unwrap_or_default())).collect();
+        for n in &open {
             let values: Vec<&str> = n["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let of = |from: &Value| printable(from.as_str().unwrap_or_default());
             let question = match n["about"].as_str() {
                 Some("pictures") => words(lang, "pictures", &[("all", of(&v["pictures"]["all"])), ("portraits", of(&v["pictures"]["portraits"]))]),
+                Some("hidden_memories") => {
+                    let owners = n["owners"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let more = if owners.len() > 10 { ", ..." } else { "" };
+                    let names: Vec<String> = owners.iter().take(10).map(|o| of(&o["owner"])).collect();
+                    let count: u64 = owners.iter().filter_map(|o| o["count"].as_u64()).sum();
+                    words(lang, "hidden", &[("n", count.to_string()), ("owners", names.join(", ") + more)])
+                }
                 _ => words(lang, "back", &[("name", of(&n["name"]))]),
             };
-            answer = loop {
+            let answer = loop {
                 match ask(&format!("{question} ({}) ", values.join(", "))) {
                     None => return Ok(None),
-                    Some(a) if values.contains(&a.trim()) => break Some(a.trim().to_string()),
+                    Some(a) if values.contains(&a.trim()) => break a.trim().to_string(),
                     Some(_) => {}
                 }
             };
+            answers.insert(n["about"].as_str().unwrap_or_default().into(), answer);
+        }
+        if !open.is_empty() {
             continue;
         }
         let code = v["confirm"].as_str().map(str::to_string);
@@ -125,12 +136,15 @@ pub fn few(lang: &str, ask: Ask, say: &mut dyn FnMut(&str), last: &str, call: Fe
             say(&words(lang, if last == "bring" { "nothing" } else { "not_made" }, &[]));
             return Ok(None);
         }
-        return call(answer.as_deref(), Some(&code)).map(Some);
+        return call(&answers, Some(&code)).map(Some);
     }
 }
 
-/// Calls `seogo backup` or `seogo restore` with this answer and this code.
-pub type Few<'a> = &'a mut dyn FnMut(Option<&str>, Option<&str>) -> Result<Value, String>;
+/// What a question is about, and the answer.
+pub type Answers = std::collections::BTreeMap<String, String>;
+
+/// Calls `seogo backup` or `seogo restore` with these answers and this code.
+pub type Few<'a> = &'a mut dyn FnMut(&Answers, Option<&str>) -> Result<Value, String>;
 
 /// Ask one thing until there is an answer.
 fn settle(lang: &str, need: &Value, choice: &mut Choice, ask: Ask) -> bool {

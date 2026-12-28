@@ -1,4 +1,4 @@
-//! `seogo setup --answer-first on|off`: `[accept] mode` in the local config of this PC,
+//! `seogo setup --answer-first on|off`: `[accept] mode` in the local config of this computer,
 //! without an editor. All else in that file stays as it is, comments too.
 
 use super::{accept_place, flush_command};
@@ -36,9 +36,9 @@ pub(crate) fn step(ws: &Workspace, value: &str) -> Result<(bool, String), String
     let file = util::display_path(&local::path(&ws.root));
     let now = is_on(&ws.root)?;
     if on {
-        let text = "the HTTP server of this folder answers a write when it is safely in a log on this PC, and puts it into the files later: after 10 minutes without a call, at the latest after 30, and before a commit or a sync. Until then programs that open the files themselves do not see it";
+        let text = "the HTTP server of this folder answers a write when it is safely in a log on this computer, and puts it into the files later: after 10 minutes without a call, at the latest after 30, and before a commit or a sync. Until then programs that open the files themselves do not see it";
         let again = "It begins when the server is started again; a server that runs now goes on as before until then";
-        return Ok((!now, format!("{text}. {again}. The setting is `[accept]` in {file}, only on this PC")));
+        return Ok((!now, format!("{text}. {again}. The setting is `[accept]` in {file}, only on this computer")));
     }
     let waits = accept_place::mark(&ws.root)?.is_some();
     let text =
