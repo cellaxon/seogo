@@ -15,6 +15,14 @@ Compress-Archive -Path $stage -DestinationPath (Join-Path $pkg "seogo-$t.zip")
 Remove-Item -Recurse -Force $stage
 $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $pkg "seogo-$t.zip")).Hash.ToLowerInvariant()
 Set-Content -Path (Join-Path $pkg "SHA256SUMS") -Value "$hash  seogo-$t.zip"
+# the download, in both PowerShells (each finds its own modules)
+$modules = $env:PSModulePath
+$env:PSModulePath = $null
+foreach ($shell in "powershell", "pwsh") {
+    & $shell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-install-progress.ps1 -Package $pkg | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "test-install-progress.ps1 failed in $shell" }
+}
+$env:PSModulePath = $modules
 $before = $env:Path
 $env:SEOGO_STATE_DIR = Join-Path $pkg "state"
 & ./install.ps1 -BaseUrl $pkg -InstallDir $dest -NoPath
