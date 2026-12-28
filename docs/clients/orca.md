@@ -16,16 +16,16 @@ seogo setup --apply --connect "orca=<bot>"      # asks, then registers the tools
 ```
 
 The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOUL.md` that says which room a chat belongs to, to prepare
-the room before an answer, what to do when a tool fails, where `seogo` is for a shell that does not find it, and where the panel of the people is. Open a new chat after that: an open one may not see the tools. See
+the room before an answer, what to do when a tool fails, where `seogo` is for a shell that doesn't find it, and where the panel of the personas is. Open a new chat after that: an open one may not see the tools. See
 [connections](../config.md#connections) for the options and what is never written.
 
 A chat for another room: open a new one (**＋** in the row of tabs, then **Claude Code** under the name of the bot) and rename its tab to exactly the name of the room. The bot finds the room by the title that
 `orca bot chats --bot <bot>` shows. Or let seogo open it: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with that name.
-On a new PC `seogo setup --open-chats` does this for every room without a chat; in each the bot answers once.
+On a new computer `seogo setup --open-chats` does this for every room without a chat; in each the bot answers once.
 After a [changed name](../config.md#changing-a-name) `seogo setup --tell-chats <number>` tells the open chats of its rooms; in each the bot prepares the room again and answers once.
 `seogo doctor` names chats whose title is nearly the name of a room.
 
-A new bot has one of Orca's drawings. While it has, `seogo setup --apply` asks once whether it should have the picture of the first person of its home room.
+A new bot has one of Orca's drawings. While it has, `seogo setup --apply` asks once whether it should have the picture of the first persona of its home room.
 Orca has no command for that, so seogo opens the bot's chat, says what to select and shows the path of the picture to paste; it reads `bot.json` and changes nothing
 there. `seogo panel bot-picture` does the same later. Without a terminal, so also when an agent runs it, it opens nothing and only says how. (Tried on Windows only.)
 
@@ -40,11 +40,11 @@ orca bot tools add http://127.0.0.1:<port>/mcp/<token> --name seogo --bot <bot>
 `orca bot tools add` takes a URL only (no headers), which is why the token is
 part of the path. The server listens on 127.0.0.1 only.
 
-## The people beside the chats
+## <a id="the-people-beside-the-chats"></a>The personas beside the chats
 
 In a chat, "make a side panel with my people" is enough: the bot shows what it would do, asks for your yes and makes this panel (`seogo guide panel`).
 
-seogo can show the people of the folder in Orca's right sidebar (Orca 1.4.246 or later; tried on Windows only). Choose a room there and click a face: seogo sends that room's chat
+seogo can show the personas of the folder in Orca's right sidebar (Orca 1.4.246 or later; tried on Windows only). Choose a room there and click a face: seogo sends that room's chat
 a message such as "Ben, can we talk?" and brings the chat to the front.
 
 ```sh
@@ -57,20 +57,20 @@ select **Enable plugin**. `seogo setup --apply` offers to open that page, and `s
 which was tried on Windows only; on macOS and Linux go there by hand when nothing opens. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
 right; seogo never turns it on for you.
 
-- **Rooms.** Choosing a room opens its chat in Orca, and **Open** beside the list does it again. Orca does not tell a panel which chat is in front, so the panel does not follow when you
+- **Rooms.** Choosing a room opens its chat in Orca, and **Open** beside the list does it again. Orca doesn't tell a panel which chat is in front, so the panel doesn't follow when you
   change the chat yourself. A room needs exactly one open chat: `seogo setup --open-chat "<room>"` opens one.
-- **People.** The list has those of the room; **Everybody** shows the others too. Somebody who is not in the room is called in another one, after the panel has asked.
-- **Sent is not answered.** A chat that is still answering reads the message afterwards. When nobody knows whether a message arrived, the panel says so and does not send it again.
-  The same person clicked twice within 10 seconds gets one message.
-- **Pictures** are the registered portraits. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the person in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
+- **Personas.** The list has those of the room; **Everybody** shows the others too. Somebody who isn't in the room is called in another one, after the panel has asked.
+- **Sent is not answered.** A chat that is still answering reads the message afterwards. When nobody knows whether a message arrived, the panel says so and doesn't send it again.
+  The same persona clicked twice within 10 seconds gets one message.
+- **Pictures** are the registered portraits. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the persona in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
-- **Groups** in the list of everybody are the first room of each person, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
+- **Groups** in the list of everybody are the first room of each persona, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
 - **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
 - **Without the server** the panel shows what is in the files and says that the server is off and how to start it, also after a click on a face.
 
-The choice and the files are only on this PC, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
+The choice and the files are only on this computer, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
 the new files when the server starts. One that you edited stays as it is; `seogo doctor` names it, and deleting it before `seogo setup --apply` brings the one of seogo back.
-On another PC the question comes again.
+On another computer the question comes again.
 
 `seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON, and so does `settings`.
 
@@ -92,12 +92,12 @@ chat its token:
 3. the room's instructions say where to read it (for example "run
    `seogo token --room <room>` and pass the value as `room_token`").
 
-Chats that are not listed get `default_role` (for example read + memory).
+Chats that aren't listed get `default_role` (for example read + memory).
 
 ## Daily commit
 
 `seogo setup --nightly commit` makes an automation of the connected bot that commits at 23:30 and posts the summary in its Home
-Chat; `--nightly push` also pushes every commit of the branch that is not on the remote yet, also those people made. By hand, use an Orca automation instead of the built-in scheduler (keep
+Chat; `--nightly push` also pushes every commit of the branch that isn't on the remote yet, also those people made. By hand, use an Orca automation instead of the built-in scheduler (keep
 `[commit.schedule]` off):
 
 ```
@@ -107,15 +107,15 @@ report: run `seogo --workspace <workspace> summary` and post its text to the own
 ```
 
 [`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed.
-With a remote, let the command be `sync --push --yes`: else the summary says every day that the commits are only on this PC.
+With a remote, let the command be `sync --push --yes`: else the summary says every day that the commits are only on this computer.
 
 ## Limits and fallbacks
 
-* The panel of people needs Orca on the same PC; it is not for a paired host.
+* The panel of personas needs Orca on the same computer; it isn't for a paired host.
 * No hook: if a chat forgets to call `context_bundle`, it reads files the old way;
   the room rule makes the call the first step.
 * Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the
   server is warm (first load a few hundred).
-* The folder is not tied to Orca: the files, the server and the command line are
+* The folder isn't tied to Orca: the files, the server and the command line are
   the same without it. The one command to connect, the chats of rooms, the panel and `--nightly`
-  are only for Orca, and other tools are not fully tested: [what works where](README.md#what-works-where).
+  are only for Orca, and other tools aren't fully tested: [what works where](README.md#what-works-where).

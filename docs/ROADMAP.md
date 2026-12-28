@@ -1,10 +1,10 @@
 # Roadmap
 
-Planned work after the first release. Nothing here is a promise of a date;
+Planned work. Nothing here is a promise of a date;
 the public API and data formats in [compatibility.md](compatibility.md) do
 not change without a version bump.
 
-## 0.2: structure and diagnostics
+## Structure and diagnostics
 
 - Split the large modules (`server`, `graph`, `config`, `write`, `setup`)
   and narrow the library's public modules to what other crates need.
@@ -16,8 +16,6 @@ not change without a version bump.
 
 ## Performance
 
-- Debounce the stale check (file times) instead of walking on every call;
-  optional file watching.
 - Push memory filters down into SQLite queries; FTS for two-character
   Korean/CJK terms (n-gram index) instead of a scan.
 - Keep one lowercase copy of a document only when search needs it.
@@ -40,11 +38,11 @@ not change without a version bump.
   a connection bound to a room; one shared description of the common write
   arguments.
 
-## Multi-PC and Windows
+## Several computers and Windows
 
 - Find `.cmd`/`.bat` programs through `PATHEXT` for setup commands and
   hooks.
-- A `seogo doctor` warning when numbered ids are used on more than one PC.
+- A `seogo doctor` warning when numbered ids are used on more than one computer.
 - Quote path rules with spaces in `.gitattributes`.
 - Daily schedule windows across midnight, with a retry after a failed run.
 - `seogo call` with the local hooks when no server runs.
@@ -65,7 +63,7 @@ not change without a version bump.
 
 - Audit entries for the SQLite memory store; audit log rotation; a cancel
   mark for an audit entry whose transaction never reached `committing`.
-- Unicode normalisation (NFC) in search and names; IANA time zones next to
+- IANA time zones next to
   `utc_offset_hours`.
 - `seogo check` warns about `.*.tmp<pid>` files a crashed Markdown memory
   write left.
@@ -73,8 +71,7 @@ not change without a version bump.
 ## Packaging
 
 - Static Linux builds (musl) next to the glibc builds.
-- Pin the CI workflow's actions to commit SHAs as well (the release
-  workflow already is), with an update bot.
-- Follow the install steps on clean machines after the first tag (see
+- An update bot for the pinned actions of the workflows.
+- Follow the install steps on clean computers after the first tag (see
   CONTRIBUTING).
 - Recover a Markdown memory write or migration interrupted by a crash.

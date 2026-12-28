@@ -16,7 +16,7 @@ exactly one, so it does not run twice):
 
    A running server notices a change of these lines within a minute (0.3.1 and older: after a restart).
 
-   A notification afterwards is a per-PC hook. It goes in the local config
+   A notification afterwards is a per-computer hook. It goes in the local config
    (path shown by `seogo check` as `local_config`), never in the workspace:
 
    ```toml
@@ -39,7 +39,7 @@ exactly one, so it does not run twice):
 An agent that pushes for its user shows first what goes where. `seogo sync` commits, fetches and checks as always, and its
 answer has a `push_plan`: every address the push goes to, the number of commits, the newest 20 and a code. Names, passwords and tokens
 in an address are left out, and so is the title of a commit that looks like a secret: look at such a commit before a push. After a yes,
-`seogo sync --push --plan <code>` pushes exactly those. What was written since then stays on this PC with a `push_plan` of its own,
+`seogo sync --push --plan <code>` pushes exactly those. What was written since then stays on this computer with a `push_plan` of its own,
 and when the remote has new commits nothing is pushed and the new plan comes back. The code says that the push is the one that was
 shown, not that a person agreed. `--yes` is for jobs that run with nobody to ask.
 
@@ -69,7 +69,7 @@ second command prints a JSON report and ends with:
 `seogo commit` ends with 1 too when a hook added files to its commit, or when it cannot commit. Run the
 second command also then: it does not push such a commit.
 
-Nothing is lost when it fails: the commits stay on this PC and go out with the
+Nothing is lost when it fails: the commits stay on this computer and go out with the
 next run that succeeds. A commit with files a hook added waits until a person has looked at it:
 take the files out of it (`git commit --amend`, or a rebase), or run `git push` if it is right, and
 correct the hook. So that a job that keeps failing is noticed, `seogo doctor` shows
@@ -79,9 +79,9 @@ the oldest is 2 days old.
 `[hooks] on_change` (local config too) runs after every successful write tool
 (summary JSON in `$SEOGO_CHANGE`). Hooks are argv lists, never run through a
 shell, and are off unless set. A `[hooks]` table in the workspace config is
-ignored with a warning: a `git pull` must never add a command this PC runs.
+ignored with a warning: a `git pull` must never add a command this computer runs.
 
-To record the choice for every PC, put it in `.seogo/setup.toml`
+To record the choice for every computer, put it in `.seogo/setup.toml`
 (`[schedule] commit_at`, `runner = "server" | "os" | "command"`); `seogo doctor`
 checks it and `seogo setup --apply` registers it.
 
@@ -109,17 +109,17 @@ what is not known.
 | `kept_out` | files that are not to go into git (`local_only = true`), but no rule excludes them |
 | `mirror_failed` | the last run of the mirror left files or could not reach its folder, with the error |
 | `mirror_differ` | files that differ here and in the mirror; none is overwritten |
-| `receive_refused` | what other PCs push does not [come into this folder](../config.md#receiving-from-other-pcs), since when and why |
-| `receive_stopped` | the folder is only partly at the newer commit of another PC, and nothing is written until a person has settled it: `seogo doctor` says how |
+| `receive_refused` | what other computers push does not [come into this folder](../config.md#receiving-from-other-pcs), since when and why |
+| `receive_stopped` | the folder is only partly at the newer commit of another computer, and nothing is written until a person has settled it: `seogo doctor` says how |
 | `receive_theirs` | files that somebody changed here while newer ones came; theirs were left |
 | `not_committed` | other files that wait for a commit for more than a day |
-| `not_pushed` | commits that are only on this PC. A job that only commits has this every day: use `seogo sync --push --yes` |
+| `not_pushed` | commits that are only on this computer. A job that only commits has this every day: use `seogo sync --push --yes` |
 | `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
 | `detached` | no branch is checked out, so nothing can be committed or pushed |
 | `check_errors`, `check_warnings` | what the check of the workspace found, with the first of them (`first`) |
-| `server_token`, `room_token`, `pending_memory`, `autostart`, `server_off` | what `seogo doctor --fix` can put right on this PC |
+| `server_token`, `room_token`, `pending_memory`, `autostart`, `server_off` | what `seogo doctor --fix` can put right on this computer |
 
-What came from other PCs is in `received` (`null`: nothing): the numbers of `commits` and `files`, the `first` names, files that are out of git and
+What came from other computers is in `received` (`null`: nothing): the numbers of `commits` and `files`, the `first` names, files that are out of git and
 still here (`left`), and whether the server has to be started again (`restart`).
 
 Then come the writes of each room, new and changed pages, memory entries, answered writes that are saved soon, commits, what is not committed and not pushed **now**
@@ -128,7 +128,7 @@ is asked for it. When it does not answer within a few seconds, the last result i
 nor with one of another version or token (`refused`). `fixable` counts what
 [`seogo doctor --fix`](../config.md#seogo-doctor-in-plain-words-and-what-it-can-fix) can put right.
 
-- **It names nothing private.** What the check says about [private memory](../config.md#private-memory) is only counted (`private` beside `first`); `seogo check` on that PC shows
+- **It names nothing private.** What the check says about [private memory](../config.md#private-memory) is only counted (`private` beside `first`); `seogo check` on that computer shows
   it. Any other text that names a private owner or a file of theirs, such as the error of a sync, is `(private)`. The same holds for `.seogo/local/check-last.json`.
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
   fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.
@@ -142,7 +142,7 @@ nor with one of another version or token (`refused`). `fixable` counts what
 - With `[accept] mode = "async"` a write is in the audit log when it is saved, and counts for the time of its answer. Those that wait
   count too, so that a write that is saved after the summary is in the one of its day. How many they are now is in `waiting`
   (`writes`, `oldest`, `late`). A slow write is one whose answer took long, not its saving.
-- It counts what was written on this PC, by its audit log; only the commits are also those pulled from other PCs. Failed commits are known from the
+- It counts what was written on this computer, by its audit log; only the commits are also those pulled from other computers. Failed commits are known from the
   [notes of their runs](../server-outage.md#the-runs-of-commit-and-sync), failed writes from the
   [call log](../config.md#call-log-per-pc), which has the calls of servers in the last 14 days.
 - It changes nothing, takes no lock and needs no server. (Opening an SQLite memory store takes in entry files that git brought, as
@@ -155,7 +155,7 @@ Each entry of `unknown` has `what`, `why` and `detail` (a sentence in English); 
 
 | `what` | Values that are not known | `why`, besides `error` (only `detail` says it) |
 |---|---|---|
-| `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this PC has none |
+| `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this computer has none |
 | `memory` | `memory`, of an SQLite store | |
 | `waiting` | `waiting`: the log of answered writes cannot be read, or has damaged lines | |
 | `kept_aside` | `kept_aside` | |

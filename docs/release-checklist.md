@@ -1,7 +1,7 @@
 # Releasing seogo and replacing a running server
 
 A checklist in three parts: [before a release](#1-before-a-release) (maintainers),
-[replacing the version on a PC](#2-replace-the-version-on-a-pc) (everyone who runs a server),
+[replacing the version on a computer](#2-replace-the-version-on-a-pc) (everyone who runs a server),
 and [going back](#3-go-back). It says what to run and what you should see. The reasons are
 in the pages it links to.
 
@@ -33,7 +33,7 @@ Run these in a clean checkout of `main`.
   `min_seogo` of new folders. Do not raise it otherwise.
 - [ ] **`min_seogo`.** Versions up to 0.2.1 name only the unknown key; later ones also name the version
   the workspace needs ([details](compatibility.md#mixed-versions)). The release notes must say
-  which settings to add only after every PC has the new version, with `min_seogo` raised in the
+  which settings to add only after every computer has the new version, with `min_seogo` raised in the
   same commit. Do not raise it for a release that adds no setting you use.
 - [ ] **Version number.** By the [version rules](compatibility.md), a break needs a new minor version.
   Set it in `Cargo.toml`, let `cargo check` update `Cargo.lock`, and turn `## Unreleased` in
@@ -86,11 +86,11 @@ how to set the copy apart (no git remote, its own port, token files and `SEOGO_*
 - [ ] Tag and push as in [CONTRIBUTING.md](../CONTRIBUTING.md#releases-maintainers), which also
   has the steps after the release workflow.
 
-## 2. Replace the version on a PC
+## <a id="2-replace-the-version-on-a-pc"></a>2. Replace the version on a computer
 
 From 0.4.0 or 0.3.x to 0.5.0 or newer, `seogo update` does this section, and so does the installer when it finds a seogo:
 
-- [ ] `seogo update` (`--to v<new>` for a fixed version; `--from <folder>` with the archive and its `SHA256SUMS` for a PC without
+- [ ] `seogo update` (`--to v<new>` for a fixed version; `--from <folder>` with the archive and its `SHA256SUMS` for a computer without
   internet). Look at the plan, then say yes. An agent shows the plan and runs the command under `next` after the yes of the person.
   It can take some minutes. When the command is ended before that (a time limit, a closed window), the work goes on, and `seogo update` shows it;
   the plan says when that is not so. A service manager that ends all it started (a cgroup of systemd) ends the work too: call it again.
@@ -126,7 +126,7 @@ with a server that can prove itself (0.3.0 and later). While the versions are mi
 
 Nothing is lost in any of these, but rooms cannot write normally. So plan the install and the
 restart as one short step: **keep the old program, look, install, stop the old processes,
-start the server, check, reconnect the agents.** If several workspaces have a server on this PC,
+start the server, check, reconnect the agents.** If several workspaces have a server on this computer,
 the install is done once and the rest per workspace.
 
 ### Keep the old program
@@ -255,7 +255,7 @@ not start.
 1. [ ] **Remove the settings the old version does not know**, while the new version still runs.
    [compatibility.md](compatibility.md#mixed-versions) lists them by version. First the shared files
    (`seogo.toml`, `.seogo/setup.toml` with `min_seogo` back to its earlier value; commit them and share them with the
-   other PCs), then the local config of this PC, `<config dir>/workspaces/<folder>-<hash>.toml`.
+   other computers), then the local config of this computer, `<config dir>/workspaces/<folder>-<hash>.toml`.
 2. [ ] **Ask the old program whether it can read the result.** It only reads, so the server may keep running:
 
    ```sh
@@ -305,7 +305,7 @@ of request numbers in the state folder can stay too.
 
 ## 4. Writes that are saved later
 
-Only where this PC's local config says `[accept] mode = "async"`
+Only where this computer's local config says `[accept] mode = "async"`
 ([write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). In sections 2 and 3, before "stop":
 
 - run `seogo flush`. It must end with exit code 0 and `left: 0`. A newer or equal version also saves by itself what
