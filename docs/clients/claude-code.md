@@ -47,6 +47,7 @@ What a room wants to keep it says [in its document](../config.md#when-a-long-cha
 
 - Keep `|| exit 0` at the end of the command: at `PreCompact` the exit code 2 stops the compaction, and that is how a seogo from before this command answers.
 - `--lang ko` says it in Korean, and `--bundle <name>` names another bundle than `session`.
+- The hook with `seogo bundle` names the sources `startup|resume|clear|fork`, so that after a compaction the room doesn't come twice.
 - For a bot in Orca `seogo setup` puts them in ([orca.md](orca.md#long-chats)).
 
 ## Identity and writes

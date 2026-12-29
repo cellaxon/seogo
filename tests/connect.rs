@@ -2172,6 +2172,21 @@ fn the_instructions_of_both_languages_name_the_bundle_as_often() {
     assert_eq!(count("en"), count("ko"));
 }
 
+/// The example settings: after a compaction only the hook speaks, not the whole room as well.
+#[test]
+fn the_example_says_one_thing_after_a_compaction() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters").join(format!("{0}-code/.{0}/settings.json", connect::hook_client()));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir).unwrap()).unwrap();
+    let hit = |source: &str| {
+        let all = v["hooks"]["SessionStart"].as_array().unwrap();
+        all.iter().filter(|g| g["matcher"].as_str().is_none_or(|m| m.split('|').any(|x| x == source))).cloned().collect::<Vec<_>>()
+    };
+    for source in ["startup", "resume", "clear", "fork", "compact"] {
+        let g = hit(source);
+        assert!(g.len() == 1 && g[0].to_string().contains("hook ") == (source == "compact"), "{source}: {g:?}");
+    }
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();
