@@ -2,17 +2,20 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.6.3 (2026-12-29)
 
 The first steps lose nothing on the way, a new folder is quiet, and answered writes go on after an error inside seogo.
 No format changes, no new setting, and 0.6.2 reads every folder.
 
 ### Changes to make
 
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+  `min_seogo` can stay as it is.
+- **Going back to 0.6.2:** `seogo update --back`. Nothing has to be turned off before ([more](docs/compatibility.md#going-back-from-063-to-062)).
 - **A script that looks for the sentence of an error or of `seogo doctor`** has to look for "computer" where it said "PC". The names of the checks (`PC name`, `other PCs`), JSON keys, options and error codes stay.
 - **A script that reads the text of `seogo doctor --format text` or `seogo summary`** gets it in the language of the folder now, unless it says `--lang` or sets `SEOGO_LANG`. JSON stays as it is.
 
-### Everything
+### <a id="everything-063"></a>Everything
 
 - **Enter at a question of `seogo init` no longer drops what was chosen before.** Whoever chose a bot and then pressed Enter at the question for the language ended without a connection, and nothing said so. Enter now takes the
   usual answer, which is shown: the language of the folder, the first room. A question also takes the word of an answer in place of its number, and what is not taken is told why.
