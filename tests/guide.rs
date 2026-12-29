@@ -63,7 +63,7 @@ fn the_overview_says_what_is_there_and_what_comes_next() {
     assert!(en(&fx, None).contains("topic `connect`"));
     seogo::setup::setup(&fx.ws, true).unwrap();
     let text = en(&fx, None);
-    assert!(text.contains("- This PC: set up\n") && text.contains("topic `nightly`"), "{text}");
+    assert!(text.contains("- This computer: set up\n") && text.contains("topic `nightly`"), "{text}");
     fx.write(".seogo/setup.toml", "schema_version = 1\n[schedule]\ncommit_at = \"23:30\"\n");
     assert!(en(&fx, None).contains("Nothing is missing."));
     // an error comes before everything else
@@ -438,7 +438,7 @@ fn pictures_go_on_where_the_folder_is() {
 
     // a file that is not on this PC, and writing that is off
     std::fs::remove_file(d.path().join("photos/mira/01.png")).unwrap();
-    assert!(text().contains("- Registered, but not on this PC: photos/mira/01.png\n"), "{}", text());
+    assert!(text().contains("- Registered, but not on this computer: photos/mira/01.png\n"), "{}", text());
     std::fs::write(d.path().join("seogo.toml"), settings.replace("[write]\nenabled = true", "[write]\nenabled = false")).unwrap();
     assert!(next().starts_with("writing is off here"), "{}", text());
 }
@@ -596,7 +596,7 @@ fn pictures_are_the_same_before_and_after_they_are_saved() {
         Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({"ok": true}), ..Default::default() };
     saver.accept(saver.number(), w).unwrap();
     let before = see();
-    assert!(before.0.contains("- Portrait: everybody has one\n") && !before.0.contains("not on this PC"), "{}", before.0);
+    assert!(before.0.contains("- Portrait: everybody has one\n") && !before.0.contains("not on this computer"), "{}", before.0);
     assert!(before.1.is_empty() && before.2.len() == 1 && before.2[0].contains("kind = \\\"photo") && !before.2[0].contains("path ="), "{before:?}");
     assert!(!d.path().join("photos/mira/about.md").exists());
     assert_eq!(saver.flush(&ws, PATIENCE)["saved"], 3);
