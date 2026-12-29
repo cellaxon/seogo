@@ -76,7 +76,7 @@ fn card(t: &str) -> &str {
 
 /// What a card calls the room: `room:<code>`.
 fn code(t: &str) -> String {
-    let at = t.find("have=[\"room:").unwrap_or_else(|| panic!("{t}")) + "have=[\"".len();
+    let at = t.find("room:").unwrap_or_else(|| panic!("{t}"));
     t[at..at + "room:".len() + 8].to_string()
 }
 
@@ -109,7 +109,12 @@ fn the_message_names_the_speaker_and_the_room_comes_with_their_texts() {
     assert_eq!(ask(&fx, &[], &[], Some("Ada and Dee, look at this."), None).unwrap().ids, Some(vec![]));
     // perhaps
     let c = ask(&fx, &[], &[], Some("I saw Ada there."), None).unwrap();
-    assert!(card(&c.text).contains("Perhaps the message means: ") && card(&c.text).contains("(0001)"), "{}", c.text);
+    assert!(
+        card(&c.text).contains("Perhaps the message means: ")
+            && card(&c.text).contains("(0001). If it calls them, load their texts: context_bundle(name=\"room\", id=\"01\", ids=[\"0001\"])."),
+        "{}",
+        c.text
+    );
     assert_eq!(texts(&c.text), (false, false));
 }
 
@@ -189,7 +194,6 @@ fn what_the_conversation_has_is_not_sent_again() {
     assert!(ask(&fx, &[], &["nobody"], None, None).is_err());
     // the code is the same for every call, and the next one is written with it
     assert_eq!(code(&t), room);
-    assert_eq!(code(&ask(&fx, &["0001"], &[&room], None, None).unwrap().text), room);
     // another text, or none said: the room comes again, and the card says why
     for old in ["room", "room:00000000"] {
         let t = ask(&fx, &["0002"], &[old], None, None).unwrap().text;
@@ -218,6 +222,90 @@ fn what_the_conversation_has_is_not_sent_again() {
     let have = own(&["room"]);
     let req = bundle::Request { name: "room", target: "01", have: &have, ..Default::default() };
     assert!(tools::bundle_with(&plain.ws, &req).unwrap_err().contains("Room card"));
+}
+
+/// The answer to an agent that says nothing about what it has.
+fn agent(fx: &Fx, name: &str, id: &str, ids: &[&str], message: Option<&str>, pick: Option<usize>) -> tools::Chosen {
+    let people = own(ids);
+    let req = bundle::Request { name, target: id, people: &people, brief: true, ..Default::default() };
+    tools::bundle_chosen(&fx.ws, &req, &Ask { message, pick }).unwrap()
+}
+
+/// The next person of a prepared room: only their texts come, and the call for it is on the card.
+#[test]
+fn another_person_comes_without_the_room() {
+    let fx = fx("");
+    let first = agent(&fx, "session", "01", &["0001"], None, None).text;
+    let next = "context_bundle(name=\"room\", id=\"01\", ids=[\"<id or name>\"]) (several at once in ids; not those whose texts you still see)";
+    assert!(first.starts_with("# Room card: Dev") && first.contains("# Rules") && card(&first).contains(next), "{first}");
+    assert!(card(&first).contains("do not ask for all of it again") && card(&first).contains(&format!("This text is {}.", code(&first))), "{first}");
+    let whole = |t: &str| ["# Dev room", "# Rules", "# People", "room ready"].iter().any(|w| t.contains(w));
+    // named, called in the message, or at random
+    for (ids, message, pick, n) in [
+        (&["0002"][..], None, None, 1),
+        (&["0001", "0002"], None, None, 2),
+        (&[], Some("Ada, how are you?"), None, 1),
+        (&[], None, Some(1), 1),
+        (&["0001"], None, Some(1), 2),
+    ] {
+        let c = agent(&fx, "room", "01", ids, message, pick);
+        let t = &c.text;
+        assert!(t.starts_with("# Speaker card: Dev\n\n- This brings people only, not the room \"Dev\"") && !whole(t), "{t}");
+        assert_eq!(t.matches("\n## PROFILE.md").count(), n, "{t}");
+        assert!(card(t).len() < 800 && !card(t).contains("room:"), "{t}");
+        // what comes in parts goes on in the text that the ids give
+        if let Some(ids) = &c.ids {
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            assert_eq!(agent(&fx, "room", "01", &ids, None, None).text, c.steady);
+            assert_eq!(t[c.card..], c.steady[c.steady_offset(c.card)..]);
+        }
+    }
+    // nobody for certain: only that, and who may be meant, with the call that brings them
+    let c = agent(&fx, "room", "01", &[], Some("I saw Ada there."), None);
+    assert!(c.text.contains("calls nobody for certain") && c.text.contains("ids=[\"0001\"])") && c.text.len() < 1000 && !whole(&c.text), "{}", c.text);
+    // the session always brings the room, and so does a call for nobody or one that says it has nothing
+    assert!(whole(&agent(&fx, "session", "01", &[], Some("Ada, how are you?"), None).text));
+    assert!(whole(&agent(&fx, "room", "01", &[], None, None).text));
+    let people = own(&["0002"]);
+    let nothing = bundle::Request { name: "room", target: "01", people: &people, ..Default::default() };
+    assert!(whole(&tools::bundle_with(&fx.ws, &nothing).unwrap()));
+    // where no other bundle prepares the room this one does
+    let alone = fx.read("seogo.toml").replacen("wrap = \"room\"\n", "", 1);
+    fx.write("seogo.toml", &alone);
+    assert!(whole(&agent(&reopen(fx), "room", "01", &["0002"], None, None).text));
+}
+
+/// Somebody of another room is a guest: the rules stay those of the chat, and its own room is what
+/// is prepared again when no card is left.
+#[test]
+fn a_guest_does_not_bring_the_rules_of_their_room() {
+    let t = agent(&fx(""), "room", "02", &["0003"], None, None).text;
+    let line = card(&t).lines().nth(2).unwrap();
+    for s in
+        ["The room of this chat may be another one", "whichever room it is", "how name labels look", "context_bundle(name=\"session\", id=<its name>, ids=["]
+    {
+        assert!(line.contains(s), "{s}: {t}");
+    }
+    assert!(!line.contains("id=\"02\""), "{t}");
+}
+
+/// Five who are together come in one call, by their ids and by their names in a message.
+#[test]
+fn five_people_come_in_one_call() {
+    let ids = ["0001", "0002", "0003", "0004", "0005"];
+    let fx = large(&["0001", "0002", "0003", "0004", "0005", "0006", "0007"].map(|i| (i, "", true)));
+    let session = "name = \"session\"\ntarget = \"room\"\n";
+    let config = fx.read("seogo.toml");
+    assert!(config.contains(session));
+    let wrapped = config.replace(session, "name = \"room\"\ntarget = \"room\"\n");
+    fx.write("seogo.toml", &format!("{wrapped}\n[[bundles]]\n{session}wrap = \"room\"\n[[bundles.cases]]\n"));
+    let fx = reopen(fx);
+    let by_ids = agent(&fx, "room", "01.md", &ids, None, None).text;
+    let by_name = agent(&fx, "room", "01.md", &[], Some("Name0001, Name0002, Name0003, Name0004, Name0005, what do you think?"), None);
+    assert_eq!(by_name.ids, Some(own(&ids)));
+    for t in [&by_ids, &by_name.text] {
+        assert!(t.starts_with("# Speaker card: ") && ids.iter().all(|i| t.contains(&format!("\n# {i}\n"))) && !t.contains("# 0006"), "{t}");
+    }
 }
 
 #[test]

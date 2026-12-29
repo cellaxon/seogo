@@ -362,7 +362,8 @@ texts of a persona come when that persona is going to speak. The answer starts w
 # Room card: Dev
 
 - Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room:1f2e3d4c"]), or for="<the whole message>" instead of ids ...
+- Next: before you write as someone, load their texts: context_bundle(name="room", id="01", ids=["<id or name>"]) (several at once in ids; not those whose texts you still see), or for="<the whole message>" instead of ids ...
+- This text is room:1f2e3d4c.
 - Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
 - Not for texts to other agents, nor for agents given only a coding task.
@@ -427,8 +428,12 @@ Without `ids`, `for` and `pick` there are only basics.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five personas whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
+- **When only the persona changes**, the call on the card brings only that persona: `context_bundle(name="room", id="01", ids=["0002"])`, several at once in `ids`, or `for` and `pick` in place of `ids`. It
+  works where one bundle wraps another (`wrap`), as `session` does with `room`: the wrapped one never had the rules, so for an agent that names or looks for a speaker it leaves out the room too, and says so in its
+  first line. When `for` calls nobody for certain, the answer is only that, and who may be meant. A persona of another room comes the same way: the rules stay those of the room card in the conversation. seogo does not know
+  whether the card is still there, so the line also says what to do when it is gone: prepare the room of the chat. `have=[]` brings everything, and so do `seogo bundle` and a call without `ids`, `for` and `pick`.
 - `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
-  writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
+  names the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
   they come again and the card says so. `have=["0002"]` leaves out the texts of that persona; those have no code. A text without the
   room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
   use `have` after a summary.

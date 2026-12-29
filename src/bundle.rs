@@ -18,6 +18,8 @@ pub struct Request<'a> {
     pub recent_memories: Option<usize>,
     /// What this conversation has already: "room", or members.
     pub have: &'a [String],
+    /// An agent said nothing about what it has: see [`only_people`].
+    pub brief: bool,
     /// How seogo chose `people`, for the card.
     pub choice: Option<&'a crate::speaker::Choice>,
     /// The folder, for a text that somebody answers with: only that one has the faces ([`crate::faces`]).
@@ -208,6 +210,55 @@ pub(crate) fn room_code(cfg: &Config, g: &Graph, name: &str, target: &str) -> Op
     let people = crate::persona::people(cfg, g, case, t, &here(cfg, g, true, &all)).ok()?;
     let room_text = crate::guide::without_offer(cfg, g, without_omitted(&target_text).0);
     Some((g.nodes[t].id.clone(), code_of(g, case, &room_text, &rules.text, &people)))
+}
+
+/// The bundle that a card names for the texts of more people: the one that `b` wraps, when a call of
+/// it with `ids` brings nothing else ([`only_people`]).
+fn for_people<'a>(cfg: &'a Config, g: &Graph, b: &'a BundleDef, target: &str) -> Option<&'a str> {
+    let inner = b.wrap.as_deref()?;
+    let room = room(cfg, g, inner, target).ok()?;
+    (room.card && crate::persona::bundles(cfg).iter().any(|x| x.name == b.name)).then_some(inner)
+}
+
+/// Whether a call gets the texts of people and nothing of the room, and then the line that says so and
+/// where the rules are. This is the one place that decides it.
+///
+/// Agents asked for one person after another and left out `have`, and each time the whole room came
+/// again. So the bundle that another one wraps brings only the people, named or found with `for` and
+/// `pick`: it has no rules, so it never prepared a room. The people may also be guests from another
+/// room than the one of the chat, so the line never asks for this room: the rules are those of the
+/// card in the conversation, and without one (it may have been summarized) the chat's own room comes first.
+///
+/// Everything comes as before when the caller says what it has (also `have=[]`: nothing), asks for
+/// nobody, or when no other bundle prepares this room.
+fn only_people(cfg: &Config, g: &Graph, req: &Request, t: usize) -> Option<String> {
+    if !req.brief || (req.people.is_empty() && req.choice.is_none()) {
+        return None;
+    }
+    let wraps = |b: &BundleDef| {
+        let mut cur = b;
+        while let Some(next) = cur.wrap.as_deref().and_then(|n| find(cfg, n).ok()) {
+            if next.name == req.name {
+                return true;
+            }
+            cur = next;
+        }
+        false
+    };
+    let name = crate::persona::bundles(cfg).into_iter().find(|b| wraps(b) && room_code(cfg, g, &b.name, &g.nodes[t].id).is_some())?;
+    Some(format!(
+        "{ONLY_PEOPLE} the room \"{}\" and its rules. The room of this chat may be another one: follow the Room card that this conversation shows, whichever room it is, also for how name labels look. Only when it shows none (a summary does not count), first prepare the room of this chat: context_bundle(name={}, id=<its name>, ids=[<everyone who speaks>]).",
+        g.nodes[t].label,
+        serde_json::Value::from(name.name.as_str()),
+    ))
+}
+
+/// How the line of [`only_people`] begins.
+const ONLY_PEOPLE: &str = "This brings people only, not";
+
+/// Whether a text is one of [`only_people`]: the code in it is not that of a room it brings.
+pub(crate) fn is_only_people(text: &str) -> bool {
+    text.split("\n\n").take(3).any(|p| p.strip_prefix("- ").is_some_and(|p| p.starts_with(ONLY_PEOPLE)))
 }
 
 /// `room:<8 hex>` of all in the text of a room but the texts of single people.
@@ -752,7 +803,9 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let room_text = crate::guide::without_offer(cfg, g, room_text);
     let room = code_of(g, case, &room_text, rules, &people);
     let rooms: Vec<&String> = req.have.iter().filter(|h| is_room_code(h)).collect();
-    let has_room = rooms.iter().any(|h| **h == room);
+    let only = if card { only_people(cfg, g, req, t) } else { None };
+    let people_only = only.is_some();
+    let has_room = people_only || rooms.iter().any(|h| **h == room);
     let has = had(g, t, &all, req.have)?;
     let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
         if !card {
@@ -830,10 +883,17 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         head.text.push('\n');
         return Ok(CaseText { target: head, rest: body, card: None, has_room: false });
     }
+    // the room is there already, or is not asked for
+    let brief = people_only || (has_room && !req.people.is_empty() && req.choice.is_none());
     let mut notes: Vec<String> = Vec::new();
-    notes.extend(crate::persona::more(cfg, g, case, &chosen));
+    if !brief {
+        notes.extend(crate::persona::more(cfg, g, case, &chosen));
+    }
     let mut left: Vec<String> = Vec::new();
-    if has_room {
+    if let Some(line) = only {
+        // the first thing that is read
+        notes.push(line);
+    } else if has_room {
         left.push("this room's document, the rules and the lines about the people".into());
     }
     if !known.is_empty() {
@@ -887,7 +947,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.text.push('\n');
     }
     if let Some(root) = req.faces.filter(|_| crate::faces::wanted(rules, &target_text)) {
-        notes.extend(crate::faces::note(root, cfg, g, &speakers));
+        notes.extend(crate::faces::note(root, cfg, g, &speakers, brief));
     }
     let who = crate::persona::Speakers {
         case,
@@ -896,6 +956,8 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         named: !req.people.is_empty(),
         room: &room,
         has_room,
+        brief,
+        for_people: if people_only { Some(&asked.name) } else { for_people(cfg, g, asked, &target.id) },
         choice: req.choice,
         everyone: crate::everyone::counts(case, &target_text, here.len()),
         had: !req.have.is_empty(),

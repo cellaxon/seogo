@@ -451,7 +451,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Everything a room or session needs, as one text instead of reading files: call it to prepare the room, and again with ids before you write as someone whose texts you do not have. Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
+        description = "Everything a room or session needs, as one text instead of reading files: call it to prepare the room, and again with ids before you write as someone whose texts you do not have (the card names that call). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {
@@ -462,7 +462,8 @@ impl Seogo {
             people: &r.ids,
             include: &r.include,
             recent_memories: r.recent_memories,
-            have: &r.have,
+            have: r.have.as_deref().unwrap_or_default(),
+            brief: r.have.is_none(),
             ..Default::default()
         };
         let ask = crate::speaker::Ask { message: r.message.as_deref(), pick: r.pick };

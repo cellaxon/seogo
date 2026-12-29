@@ -95,7 +95,8 @@ impl News {
         // (an answer that failed says why; the next one has room for this)
         let text = res.content.first().and_then(|c| c.as_text()).filter(|_| res.content.len() == 1 && res.is_error != Some(true));
         let Some(text) = text.map(|t| t.text.clone()) else { return res.into() };
-        let got = asked.map(|a| (a, code_in(&text)));
+        // (the texts of single people name the code of a room that they do not bring)
+        let got = asked.filter(|_| !bundle::is_only_people(&text)).map(|a| (a, code_in(&text)));
         let rooms = self.rooms(got.as_ref().map(|(a, _)| a.clone()));
         if rooms.is_empty() {
             return res.into();

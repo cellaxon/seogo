@@ -199,9 +199,9 @@ pub struct ContextBundleReq {
     pub pick: Option<usize>,
     /// Leave out what you still see in this conversation: "room:<code>" from its Room
     /// card (the room's document, the rules, the lines about people; they come again
-    /// when they changed) and ids of people. Not after a summary.
+    /// when they changed) and ids of people. Not after a summary. [] = nothing: send all of it.
     #[serde(default)]
-    pub have: Vec<String>,
+    pub have: Option<Vec<String>>,
     /// Optional extra docs to include.
     #[serde(default)]
     pub include: Vec<String>,
