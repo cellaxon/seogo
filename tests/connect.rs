@@ -2164,6 +2164,14 @@ fn turning_the_hooks_off_in_words() {
     assert!(words("ko").contains("by hand"), "{}", words("ko"));
 }
 
+/// Both languages say the same number of times which call prepares the room.
+#[test]
+fn the_instructions_of_both_languages_name_the_bundle_as_often() {
+    let read = |p: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters").join(p)).unwrap();
+    let count = |lang: &str| read(&format!("{}/people.{lang}.md", connect::adapters()[0].client)).matches("{bundle}").count();
+    assert_eq!(count("en"), count("ko"));
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();
