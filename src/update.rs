@@ -346,6 +346,28 @@ fn reads_later_state(p: &Program) -> bool {
     setup::version_at_least(&p.version, setup::OLDEST_SEOGO)
 }
 
+/// Do something that may take long, and after a while say what it is, and again every now and then: who
+/// waits for a plan has to know that it goes on. On stderr, for the plan of an agent is on stdout.
+fn said<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    use std::io::Write as _;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let first = Duration::from_millis(fault::number("SEOGO_TEST_UPDATE_SAID").unwrap_or(5000));
+    std::thread::scope(|t| {
+        let (over, waits) = channel::<()>();
+        t.spawn(move || {
+            let begun = Instant::now();
+            let mut next = first;
+            while waits.recv_timeout(next) == Err(RecvTimeoutError::Timeout) {
+                let _ = writeln!(std::io::stderr(), "  still {what} ({} s)", begun.elapsed().as_secs());
+                next = Duration::from_secs(15);
+            }
+        });
+        let out = f();
+        drop(over);
+        out
+    })
+}
+
 /// Look at everything and decide. Changes nothing (but keeps the two versions).
 /// `known`: checks that were made a moment ago.
 fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) -> Option<BTreeMap<String, Check>>) -> Result<Plan, String> {
@@ -376,7 +398,7 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
         let mine = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).ok_or("no folder of this program")?;
         get::keep(&mine, &place.bin)?
     };
-    let seen = m.look(&place.bin)?;
+    let seen = said("looking which servers of seogo there are on this computer", || m.look(&place.bin))?;
     if let Some(pid) = seen.inside {
         return Err(format!("this runs inside a seogo server (process {pid}, e.g. from its [hooks]) and would end with it; run it in a terminal"));
     }
@@ -407,12 +429,16 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     let code = txn::sha256(of.to_string().as_bytes())[..10].to_string();
 
     let known = known(&code).unwrap_or_default();
-    for i in items.iter_mut().filter(|i| !i.there) {
+    let all = items.iter().filter(|i| !i.there).count();
+    for (n, i) in items.iter_mut().filter(|i| !i.there).enumerate() {
         if !i.restart && !Path::new(&i.server.workspace).is_dir() {
             notes.push(format!("the folder of {} is not there: {}", i.server.name, i.server.workspace));
             continue;
         }
-        let c = known.get(&key(&i.server)).cloned().unwrap_or_else(|| look_into(&i.server, &to, &worker));
+        let c = known.get(&key(&i.server)).cloned().unwrap_or_else(|| {
+            let what = format!("reading {} with seogo {}, folder {} of {all}", i.server.title(), to.version, n + 1);
+            said(&what, || look_into(&i.server, &to, &worker))
+        });
         if let Some(e) = &c.error {
             if i.restart {
                 let too = had.as_ref().is_some_and(|p| check(&i.server, p).is_err());
