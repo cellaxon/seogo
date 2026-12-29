@@ -431,7 +431,7 @@ Without `ids`, `for` and `pick` there are only basics.
 - **When only the persona changes**, the call on the card brings only that persona: `context_bundle(name="room", id="01", ids=["0002"])`, several at once in `ids`, or `for` and `pick` in place of `ids`. It
   works where one bundle wraps another (`wrap`), as `session` does with `room`: the wrapped one never had the rules, so for an agent that names or looks for a speaker it leaves out the room too, and says so in its
   first line. When `for` calls nobody for certain, the answer is only that, and who may be meant. A persona of another room comes the same way: the rules stay those of the room card in the conversation. seogo does not know
-  whether the card is still there, so the line also says what to do when it is gone: prepare the room of the chat. `have=[]` brings everything, and so do `seogo bundle` and a call without `ids`, `for` and `pick`.
+  whether the card is still there, so the line also says what to do when it is gone: prepare the room of the chat. `have=[]` (I have nothing) brings everything, and so do `seogo bundle` and a call without `ids`, `for` and `pick`.
 - `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
   names the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
   they come again and the card says so. `have=["0002"]` leaves out the texts of that persona; those have no code. A text without the

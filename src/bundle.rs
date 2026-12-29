@@ -18,7 +18,7 @@ pub struct Request<'a> {
     pub recent_memories: Option<usize>,
     /// What this conversation has already: "room", or members.
     pub have: &'a [String],
-    /// An agent said nothing about what it has: see [`only_people`].
+    /// An agent did not say that it has nothing: see [`only_people`].
     pub brief: bool,
     /// How seogo chose `people`, for the card.
     pub choice: Option<&'a crate::speaker::Choice>,
@@ -229,8 +229,8 @@ fn for_people<'a>(cfg: &'a Config, g: &Graph, b: &'a BundleDef, target: &str) ->
 /// room than the one of the chat, so the line never asks for this room: the rules are those of the
 /// card in the conversation, and without one (it may have been summarized) the chat's own room comes first.
 ///
-/// Everything comes as before when the caller says what it has (also `have=[]`: nothing), asks for
-/// nobody, or when no other bundle prepares this room.
+/// Everything comes as before when the caller says that it has nothing (`have=[]`) or another text of
+/// the room than the one of now, asks for nobody, or when no other bundle prepares this room.
 fn only_people(cfg: &Config, g: &Graph, req: &Request, t: usize) -> Option<String> {
     if !req.brief || (req.people.is_empty() && req.choice.is_none()) {
         return None;
@@ -245,7 +245,13 @@ fn only_people(cfg: &Config, g: &Graph, req: &Request, t: usize) -> Option<Strin
         }
         false
     };
-    let name = crate::persona::bundles(cfg).into_iter().find(|b| wraps(b) && room_code(cfg, g, &b.name, &g.nodes[t].id).is_some())?;
+    let code = |name: &str| room_code(cfg, g, name, &g.nodes[t].id).map(|(_, code)| code);
+    let with: Vec<(&BundleDef, String)> = crate::persona::bundles(cfg).into_iter().filter(|b| wraps(b)).filter_map(|b| Some((b, code(&b.name)?))).collect();
+    let (name, _) = with.first()?;
+    let mut old = req.have.iter().filter(|h| is_room_code(h)).peekable();
+    if old.peek().is_some() && !old.any(|h| with.iter().any(|(_, c)| c == h) || code(req.name).as_ref() == Some(h)) {
+        return None;
+    }
     Some(format!(
         "{ONLY_PEOPLE} the room \"{}\" and its rules. The room of this chat may be another one: follow the Room card that this conversation shows, whichever room it is, also for how name labels look. Only when it shows none (a summary does not count), first prepare the room of this chat: context_bundle(name={}, id=<its name>, ids=[<everyone who speaks>]).",
         g.nodes[t].label,

@@ -269,6 +269,16 @@ fn another_person_comes_without_the_room() {
     let people = own(&["0002"]);
     let nothing = bundle::Request { name: "room", target: "01", people: &people, ..Default::default() };
     assert!(whole(&tools::bundle_with(&fx.ws, &nothing).unwrap()));
+    // what else the conversation has is no reason to send the room, unless it is another one by now
+    let has = |have: &[&str]| {
+        let (people, have) = (own(&["0002"]), own(have));
+        let req = bundle::Request { name: "room", target: "01", people: &people, have: &have, brief: true, ..Default::default() };
+        tools::bundle_with(&fx.ws, &req).unwrap()
+    };
+    for have in [&[&code(&first)[..], "0001"][..], &["0001"], &[&code(&first)]] {
+        assert!(has(have).starts_with("# Speaker card: Dev") && !whole(&has(have)), "{have:?}");
+    }
+    assert!(whole(&has(&["room:00000000"])));
     // where no other bundle prepares the room this one does
     let alone = fx.read("seogo.toml").replacen("wrap = \"room\"\n", "", 1);
     fx.write("seogo.toml", &alone);

@@ -463,7 +463,7 @@ impl Seogo {
             include: &r.include,
             recent_memories: r.recent_memories,
             have: r.have.as_deref().unwrap_or_default(),
-            brief: r.have.is_none(),
+            brief: r.have.as_ref().is_none_or(|h| !h.is_empty()),
             ..Default::default()
         };
         let ask = crate::speaker::Ask { message: r.message.as_deref(), pick: r.pick };
