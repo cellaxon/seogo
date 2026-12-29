@@ -22,7 +22,7 @@ No format changes, and 0.6.3 reads every folder.
 - **What a long chat keeps.** When an agent program replaces a long chat with a summary, seogo says what belongs into it and that the room is prepared again afterwards, once and with everybody who was speaking: in the
   instructions of a connected bot, and for one that runs Claude Code with two hooks that `seogo setup` puts in. A room can say it for itself, in a section `When this chat is compacted` ([more](docs/config.md#when-a-long-chat-is-compacted)).
 - New: `seogo setup --compact-hook on|off`, and `seogo hook claude`, which the hooks run.
-- **Several who are called together** are known for certain in more ways: in Korean with a particle and a word that calls ("both come here", "I want to talk with ..."), in English with "both of you". When a call isn't certain, the room card has the
+- **Several who are called together** are known for certain in more ways: in Korean with a particle and a word that calls ("both come here", "I want to talk with ..."), in English with "both of you". Where the sentence goes on ("... is here"), nobody is called. When a call isn't certain, the room card has the
   ready call for whom the message may mean.
 - `seogo update` in a `[hooks]` command of a server was refused only while that hook ran. One that took longer than a minute, on a busy computer, was stopped, and the update it had started ended the server. It is refused now, too.
 - `seogo update` says what it is doing when looking at the servers and folders takes longer than a few seconds.
