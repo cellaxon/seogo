@@ -154,6 +154,16 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, syncs: bool, then: impl 
         if let Some(p) = person {
             p.join().unwrap();
         }
+        // a short run may have none of a kind that nobody changed: `compared` needs one, and of the pages two
+        for tool in ["memory_add", "wiki_page_create", "wiki_page_create", "node_create"] {
+            let m = w.mark();
+            let args = match tool {
+                "memory_add" => json!({"id": "0001", "text": m}),
+                "node_create" => writers::person(&m),
+                _ => writers::page(&m),
+            };
+            w.write(1, &mut rng, tool, args, &m);
+        }
         // the command, as a person runs it: it waits as long as saving gets on
         let begun = Instant::now();
         let o = w.command().arg("flush").stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
@@ -276,11 +286,21 @@ fn chains(syncs: bool) {
     assert!(!syncs || other_pc::WORKED.load(Ordering::SeqCst) > 0, "no sync worked beside a server");
 }
 
-/// A few kills; and the comparison would find a mistake of each kind.
 #[test]
 fn a_few_kills_lose_nothing() {
+    compared(4);
+}
+
+/// The clients have no time to write: what the comparison is tried on is there all the same.
+#[test]
+fn a_short_run_is_compared_too() {
+    compared(0);
+}
+
+/// `kills` in one workspace; and the comparison would find a mistake of each kind.
+fn compared(kills: usize) {
     common::isolate_state();
-    let r = chain(1, 4, None, false, |root, before, ledger| {
+    let r = chain(1, kills, None, false, |root, before, ledger| {
         let tmp = tempfile::tempdir().unwrap();
         let mut n = 0;
         let mut found = |what: &str, spoil: &dyn Fn(&Path, &mut Ledger)| {
@@ -297,7 +317,7 @@ fn a_few_kills_lose_nothing() {
         let edited = |p: &String| p.starts_with("memories/") && ledger.edits.iter().any(|e| e.path == *p);
         let yes = |tool: &str| {
             let there = |e: &&Entry| files_with(root, &e.marker).first().is_some_and(|p| !edited(p));
-            ledger.entries.iter().filter(|e| e.said == Said::Yes && e.tool == tool).find(there).unwrap().clone()
+            ledger.entries.iter().filter(|e| e.said == Said::Yes && e.tool == tool).find(there).unwrap_or_else(|| panic!("no {tool} to try it on")).clone()
         };
         let line = |root: &Path, file: &str, with: &str, times: usize| {
             let t = std::fs::read_to_string(root.join(file)).unwrap();

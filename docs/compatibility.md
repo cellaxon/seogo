@@ -120,7 +120,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.3, with a `deprecated` note, and go away in a later version | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.4, with a `deprecated` note, and go away in a later version | n/a |
 
 Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
 
@@ -150,6 +150,9 @@ Added in 0.6.2: `--answer-first`, `--weekly` and `--weekly-at` for `seogo setup`
 
 Added in 0.6.3: nothing. No setting, no command and no format is new, and 0.6.2 reads every folder.
 
+Added in 0.6.4: `--compact-hook` for `seogo setup`, the command `seogo hook claude`, `have=[]` for `context_bundle`, and `<folder>-<hash>.compact-hook-off.txt` beside the record of the connections (per computer, outside the workspace; 0.6.3 passes over it).
+No setting and no format is new, and 0.6.3 reads every folder.
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
@@ -176,14 +179,14 @@ answers `invalid_argument` (unknown field).
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
 
-### Going back from the next version to 0.6.3
+### Going back from 0.6.4 to 0.6.3
 
-`seogo update --back`, or install 0.6.3 and restart the servers. The formats are the same, and nothing has to be undone first.
+`seogo update --back`, or install 0.6.3 and restart the servers. The formats are the same, and nothing has to be undone first, also with [answered writes](write-guarantees.md#writes-that-are-answered-first) turned on.
 
 - The [hooks for long chats](config.md#connections) in the Claude settings of a bot stay and do nothing: 0.6.3 does not know `seogo hook`, and their command ends without an error all the same, so chats are compacted as before. `seogo setup --connect none` of
   0.6.3 does not take them out. To have them gone, run `seogo setup --apply --compact-hook off` before you go back, or delete the two entries with `seogo hook` by hand.
 - The section in the instructions of a bot has a newer version; 0.6.3 leaves it as it is and says so. It still works.
-- A room prepared by 0.6.3 answers `context_bundle(name="room", ...)` with the whole room again.
+- `context_bundle(name="room", ...)` with `ids`, `for` or `pick` brings the whole room again.
 
 ### Going back from 0.6.3 to 0.6.2
 

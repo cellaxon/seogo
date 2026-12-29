@@ -338,12 +338,13 @@ fn invited(text: &[char], end: usize, names: usize, join: bool) -> bool {
         // yaegihaja, iyagihallae, daehwahago sipeo; with "gati" where the talk may be about them
         let gati = r" *,? *(?:\u{B2E4} \u{AC19}\u{C774}|\u{AC19}\u{C774}|\u{D568}\u{AED8}|\u{B458}\u{C774}|\u{C14B}\u{C774})";
         let talk = r"(?:\u{C598}\u{AE30}|\u{C774}\u{C57C}\u{AE30}|\u{B300}\u{D654})(?:\u{B97C}|\u{B098}|\u{B3C4})? ?(?:\u{C880} )?(?:\u{D558}\u{C790}|\u{D560}\u{B798}|\u{D574} ?\u{BCF4}\u{C790}|\u{D558}\u{ACE0} \u{C2F6}\u{C5B4}|\u{D558}\u{ACE0} \u{C2F6}\u{C740}\u{B370}|\u{B098}\u{B204}\u{C790}|\u{B098}\u{B20C}\u{B798})\u{C694}?";
+        // (`all` has no word that calls, so there nothing may follow at all: "dul da. joasseo")
         [
-            format!("^{first} +{word}(?:{stop}|{go_on})"),
-            format!("^{first} +{come_here}{stop}"),
+            format!("^{first},? +{word}(?:{stop}|{go_on})"),
+            format!("^{first},? +{come_here}{stop}"),
             format!("^(?:{gati})? +{talk}{stop}"),
             format!("^{gati} +{talk}{stop}"),
-            format!(r"^ *,? *(?:{every}|\u{{B2E4}} \u{{AC19}}\u{{C774}})(?:$|[.!~,\n\u{{2026}}])"),
+            format!(r"^ *,? *(?:{every}|\u{{B2E4}} \u{{AC19}}\u{{C774}})[.!~\u{{2026}}]* *(?:$|\n)"),
             r"^ *,? *(?:both|all(?: (?:two|three|four|five))?|the (?:two|three|four|five)) of you(?:$|[^\p{L}])".into(),
             format!("^ *,? *{every}(?: |{stop})"),
             r"^ +\u{BD88}\u{B7EC}".into(),
