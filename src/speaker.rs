@@ -316,6 +316,33 @@ fn summoned(text: &[char], at: usize, end: usize) -> bool {
     korean.is_match(&next) || (behind.is_match(&next) && before.is_match(&format!("{cut}{}", stretch(at.saturating_sub(60), at))))
 }
 
+/// Whether the names of a sentence, the last of which ends at `end`, are called by the words behind
+/// them: "<names> dul da wabwa", "<name>-irang yaegihallae", "Ada and Kit, both of you". What was done
+/// with them ("yaegihaesseo") calls nobody, nor does a question whether somebody comes.
+/// `join`: the last name has a particle, so "wabwa" is for somebody else: come with them.
+fn invited(text: &[char], end: usize, many: bool, join: bool) -> bool {
+    static FORMS: std::sync::OnceLock<[regex::Regex; 5]> = std::sync::OnceLock::new();
+    let [come, talk, together, all, of_you] = FORMS.get_or_init(|| {
+        [
+            // <dul da, gati, jom, jigeum, iriro ...> wabwa, wajwo, oseyo, iri wa, bulleojwo
+            r"^(?: *,? *(?:(?:\u{B458}|\u{C14B}|\u{B137}|\u{B2E4}\u{C12F}) \u{B2E4}|\u{BAA8}\u{B450}|\u{C804}\u{BD80}|\u{B2E4}\u{B4E4}|\u{B2E4}|\u{AC19}\u{C774}|\u{D568}\u{AED8}|\u{C880}|\u{C7A0}\u{AE50}|\u{C7A0}\u{C2DC}|\u{C9C0}\u{AE08}|\u{C5BC}\u{B978}|\u{BE68}\u{B9AC}|\u{B2E4}\u{C2DC}|\u{D55C} ?\u{BC88}|\u{C774}\u{B9AC}\u{B85C}?|\u{C5EC}\u{AE30}\u{B85C}?))* +(?:(?:\u{B098}|\u{B4E4}\u{C5B4})?\u{C640} ?(?:\u{BD10}|\u{C918}|\u{C8FC}\u{C138}\u{C694}|\u{BCF4}\u{C138}\u{C694}|\u{C8FC}\u{B77C})|\u{C624}\u{C138}\u{C694}|(?:\u{C774}\u{B9AC}|\u{C5EC}\u{AE30})\u{B85C}? \u{C640}|\u{BD88}\u{B7EC} ?(?:\u{C918}|\u{C8FC}\u{C138}\u{C694}|\u{C8FC}\u{B77C}|\u{C904}\u{B798}))\u{C694}?(?:$|[.!~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}\u{D558}\u{D588}\u{D574}\u{B294}]))",
+            // <gati> yaegihaja, iyagihallae, daehwahago sipeo
+            r"^(?:(?: *,? *(?:\u{B2E4} \u{AC19}\u{C774}|\u{AC19}\u{C774}|\u{D568}\u{AED8}|\u{B458}\u{C774}|\u{C14B}\u{C774})))? +(?:\u{C598}\u{AE30}|\u{C774}\u{C57C}\u{AE30}|\u{B300}\u{D654})(?:\u{B97C}|\u{B098}|\u{B3C4})? ?(?:\u{C880} )?(?:\u{D558}\u{C790}|\u{D560}\u{B798}|\u{D574} ?\u{BCF4}\u{C790}|\u{D558}\u{ACE0} \u{C2F6}\u{C5B4}|\u{D558}\u{ACE0} \u{C2F6}\u{C740}\u{B370}|\u{B098}\u{B204}\u{C790}|\u{B098}\u{B20C}\u{B798})\u{C694}?(?:$|[.!~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}\u{D558}\u{D588}\u{D574}\u{B294}]))",
+            // the same with "gati": without it the talk may be about them
+            r"^(?: *,? *(?:\u{B2E4} \u{AC19}\u{C774}|\u{AC19}\u{C774}|\u{D568}\u{AED8}|\u{B458}\u{C774}|\u{C14B}\u{C774})) +(?:\u{C598}\u{AE30}|\u{C774}\u{C57C}\u{AE30}|\u{B300}\u{D654})(?:\u{B97C}|\u{B098}|\u{B3C4})? ?(?:\u{C880} )?(?:\u{D558}\u{C790}|\u{D560}\u{B798}|\u{D574} ?\u{BCF4}\u{C790}|\u{D558}\u{ACE0} \u{C2F6}\u{C5B4}|\u{D558}\u{ACE0} \u{C2F6}\u{C740}\u{B370}|\u{B098}\u{B204}\u{C790}|\u{B098}\u{B20C}\u{B798})\u{C694}?(?:$|[.!~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}\u{D558}\u{D588}\u{D574}\u{B294}]))",
+            // dul da, set da, modu, da gati
+            r"^ *,? *(?:(?:\u{B458}|\u{C14B}|\u{B137}|\u{B2E4}\u{C12F}) \u{B2E4}|\u{BAA8}\u{B450}|\u{B2E4} \u{AC19}\u{C774})(?:$|[.!~,\n\u{2026}])",
+            r"^ *,? *(?:both|all(?: (?:two|three|four|five))?|the (?:two|three|four|five)) of you(?:$|[^\p{L}])",
+        ]
+        .map(|p| regex::Regex::new(p).expect("a valid pattern"))
+    });
+    let next: String = text[end.min(text.len())..].iter().take(60).map(|c| low(*c)).collect();
+    if join {
+        return talk.is_match(&next);
+    }
+    come.is_match(&next) || (many && [together, all, of_you].iter().any(|f| f.is_match(&next)))
+}
+
 fn is_comma(c: Option<&char>) -> bool {
     matches!(c, Some(',' | '\u{FF0C}' | '\u{3001}'))
 }
@@ -449,7 +476,8 @@ fn between(text: &[char], end: usize) -> Option<(Between, usize)> {
 
 /// Sentences that begin with nothing but names, two or more, up to a mark: all of
 /// them are called ("Ada, Bora and Kit. What do you think?"). After two with a comma
-/// the last one needs no mark ("Ada, Bora, Kit what do you think?"). `spans`: see [`is_list`].
+/// the last one needs no mark ("Ada, Bora, Kit what do you think?"), nor before words that
+/// call them, also one alone ([`invited`]). `spans`: see [`is_list`].
 fn listed(text: &[char], here: &HashMap<char, Vec<Known>>, others: &HashMap<char, Vec<Known>>, spans: &[(usize, usize)]) -> Vec<Item> {
     let find = |at: usize| item(text, at, here, false).or_else(|| item(text, at, others, true));
     let mut out = Vec::new();
@@ -470,6 +498,8 @@ fn listed(text: &[char], here: &HashMap<char, Vec<Known>>, others: &HashMap<char
         let marked = text.get(mark).is_none_or(|c| {
             is_comma(Some(c)) || matches!(c, '.' | ':' | ';' | '?' | '!' | '~' | '\n' | '\u{2026}' | '\u{3002}' | '\u{FF1A}' | '\u{FF1F}' | '\u{FF01}')
         });
+        let invited = invited(text, last.end, items.len() > 1, last.ends == End::Join);
+        let marked = marked || invited;
         // names side by side: two calls, or Korean names before a mark
         let beside = |n: usize| {
             let (a, b) = (&items[n], &items[n + 1]);
@@ -478,7 +508,7 @@ fn listed(text: &[char], here: &HashMap<char, Vec<Known>>, others: &HashMap<char
         // (but "Ada, Bora, Will you look?")
         let word: String = text[mark.min(text.len())..].iter().take_while(|c| c.is_alphanumeric()).map(|c| low(*c)).collect();
         let third = items.len() > 2 && gaps.iter().all(|g| *g == Between::Comma) && last.ends == End::Bare && !matches!(word.as_str(), "" | "you" | "i" | "we");
-        let good = items.len() > 1
+        let good = (items.len() > 1 || invited)
             && !items.iter().all(|i| i.absent)
             && (marked || last.ends == End::Call || third)
             && !(is_comma(text.get(mark)) && is_list(text, mark + 1, spans))
