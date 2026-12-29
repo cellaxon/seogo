@@ -1071,7 +1071,7 @@ fn export_pack(ws: &Workspace, a: PackExport) -> Result<i32, String> {
         export(ws, &r)?
     };
     print(&v);
-    Ok(i32::from(v["ok"] == false))
+    Ok(ended(&v))
 }
 
 /// `call`, with the questions of [`seogo::pack::person`] when a person is at the terminal and there
@@ -1084,7 +1084,7 @@ fn with_pack(choice: seogo::pack::Choice, code: Option<String>, call: seogo::pac
         call(&choice, code.as_deref())?
     };
     print(&v);
-    Ok((i32::from(v["ok"] == false), v["ok"] == true))
+    Ok((ended(&v), v["ok"] == true))
 }
 
 /// `seogo pack import --into` and `seogo init --pack`.
@@ -1150,7 +1150,7 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
         call(&Default::default(), code.as_deref())?
     };
     print(&v);
-    Ok(i32::from(v["ok"] == false))
+    Ok(ended(&v))
 }
 
 /// `seogo restore` into a folder that is in use: the server that runs for it does it, or this process.
@@ -1164,6 +1164,12 @@ fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, S
         }
         by_server(ws, TOOL, &r)?.map_or_else(|| restore(ws, &r), Ok)
     })
+}
+
+/// The exit code of a command about a pack or a backup: 1 also when it asks something back, for then
+/// nothing was made or brought, and a script that only looks at this would go on.
+fn ended(v: &serde_json::Value) -> i32 {
+    i32::from(v["ok"] == false || v["needs"].as_array().is_some_and(|n| !n.is_empty()))
 }
 
 fn print(v: &serde_json::Value) {
