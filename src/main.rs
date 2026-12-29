@@ -283,6 +283,17 @@ enum Cmd {
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
     },
+    /// What the hooks run that `setup` put into the settings of an agent program: for a long
+    /// conversation, what its summary should keep. It reads the event from standard input.
+    Hook {
+        /// The program whose hook it is.
+        client: String,
+        #[arg(long, default_value = "en")]
+        lang: String,
+        /// The bundle that prepares a room.
+        #[arg(long, default_value = "session")]
+        bundle: String,
+    },
     /// Set this computer up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
@@ -326,6 +337,10 @@ enum Cmd {
         /// When the weekly job runs (default "mon 09:00").
         #[arg(long, value_name = "DAY HH:MM")]
         weekly_at: Option<String>,
+        /// The hooks that say, when a long conversation of a bot is made shorter, what the summary should keep, where the agent program has such hooks.
+        /// They are on by themselves; `off` takes them out, and they stay out.
+        #[arg(long, value_parser = ["on", "off"])]
+        compact_hook: Option<String>,
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
@@ -1056,7 +1071,7 @@ fn export_pack(ws: &Workspace, a: PackExport) -> Result<i32, String> {
         export(ws, &r)?
     };
     print(&v);
-    Ok(i32::from(v["ok"] == false))
+    Ok(ended(&v))
 }
 
 /// `call`, with the questions of [`seogo::pack::person`] when a person is at the terminal and there
@@ -1069,7 +1084,7 @@ fn with_pack(choice: seogo::pack::Choice, code: Option<String>, call: seogo::pac
         call(&choice, code.as_deref())?
     };
     print(&v);
-    Ok((i32::from(v["ok"] == false), v["ok"] == true))
+    Ok((ended(&v), v["ok"] == true))
 }
 
 /// `seogo pack import --into` and `seogo init --pack`.
@@ -1135,7 +1150,7 @@ fn with_backup(code: Option<String>, last: &str, call: seogo::pack::person::Few)
         call(&Default::default(), code.as_deref())?
     };
     print(&v);
-    Ok(i32::from(v["ok"] == false))
+    Ok(ended(&v))
 }
 
 /// `seogo restore` into a folder that is in use: the server that runs for it does it, or this process.
@@ -1149,6 +1164,12 @@ fn restore_here(ws: &Workspace, r: &seogo::backup::people::Req) -> Result<i32, S
         }
         by_server(ws, TOOL, &r)?.map_or_else(|| restore(ws, &r), Ok)
     })
+}
+
+/// The exit code of a command about a pack or a backup: 1 also when it asks something back, for then
+/// nothing was made or brought, and a script that only looks at this would go on.
+fn ended(v: &serde_json::Value) -> i32 {
+    i32::from(v["ok"] == false || v["needs"].as_array().is_some_and(|n| !n.is_empty()))
 }
 
 fn print(v: &serde_json::Value) {
@@ -1502,6 +1523,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Cmd::Hook { client, lang, bundle } => {
+            if client == seogo::connect::hook_client() {
+                seogo::hook::run(&lang, &bundle);
+            }
+            Ok(0)
+        }
         Cmd::Guide { topic, lang } => {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
@@ -1522,6 +1549,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             nightly_at,
             weekly,
             weekly_at,
+            compact_hook,
             pc_name,
             receive,
             answer_first,
@@ -1545,6 +1573,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 nightly_at,
                 weekly,
                 weekly_at,
+                compact_hook,
                 pc_name,
                 receive,
                 answer_first,
@@ -1806,6 +1835,7 @@ fn setup_this_pc(
         && ask.connect.is_none()
         && ask.nightly.is_none()
         && ask.weekly.is_none()
+        && ask.compact_hook.is_none()
         && !ask.only_server()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {

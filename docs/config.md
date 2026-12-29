@@ -362,7 +362,8 @@ texts of a persona come when that persona is going to speak. The answer starts w
 # Room card: Dev
 
 - Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room:1f2e3d4c"]), or for="<the whole message>" instead of ids ...
+- Next: before you write as someone, load their texts: context_bundle(name="room", id="01", ids=["<id or name>"]) (several at once in ids; not those whose texts you still see), or for="<the whole message>" instead of ids ...
+- This text is room:1f2e3d4c.
 - Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
 - Not for texts to other agents, nor for agents given only a coding task.
@@ -427,8 +428,12 @@ Without `ids`, `for` and `pick` there are only basics.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five personas whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
+- **When only the persona changes**, the call on the card brings only that persona: `context_bundle(name="room", id="01", ids=["0002"])`, several at once in `ids`, or `for` and `pick` in place of `ids`. It
+  works where one bundle wraps another (`wrap`), as `session` does with `room`: the wrapped one never had the rules, so for an agent that names or looks for a speaker it leaves out the room too, and says so in its
+  first line. When `for` calls nobody for certain, the answer is only that, and who may be meant. A persona of another room comes the same way: the rules stay those of the room card in the conversation. seogo does not know
+  whether the card is still there, so the line also says what to do when it is gone: prepare the room of the chat. `have=[]` (I have nothing) brings everything, and so do `seogo bundle` and a call without `ids`, `for` and `pick`.
 - `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
-  writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
+  names the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
   they come again and the card says so. `have=["0002"]` leaves out the texts of that persona; those have no code. A text without the
   room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
   use `have` after a summary.
@@ -443,6 +448,40 @@ Without `ids`, `for` and `pick` there are only basics.
 - **A bundle without a card** (`layout = "plain"`, or members who are not personas) gives everybody's texts, whatever `for` says:
   nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.
+
+#### When a long chat is compacted
+
+An agent program makes a long conversation shorter: a summary replaces it, and the rules of the room and the texts of the personas are gone. A room can say what belongs into that summary, in a section of its document (`target_doc`)
+with the heading `When this chat is compacted` (in a Korean folder the one that `seogo guide rules --lang ko` names). Two or three lines are enough: what to keep, what to leave out, who goes on afterwards. There is no setting for it. Three examples:
+
+```md
+## When this chat is compacted            <- a tea house, where people come and go
+
+- Keep who is here and what we talk about. Here is whoever spoke in the last 10 answers, five at most: leave out first who has been silent longest. Whoever was sent away is not here any more; whoever was asked to stay is.
+- Of the others only the name and one line about what was said.
+- Afterwards get the texts of all who are here in one call. When a message calls nobody, the one who spoke last answers.
+```
+
+```md
+## When this chat is compacted            <- a pottery class
+
+- Keep the step we are at, the exercise and the hints that were given, what was understood and what was not, and what comes next. An answer that was not told yet: only that it is open, not the answer.
+- Leave out finished exercises word for word.
+- Afterwards the teachers of this step go on.
+```
+
+```md
+## When this chat is compacted            <- a boat yard, where work is done
+
+- Keep decisions and requests in the words they were said in, how far the work is, checks as passed, failed or not run, where the results are, and what must not be done.
+- Leave out the output of commands, and what stands in a document already: its name is enough.
+- Afterwards get the texts of everybody who was speaking in the matter at hand, not only of the last one.
+```
+
+What comes first: what the user writes behind the command for it (`/compact ...`), then this section, then what seogo says by itself. That is: keep the name of the room, who was speaking in the matter at hand, that matter,
+decisions and requests, promises and what is left to do; leave out the texts of rules, room and personas and the output of tools; and go on with the same personas. Passwords, tokens and private memories never belong into a summary.
+
+seogo says this in the [instructions of a connected bot](#connections), and for a bot that runs Claude Code also with two hooks (`--compact-hook`). It does not read the summary: an agent writes it, so look at one when you wrote a new section.
 
 On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
 because an older server would not know them.
@@ -801,7 +840,7 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 - `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
 - **Memories that git leaves out.** When a rule in `.gitignore` keeps some memories out of git and not the others, somebody may want them private, so seogo asks before they are in a backup: `--hidden-memories in` or `out`. The question names the owners and how many, never a text.
   A folder that keeps no memory in git at all (a rule such as `/memories/`) is not asked about, only told so in `notes`. A rule that names an owner (`/memories/0002/`) is, also when nobody else has memories yet. Nor is a folder without git asked about, or a file that git has although a rule names it. Owners with `memory = "private"` are not counted: they stay out anyway. `seogo doctor` says it too, `seogo export` in its `note`, and `seogo pack export` marks such a fact about the world with `"git": "left out"`.
-- **For a scheduled backup:** a question ends with exit code 1, `"ok": false` and `needs`, and nothing was made. Give the answers with the command: `seogo backup --pictures all --hidden-memories in`.
+- **For a scheduled backup:** a question ends with exit code 1 (so do those of `seogo restore` and of `seogo pack`), `"ok": false` and `needs`, and nothing was made. Give the answers with the command: `seogo backup --pictures all --hidden-memories in`.
 - **Private memories stay out, and their number is said**, also those in an older memory store that a `seogo migrate` left in the folder (`left_out` counts what was left out for that, and names up to 20 of the files whose name is not the number of a memory: look there when a text of your own is missing). `--private` puts them into a second file, `<name>.private.seogo-backup.zip`, after a yes. **It is not encrypted.** Keep it where only you can read it.
 - **It is for you alone.** It has what is known about you. For others make a [pack](#a-pack-for-others).
 
@@ -1658,6 +1697,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 | `--weekly on\|off` | A weekly job of the client that says in its main chat [what somebody should look at](clients/scheduling.md#once-a-week-what-somebody-should-look-at). In a week with nothing no agent is started, so it uses nothing. There is none unless you ask for it. |
 | `--weekly-at "mon 09:00"` | The day (`mon` to `sun`) and the time, by the clock of the client; goes with `--weekly on`. Default `mon 09:00`. |
+| `--compact-hook on\|off` | Two hooks in the Claude settings of a bot that runs Claude Code, which say [what a summary of a long chat should keep](#when-a-long-chat-is-compacted). **They are on by themselves**, for connections from before with the next `seogo setup --apply`: the plan shows the file and the lines. `off` takes them out, and they stay out until `on`. |
 
 With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
 (`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
@@ -1738,6 +1778,11 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
 - **The weekly job** is noted in no file, because 0.6.1 does not read a record with a key it does not know. seogo finds it in the list of the client by its name,
   `seogo weekly <number of the folder> <folder>`: leave the beginning of the name as it is. `--weekly on` again changes the same job, and leaves its time unless you name one; a job that somebody edited stays as it is. `--connect none` removes it.
   A folder with the word `commit` or `sync` in its path gets none: 0.6.1 would take it for the daily job. The plan says so.
+- **The hooks for long chats** go into `~/.orca/bots/<bot>/.claude/settings.json`, which counts only for the chats of this bot: `PreCompact`, and `SessionStart` after a compaction. Both run `seogo hook claude`, which reads no workspace, asks no server
+  and always ends without an error. seogo changes only the characters of its own two entries; other hooks and settings stay as they are, to the letter. The text before is kept beside the record (`....before.json`). What was there before
+  comes back to the letter when the hooks go out again, unless somebody changed the file meanwhile, and its rights stay. A file that seogo cannot read or may not replace (no plain JSON, `hooks` of another shape, a link, a second name) is not touched: the
+  plan shows the lines to put in by hand, and the rest of the setup goes on. `--compact-hook off` and `--connect none` work then too. `--connect none` takes the hooks out, and so removes them before seogo itself is removed; without seogo the entries do nothing. An upgrade alone writes nothing there; `seogo doctor`
+  says when they are missing. That they are off is noted in `<folder>-<hash>.compact-hook-off.txt` beside the record.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now. The weekly job of
   a folder that is not there any more is only named, with `--weekly on` or `off`.

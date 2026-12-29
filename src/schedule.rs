@@ -37,6 +37,11 @@ pub const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 const MAX_HOOKS: usize = 2;
 static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The process that ran a hook, for what the hook starts: `seogo update` must not end the server it
+/// runs in, and the hook itself may have been stopped by then ([`HOOK_TIMEOUT`]), so that nobody is
+/// between the two any more.
+pub const HOOK_OF: &str = "SEOGO_HOOK_OF";
+
 /// Run a hook command (argv) in the workspace with one environment variable;
 /// never through a shell; stopped after `HOOK_TIMEOUT`. Ok(exit code).
 pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<i32, String> {
@@ -46,6 +51,7 @@ pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<
         .args(args)
         .current_dir(root)
         .env(var, value)
+        .env(HOOK_OF, std::process::id().to_string())
         // never the server's own stdin and stdout: in a stdio server they are
         // the MCP channel, which a hook must not read from or write into
         .stdin(std::process::Stdio::null())

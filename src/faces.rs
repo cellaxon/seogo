@@ -225,7 +225,8 @@ impl Pictures {
 
 /// What the card says about the faces of the speakers. None: nobody of them has one.
 /// A picture that cannot be made is left out; it never fails the text.
-pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> Option<String> {
+/// `brief`: the conversation has the room, and with it the longer words.
+pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], brief: bool) -> Option<String> {
     let pictures = Pictures::new(root, cfg, g);
     let of = |i: &usize| Some((*i, pictures.of(&g.nodes[*i])?));
     let name = |n: &crate::graph::Node| Some(n.get_str("name")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| n.label.clone());
@@ -243,6 +244,12 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize]) -> 
         }
     }
     (!lines.is_empty()).then(|| {
+        if brief {
+            return format!(
+                "Faces, only when your own instructions say that this chat shows pictures: copy the line of the one who speaks exactly, alone, directly above the name label of every answer.\n{}",
+                lines.join("\n")
+            );
+        }
         format!(
             "Faces, only when your own instructions say that this chat shows pictures (else leave them out): every answer begins with the picture of the one who speaks, copied exactly from here, alone on the line directly above the name label. The same for each one when several speak. When somebody has no picture here, do not mention that.\n{}",
             lines.join("\n")

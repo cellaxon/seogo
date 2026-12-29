@@ -383,6 +383,12 @@ fn a_plan_is_shown_and_then_carried_out() {
     assert!(v["next"].as_str().unwrap().contains(&plan), "{v}");
     assert_eq!((pc.version().as_str(), pc.answers("first"), pc.answers("second")), (OLD, before.0.clone(), before.1.clone()));
 
+    // what takes long is said while it goes on, beside the plan
+    let mut slow = pc.install(&new(), &[]);
+    slow.env("SEOGO_TEST_UPDATE_SAID", "0");
+    let (_, w, e) = pc.run(slow);
+    assert!(w["plan"] == json!(plan) && e.contains("still looking which servers") && e.contains("folder 3 of 3"), "{w} {e}");
+
     let (code, v, e) = pc.run(pc.install(&new(), &["--plan", "0123456789"]));
     assert!(code == 1 && v["ok"] == false && v["plan"] == json!(plan), "{v} {e}");
     // another server is another plan
@@ -1094,6 +1100,17 @@ fn an_update_from_a_hook_is_refused() {
         assert!(Instant::now() < until, "{text}");
         std::thread::sleep(Duration::from_millis(100));
     }
+    // the same when the hook was stopped meanwhile, because it took too long: nothing but what it
+    // told its command says where that runs. A process that is no server is not one, whatever it says
+    let from_hook = |of: u64| {
+        let mut c = pc.install(&new(), &[]);
+        c.env(seogo::schedule::HOOK_OF, of.to_string());
+        pc.run(c)
+    };
+    let (code, v, e) = from_hook(before.1);
+    assert!(code == 1 && format!("{v} {e}").contains("inside a seogo server"), "{v} {e}");
+    let (code, v, e) = from_hook(std::process::id().into());
+    assert!(code == 3 && v["plan"].is_string(), "{v} {e}");
     assert_eq!((pc.answers("first"), pc.version().as_str()), (before, OLD));
 }
 

@@ -18,6 +18,8 @@ pub struct Request<'a> {
     pub recent_memories: Option<usize>,
     /// What this conversation has already: "room", or members.
     pub have: &'a [String],
+    /// An agent did not say that it has nothing: see [`only_people`].
+    pub brief: bool,
     /// How seogo chose `people`, for the card.
     pub choice: Option<&'a crate::speaker::Choice>,
     /// The folder, for a text that somebody answers with: only that one has the faces ([`crate::faces`]).
@@ -210,6 +212,61 @@ pub(crate) fn room_code(cfg: &Config, g: &Graph, name: &str, target: &str) -> Op
     Some((g.nodes[t].id.clone(), code_of(g, case, &room_text, &rules.text, &people)))
 }
 
+/// The bundle that a card names for the texts of more people: the one that `b` wraps, when a call of
+/// it with `ids` brings nothing else ([`only_people`]).
+fn for_people<'a>(cfg: &'a Config, g: &Graph, b: &'a BundleDef, target: &str) -> Option<&'a str> {
+    let inner = b.wrap.as_deref()?;
+    let room = room(cfg, g, inner, target).ok()?;
+    (room.card && crate::persona::bundles(cfg).iter().any(|x| x.name == b.name)).then_some(inner)
+}
+
+/// Whether a call gets the texts of people and nothing of the room, and then the line that says so and
+/// where the rules are. This is the one place that decides it.
+///
+/// Agents asked for one person after another and left out `have`, and each time the whole room came
+/// again. So the bundle that another one wraps brings only the people, named or found with `for` and
+/// `pick`: it has no rules, so it never prepared a room. The people may also be guests from another
+/// room than the one of the chat, so the line never asks for this room: the rules are those of the
+/// card in the conversation, and without one (it may have been summarized) the chat's own room comes first.
+///
+/// Everything comes as before when the caller says that it has nothing (`have=[]`) or another text of
+/// the room than the one of now, asks for nobody, or when no other bundle prepares this room.
+fn only_people(cfg: &Config, g: &Graph, req: &Request, t: usize) -> Option<String> {
+    if !req.brief || (req.people.is_empty() && req.choice.is_none()) {
+        return None;
+    }
+    let wraps = |b: &BundleDef| {
+        let mut cur = b;
+        while let Some(next) = cur.wrap.as_deref().and_then(|n| find(cfg, n).ok()) {
+            if next.name == req.name {
+                return true;
+            }
+            cur = next;
+        }
+        false
+    };
+    let code = |name: &str| room_code(cfg, g, name, &g.nodes[t].id).map(|(_, code)| code);
+    let with: Vec<(&BundleDef, String)> = crate::persona::bundles(cfg).into_iter().filter(|b| wraps(b)).filter_map(|b| Some((b, code(&b.name)?))).collect();
+    let (name, _) = with.first()?;
+    let mut old = req.have.iter().filter(|h| is_room_code(h)).peekable();
+    if old.peek().is_some() && !old.any(|h| with.iter().any(|(_, c)| c == h) || code(req.name).as_ref() == Some(h)) {
+        return None;
+    }
+    Some(format!(
+        "{ONLY_PEOPLE} the room \"{}\" and its rules. The room of this chat may be another one: follow the Room card that this conversation shows, whichever room it is, also for how name labels look. Only when it shows none (a summary does not count), first prepare the room of this chat: context_bundle(name={}, id=<its name>, ids=[<everyone who speaks>]).",
+        g.nodes[t].label,
+        serde_json::Value::from(name.name.as_str()),
+    ))
+}
+
+/// How the line of [`only_people`] begins.
+const ONLY_PEOPLE: &str = "This brings people only, not";
+
+/// Whether a text is one of [`only_people`]: the code in it is not that of a room it brings.
+pub(crate) fn is_only_people(text: &str) -> bool {
+    text.split("\n\n").take(3).any(|p| p.strip_prefix("- ").is_some_and(|p| p.starts_with(ONLY_PEOPLE)))
+}
+
 /// `room:<8 hex>` of all in the text of a room but the texts of single people.
 fn code_of(g: &Graph, case: &CaseDef, room_text: &str, rules: &str, people: &str) -> String {
     let lists: Vec<String> = case.pick_docs.iter().filter(|_| case.pick).map(|p| pick_doc(g, p)).collect();
@@ -250,14 +307,18 @@ fn takes_everyone(case: &CaseDef, card: bool, members: usize) -> bool {
     if card { case.people.as_deref() == Some("full") || members == 1 } else { !case.pick }
 }
 
+fn types_of(g: &Graph, all: &[usize]) -> Vec<String> {
+    all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// The members of a target that these ids or names mean.
-pub fn named(g: &Graph, t: usize, all: &[usize], names: &[String]) -> Result<Vec<usize>, String> {
-    let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+pub fn named(cfg: &Config, g: &Graph, name: &str, t: usize, all: &[usize], names: &[String]) -> Result<Vec<usize>, String> {
+    let types = types_of(g, all);
     let mut out = Vec::new();
     for p in names {
         let i = resolve(g, p, &types)?;
         if !all.contains(&i) {
-            return Err(format!("{} is not a member of {}", g.nodes[i].label, g.nodes[t].label));
+            return Err(format!("{} is not a member of {}{}", g.nodes[i].label, g.nodes[t].label, elsewhere(cfg, g, name, t, i).unwrap_or_default()));
         }
         if !out.contains(&i) {
             out.push(i);
@@ -266,13 +327,32 @@ pub fn named(g: &Graph, t: usize, all: &[usize], names: &[String]) -> Result<Vec
     Ok(out)
 }
 
+/// How to bring somebody who is a member of another room: with the inner bundle, so without that
+/// room's rules.
+fn elsewhere(cfg: &Config, g: &Graph, name: &str, t: usize, i: usize) -> Option<String> {
+    let inner = find(cfg, name).ok()?.wrap.as_deref().unwrap_or(name);
+    let there = |r: usize| r != t && !crate::persona::ended(cfg, &g.nodes[r]) && room(cfg, g, inner, &g.nodes[r].id).is_ok_and(|x| x.members.contains(&i));
+    let (_, r) = g.of_type(&g.nodes[t].ty).find(|(r, _)| there(*r))?;
+    let q = |s: &str| serde_json::Value::from(s);
+    Some(format!(", but of {}: context_bundle(name={}, id={}, ids=[{}]) brings them as a guest", r.label, q(inner), q(&r.id), q(&g.nodes[i].id)))
+}
+
 fn is_room_code(have: &str) -> bool {
     have == HAVE_ROOM || have.starts_with("room:")
 }
 
 /// The members among what a conversation has already (`have`).
-pub fn had(g: &Graph, t: usize, all: &[usize], have: &[String]) -> Result<Vec<usize>, String> {
-    named(g, t, all, &have.iter().filter(|h| !is_room_code(h)).cloned().collect::<Vec<_>>())
+pub fn had(g: &Graph, all: &[usize], have: &[String]) -> Result<Vec<usize>, String> {
+    let types = types_of(g, all);
+    let mut out = Vec::new();
+    for h in have.iter().filter(|h| !is_room_code(h)) {
+        let i = resolve(g, h, &types)?;
+        // a guest of another room is not one of this room's
+        if all.contains(&i) && !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
 }
 
 /// Members (graph index) and the bytes of their texts.
@@ -752,8 +832,10 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let room_text = crate::guide::without_offer(cfg, g, room_text);
     let room = code_of(g, case, &room_text, rules, &people);
     let rooms: Vec<&String> = req.have.iter().filter(|h| is_room_code(h)).collect();
-    let has_room = rooms.iter().any(|h| **h == room);
-    let has = had(g, t, &all, req.have)?;
+    let only = if card { only_people(cfg, g, req, t) } else { None };
+    let people_only = only.is_some();
+    let has_room = people_only || rooms.iter().any(|h| **h == room);
+    let has = had(g, &all, req.have)?;
     let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
         if !card {
             let mut head = Rendered::default();
@@ -775,7 +857,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     } else if req.people.is_empty() {
         here.clone()
     } else {
-        named(g, t, &all, req.people)?
+        named(cfg, g, req.name, t, &all, req.people)?
     };
     // the speakers whose texts this conversation lacks
     let (known, sent): (Vec<usize>, Vec<usize>) = chosen.iter().copied().partition(|i| has.contains(i));
@@ -830,10 +912,17 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         head.text.push('\n');
         return Ok(CaseText { target: head, rest: body, card: None, has_room: false });
     }
+    // the room is there already, or is not asked for
+    let brief = people_only || (has_room && !req.people.is_empty() && req.choice.is_none());
     let mut notes: Vec<String> = Vec::new();
-    notes.extend(crate::persona::more(cfg, g, case, &chosen));
+    if !brief {
+        notes.extend(crate::persona::more(cfg, g, case, &chosen));
+    }
     let mut left: Vec<String> = Vec::new();
-    if has_room {
+    if let Some(line) = only {
+        // the first thing that is read
+        notes.push(line);
+    } else if has_room {
         left.push("this room's document, the rules and the lines about the people".into());
     }
     if !known.is_empty() {
@@ -887,7 +976,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.text.push('\n');
     }
     if let Some(root) = req.faces.filter(|_| crate::faces::wanted(rules, &target_text)) {
-        notes.extend(crate::faces::note(root, cfg, g, &speakers));
+        notes.extend(crate::faces::note(root, cfg, g, &speakers, brief));
     }
     let who = crate::persona::Speakers {
         case,
@@ -896,6 +985,8 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         named: !req.people.is_empty(),
         room: &room,
         has_room,
+        brief,
+        for_people: if people_only { Some(&asked.name) } else { for_people(cfg, g, asked, &target.id) },
         choice: req.choice,
         everyone: crate::everyone::counts(case, &target_text, here.len()),
         had: !req.have.is_empty(),

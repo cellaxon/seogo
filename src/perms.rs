@@ -119,6 +119,25 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), String> 
     })
 }
 
+/// Replace a file of the user that may hold secrets, with its rights as they were: the new one is
+/// readable by its owner alone until it has them, and has them before it takes the name.
+pub fn replace_as_it_was(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    let tmp = private_tmp(path);
+    let rest = || {
+        let f = std::fs::OpenOptions::new().write(true).open(&tmp)?;
+        #[cfg(unix)]
+        if let Ok(m) = std::fs::metadata(path) {
+            f.set_permissions(m.permissions())?;
+        }
+        crate::calllog::disk_sync(|| f.sync_all())?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    write_private_at(&tmp, data).and_then(|_| rest().map_err(|e| format!("{}: {e}", path.display()))).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Create a secret file only if it does not exist yet (written in full to a
 /// temporary file, then linked into place, which fails if the name exists).
 /// Returns false when the file already existed.

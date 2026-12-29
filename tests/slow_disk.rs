@@ -19,7 +19,7 @@ use writers::{Got, World};
 
 /// A request may wait 5 s until its write starts. The rest is for this PC, which may have
 /// much else to do; a call that waits for the disk never comes back here.
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 
 const PRIVATE: &str = ", memory = \"private\"";
 
@@ -402,13 +402,13 @@ fn a_private_entry_does_not_wait_for_a_merge_that_is_over() {
     pc.w.fx.write("seogo.toml", &private.replacen(PRIVATE, "", 1));
     let v = pc.ok("memory_add", pc.write("", 0, json!({"id": "me", "text": "The Zanzibar matter."})));
     assert_eq!(v["status"], "accepted", "{v}");
-    // tried after 0, 1, 3, 7 and 15 seconds, and then after 31
-    std::thread::sleep(Duration::from_millis(16_500));
+    // tried after 0, 1, 3, 7, 15 and 31 seconds, and then after 63
+    std::thread::sleep(Duration::from_millis(32_500));
     std::fs::remove_file(&merge).unwrap();
     pc.w.fx.write("seogo.toml", &private);
     let (v, took) = pc.call("memory_update", &pc.write("", 1, json!({"id": v["item"]["id"], "text": "The Zanzibar matter is settled."})));
     assert_eq!(v.unwrap()["status"], "saved");
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert!(took < Duration::from_secs(25), "{took:?}");
 }
 
 /// `folder`: where there is no room (empty: nowhere). The first writes are answered before that.

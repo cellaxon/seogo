@@ -74,7 +74,11 @@ impl Pc {
 }
 
 pub fn read(o: &std::process::Output) -> Result<Value, String> {
-    serde_json::from_slice(&o.stdout).map_err(|_| String::from_utf8_lossy(&o.stderr).to_string())
+    let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| String::from_utf8_lossy(&o.stderr).to_string())?;
+    // whoever looks only at the exit code hears that something is asked back, and that nothing was done
+    let asks = v["needs"].as_array().is_some_and(|n| !n.is_empty());
+    assert!(!asks || o.status.code() == Some(1), "{:?} {v}", o.status);
+    Ok(v)
 }
 
 /// With what the first person's room and the fields of the folder need.

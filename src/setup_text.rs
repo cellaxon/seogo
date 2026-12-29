@@ -32,6 +32,14 @@ fn step(a: &Value, lang: Option<&str>) -> String {
             None => ("pc_not_named", vec![]),
         }),
         _ if step.ends_with(" weekly") => whose(" weekly").and_then(|name| weekly(a, &detail, name, lang)),
+        _ if step.ends_with(" compaction") => {
+            let name = whose(" compaction");
+            if detail == crate::connect::KEEP_OFF {
+                return say(lang, "compact_keep_off", &[("name", name.unwrap_or_default())]);
+            }
+            let known = [("add two hooks", "compact"), ("bring up to date two hooks", "compact_change"), ("take the two hooks", "compact_off")];
+            name.zip(known.iter().find(|(start, _)| does(start)).map(|(_, k)| *k)).map(|(name, k)| (k, vec![("name", name)]))
+        }
         _ if step.ends_with(" nightly") => whose(" nightly").and_then(|name| nightly(a, &detail, name)),
         _ if a["sections"].is_array() => Some((if does("create ") { "agents_new" } else { "agents" }, vec![("step", step.clone())])),
         _ if does("create a room token") => step.strip_prefix("room ").map(|name| ("room", vec![("name", name.to_string())])),

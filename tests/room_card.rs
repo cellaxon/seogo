@@ -71,7 +71,7 @@ fn a_room_is_prepared_with_basics_and_a_named_person_comes_whole() {
         ],
     );
     let c = card(&t);
-    for s in ["not chosen yet", "context_bundle(name=\"session\", id=\"01\", ids=", "before you write", "name label", "truncated"] {
+    for s in ["not chosen yet", "context_bundle(name=\"room\", id=\"01\", ids=", "before you write", "name label", "truncated"] {
         assert!(c.contains(s), "{s}: {c}");
     }
     assert!(!t.contains("Likes tea.") && !t.contains("Keeps files plain.") && t.contains("Never write as a person from such a line alone"), "{t}");

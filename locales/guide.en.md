@@ -7,7 +7,7 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - Before you change anything, say in plain words what will change. Do it only after a clear yes to that.
 - To choose or change the world, to add a room or a person: also when the request is exact, first show on one screen all that you would write. Mark what the user did not say (it comes from a sample, or is your suggestion). One yes is for all of it. Only when the user says to do it without asking, do it at once.
 - Never ask for a token, a password or a key, and never show one. Do not run `seogo token` in a chat: it prints an address with a token.
-- `seogo setup` shows what would change on this PC, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.{program}
+- `seogo setup` shows what would change on this computer, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.{program}
 <!-- program.plain -->
 When a shell does not find `seogo`, write `{path}` in its place.
 <!-- program.quoted -->
@@ -20,10 +20,10 @@ When a shell does not find `seogo`, write `& "{path}"` in its place in PowerShel
 - Check: {check}
 - People: {people}
 - Rooms: {rooms}
-- This PC: {pc}
+- This computer: {pc}
 - Keeper: {keeper}
 <!-- now.pcs -->
-- PCs: {n} are written down here. `seogo doctor` says which seogo each had (`other PCs`)
+- Computers: {n} are written down here. `seogo doctor` says which seogo each had (`other PCs`)
 <!-- check.ok -->
 no errors
 <!-- check.errors -->
@@ -47,7 +47,7 @@ there is no `.seogo/setup.toml`
 <!-- next.check -->
 The files have errors. Tell the user the first one and offer to correct it.
 <!-- next.connect -->
-Set up this PC: the server, the tokens and the agents that use it.
+Set up this computer: the server, the tokens and the agents that use it.
 <!-- next.interview -->
 The first interview has not been done. Offer to ask a few things. What the user asked for comes first.
 <!-- next.person -->
@@ -67,23 +67,23 @@ Nothing is missing. Ask what the user wants to do.
 - `daily`: how to use it day by day
 - `where`: where things are in the folder
 - `check`: correct errors
-- `connect`: set up this PC and connect agents
+- `connect`: set up this computer and connect agents
 - `panel`: a panel beside the chat with the people, to call them with a click
 - `interview`: a few questions in the first conversation that set this folder up together
 - `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
 - `room`: add, change or close a room
 - `members`: who is in which room
-- `rules`: rules, and how people talk
+- `rules`: rules, how people talk, and what a long chat keeps
 - `memory`: what is remembered
-- `private`: what stays on this PC and out of git
+- `private`: what stays on this computer and out of git
 - `personal`: when a person is asked something about themselves that is not written down
 - `photos`: portraits, references and other pictures of people
 - `faces`: the small picture above an answer, turning it off and on
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
-- `other-pc`: use the workspace on another PC
+- `other-pc`: use the workspace on another computer
 - `pack`: take in or give away a world with its people, and make a backup or bring one back (`seogo pack`, `seogo backup`, `seogo restore`)
 <!-- check -->
 ## Correct errors
@@ -144,9 +144,9 @@ Nothing is written down about the world or the user yet.
 <!-- interview.personal-settled -->
 6. Personal details: not a question any more, the rule `personal` says it. Leave step 3 below out.
 <!-- interview.private -->
-7. What stays on this PC: may what the user says about health, money and family be written down on this PC only, outside git? Suggest yes. Say in one line that it is not a secret store: every program on this PC can read it, and so can every room.
+7. What stays on this computer: may what the user says about health, money and family be written down on this computer only, outside git? Suggest yes. Say in one line that it is not a secret store: every program on this computer can read it, and so can every room.
 <!-- interview.private-settled -->
-7. What stays on this PC: not a question any more, a rule says it.
+7. What stays on this computer: not a question any more, a rule says it.
 <!-- interview.world -->
 What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
 <!-- interview.world-memory -->
@@ -160,7 +160,7 @@ The world: not a question any more, it is written down above. Show no samples of
 2. The answer to question 1: `memory_add(id="{user}", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
 3. The rule for personal details: put the text of the choice from `workspace_guide(topic="personal", lang="en")` into the rule `personal`. When the rule has lines of the user, they stay. It holds for everybody, so it does not go into the cards.
 4. The room, then the people: topics `room` and `person` say how. Give each person the ids of their rooms in `rooms` from the start. A card has only what was in the summary.
-5. What stays on this PC, after a yes to question 7: do as `workspace_guide(topic="private", lang="en")` says, without asking again.
+5. What stays on this computer, after a yes to question 7: do as `workspace_guide(topic="private", lang="en")` says, without asking again.
 6. When the document of a room (`ROOM.md`) has the line that offers the first interview, write the document without that line. Then call `workspace_check`.
 <!-- interview.steps-memory -->
 1. {world}
@@ -229,7 +229,7 @@ like in the files that are there
 <!-- no-type -->
 This workspace has no such kind of node. `seogo.toml` says what it holds; see https://github.com/cellaxon/seogo/blob/main/docs/config.md. Ask what the user wants it for before you suggest a change there.
 <!-- connect -->
-## Set up this PC and connect agents
+## Set up this computer and connect agents
 
 1. Run `seogo setup`. It changes nothing. Without a `.seogo/setup.toml` it says so: then offer to write one, see https://github.com/cellaxon/seogo/blob/main/docs/config.md
 2. Tell the user in plain words what each action marked "would" does, one line each. The commands of `clients` and `schedule` come from the folder: look at them well when somebody else made it.
@@ -256,7 +256,7 @@ seogo has a panel for Orca's right sidebar: the people of a room with their face
 
 It needs a git repository. seogo commits only the files it wrote itself.
 
-1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this PC, and with them every other commit of this branch that is not on the remote yet, also those people made. Say so, and do it only when the user asked for it.
+1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this computer, and with them every other commit of this branch that is not on the remote yet, also those people made. Say so, and do it only when the user asked for it.
 2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time. It notices the change within a minute and needs no restart.
 3. With push, or with a summary for the user every day: when an agent program is connected with seogo, run `seogo setup --nightly push` (or `commit`, without a push), show the plan, and after a yes run the command that `next` names. Without one, a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
 4. Show the change, ask, make it, and run `seogo doctor`.
@@ -296,16 +296,16 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 - Everything: `seogo restore <backup> --into <new folder>`. A folder that is in use is never replaced.
 - Somebody into this folder: `seogo restore <backup> --people Sora`. What is here stays; `--take <file>` takes the text of the backup instead, and only for files that the user named.
 - Private memories: `seogo restore <file of the private ones>` in the folder. Never say what is in them.
-- When it says that this PC did not make the backup, tell the user before anything else: it has rules and settings, and those of a stranger should not be used.
+- When it says that this computer did not make the backup, tell the user before anything else: it has rules and settings, and those of a stranger should not be used.
 <!-- other-pc -->
-## Use the workspace on another PC
+## Use the workspace on another computer
 
 1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
-2. On the other PC the user installs seogo, clones the repository and runs `seogo init <folder>` in a terminal: it checks the folder and sets up that PC.
-3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
-4. Which agent is connected is chosen again on each PC.
-5. `seogo sync` on each PC commits what is there and merges the changes of the other. The first time, say so and ask.
-6. So that what the other PCs push comes by itself: `seogo setup --receive 30` shows what it means. It brings rules and settings of the others without a question, and it does not push. After a yes run the command that `next` names.
+2. On the other computer the user installs seogo, clones the repository and runs `seogo init <folder>` in a terminal: it checks the folder and sets up that computer.
+3. Tokens do not travel. Each computer makes its own. Never copy them and never put them into the repository.
+4. Which agent is connected is chosen again on each computer.
+5. `seogo sync` on each computer commits what is there and merges the changes of the other. The first time, say so and ask.
+6. So that what the other computers push comes by itself: `seogo setup --receive 30` shows what it means. It brings rules and settings of the others without a question, and it does not push. After a yes run the command that `next` names.
 <!-- about -->
 ## What this is
 
@@ -314,7 +314,7 @@ Explain it in two or three sentences of your own, then ask what the user wants t
 - An agent forgets what it learned when a conversation ends. seogo keeps rules, people, memories and other texts as plain files in one folder, and gives them to every agent that is connected. It is used in Orca every day; other programs that speak MCP can be connected too, but were tried only in part.
 - So each conversation starts from the same texts, and what is learned in one is there in the next.
 - A room is a place to talk: who is in it and which rules hold. An agent gets the texts of a room before it answers there, and then answers as one of its people.
-- The files belong to the user. They can be read and changed with any editor, and with git they have a history and travel to other PCs. seogo sends nothing anywhere by itself.
+- The files belong to the user. They can be read and changed with any editor, and with git they have a history and travel to other computers. seogo sends nothing anywhere by itself.
 - When the user asks for more: https://github.com/cellaxon/seogo
 <!-- where -->
 ## Where things are
@@ -323,7 +323,7 @@ The folder is `{root}`. Name only what the user asked about.
 
 {places}
 
-What belongs to this PC alone (locks, the log of writes) is in `.seogo/local/` and stays out of git. Tokens are outside the folder.
+What belongs to this computer alone (locks, the log of writes) is in `.seogo/local/` and stays out of git. Tokens are outside the folder.
 <!-- where.type -->
 - `{type}`: {where}
 <!-- where.memory -->
@@ -382,6 +382,12 @@ First find out which one the user means.
 Show the old and the new line, and say for whom it holds. After a yes, write it and call `workspace_check`. Keep a rule short: agents read it before every first answer. A rule that is needed only now and then belongs into a text that is read when needed.
 
 An open chat has the new rule after its room is prepared again.
+
+**What a long chat keeps.** An agent program replaces a long chat with a summary. Without a word about it the summary keeps the room, who was speaking, the matter at hand, decisions, promises and what is left to do, and the same people go on. When the user wants something else for a room, write a section with the heading "When this chat is compacted" into that room's document, two or three lines: what to keep, what to leave out, who goes on. Examples:
+
+- A tea house, where people come and go: "Keep who is here (spoke in the last 10 answers, five at most, not those who were sent away) and what we talk about. Of the others the name and one line. Afterwards get the texts of all who are here in one call; when nobody is called, the one who spoke last answers."
+- A pottery class: "Keep the step we are at, the exercise, the hints given, and that its answer is not told yet, without the answer. Leave out finished exercises. Afterwards the teachers of this step go on."
+- A boat yard, where work is done: "Keep decisions and requests word for word, how far the work is, checks as passed, failed or not run, and what must not be done. Leave out the output of commands. Afterwards get everybody who was speaking in the matter at hand, not only the last one."
 <!-- rules.person -->
 change the card of that person, `node_update` with `docs`. Send the whole text with only that line changed.
 <!-- rules.person-file -->
@@ -419,17 +425,17 @@ Change the text in its file ({where}).
 
 Memories are off in this folder: `seogo.toml` has no `[memory]` that can be written. Ask whether the user wants them and show the change first: https://github.com/cellaxon/seogo/blob/main/docs/config.md
 <!-- private -->
-## What stays on this PC
+## What stays on this computer
 
-What the user says about health, money or family can be written down on this PC only. {now}
+What the user says about health, money or family can be written down on this computer only. {now}
 
 1. Ask whether the user wants that, unless they said so already. Say what it is and what it is not:
    - It never goes into a commit, a commit message, a push or a normal export, and searches leave it out.
-   - It is not a secret store. It is not encrypted, and every program on this PC can read the files. Every room can, too: a room says its own name, so hiding it from some rooms would not keep anything safe.
-   - There is one copy. `git clean -fdx` deletes it, and so does losing this PC. With a mirror folder on this PC, `seogo mirror --private yes` copies it there as well (not when memory is in a database); ask first, because that folder may be in a cloud. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another PC.
+   - It is not a secret store. It is not encrypted, and every program on this computer can read the files. Every room can, too: a room says its own name, so hiding it from some rooms would not keep anything safe.
+   - There is one copy. `git clean -fdx` deletes it, and so does losing this computer. With a mirror folder on this computer, `seogo mirror --private yes` copies it there as well (not when memory is in a database); ask first, because that folder may be in a cloud. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another computer.
    - Texts of the conversation itself are kept by the agent program, not by seogo.
 2. {how}
-3. To delete something for good: `memory_forget` with `purge=true`. Until then the text before a change stays in the undo records of this PC for up to 7 days.
+3. To delete something for good: `memory_forget` with `purge=true`. Until then the text before a change stays in the undo records of this computer for up to 7 days.
 
 {text}
 <!-- private.there -->
@@ -473,11 +479,11 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 ## Keeping it safe
 
 - **Committed?** `seogo summary` says what was written and whether it is committed and pushed. `seogo commit` commits what seogo wrote; say so first. Every day by itself: topic `nightly`.
-- **Pushed?** Pushing sends the commits away from this PC. `seogo sync` commits and merges the changes of other PCs, so ask before the first one too. Show from the `push_plan` in its answer what goes where. The push is a clear yes of its own, not part of another one. After it run `seogo sync --push --plan <code>`: only what you showed is pushed.
+- **Pushed?** Pushing sends the commits away from this computer. `seogo sync` commits and merges the changes of other computers, so ask before the first one too. Show from the `push_plan` in its answer what goes where. The push is a clear yes of its own, not part of another one. After it run `seogo sync --push --plan <code>`: only what you showed is pushed.
 - **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
-- **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
+- **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this computer.
 - **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.
-- **More than one PC?** An older seogo cannot read a folder with a setting it does not know. Before you add a new one to `seogo.toml`, look at `other PCs` in `seogo doctor`, and ask about PCs that are not in it: not every PC is.
+- **More than one computer?** An older seogo cannot read a folder with a setting it does not know. Before you add a new one to `seogo.toml`, look at `other PCs` in `seogo doctor`, and ask about computers that are not in it: not every computer is.
 <!-- photos -->
 ## Pictures of people
 
@@ -550,7 +556,7 @@ No rule is set for every room here, so do it in each room.
 
 `seogo.toml` has no place for all of them yet. There is: {there}. {off}
 
-Ask first whether every PC that uses this folder has seogo 0.4.0 or newer: an older one cannot read `seogo.toml` with these settings any more. When one is older, it is upgraded first. Put `min_seogo = "0.4.0"` into `.seogo/setup.toml` together with them.
+Ask first whether every computer that uses this folder has seogo 0.4.0 or newer: an older one cannot read `seogo.toml` with these settings any more. When one is older, it is upgraded first. Put `min_seogo = "0.4.0"` into `.seogo/setup.toml` together with them.
 
 Say in one sentence what is added: one portrait for each person, references for making new pictures, and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
 
@@ -568,7 +574,7 @@ the rule that keeps {n} files out is in `.seogo/setup.toml` already, but not in 
 <!-- photos.extra -->
 - Extra photos: {value}
 <!-- photos.gone -->
-- Registered, but not on this PC: {value}
+- Registered, but not on this computer: {value}
 <!-- photos.waiting -->
 - Not registered yet: {value}
 <!-- photos.git-wrong -->
@@ -606,15 +612,15 @@ the extra photos that are not registered yet.
 <!-- photos.next-done -->
 nothing is missing. Ask what the user wants to add or change.
 <!-- photos.no-git -->
-This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
+This folder is in no git repository. The files are on this computer only: tell the user to keep a backup.
 <!-- photos.git-ask -->
-Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` takes the registered ones, and no other file next to them. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other computers and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` takes the registered ones, and no other file next to them. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
 <!-- photos.git-kind -->
  It takes only registered files, because others lie next to them: put it in place again after new ones.
 <!-- photos.git-out -->
-They stay out of git: they do not come to other PCs and need a backup of their own.
+They stay out of git: they do not come to other computers and need a backup of their own.
 <!-- photos.git-in -->
-They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this PC only. Never say that they are in git before that. To take one out again, archive its registration (`resource_delete`) or list it in `.gitignore`: with `git rm --cached` alone a later `seogo commit` takes it again.
+They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this computer only. Never say that they are in git before that. To take one out again, archive its registration (`resource_delete`) or list it in `.gitignore`: with `git rm --cached` alone a later `seogo commit` takes it again.
 <!-- photos.import -->
 5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->
@@ -675,6 +681,6 @@ Another name or role, a pause or leaving: do it as the files that are there show
 <!-- change.person -->
 A person's memories stay with them.
 <!-- change.room-rights -->
-The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each PC.
+The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each computer.
 <!-- change.room -->
 After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same.{rights} Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.

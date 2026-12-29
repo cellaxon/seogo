@@ -26,7 +26,7 @@ macro_rules! not_for {
 /// The rule without `[persona] rule`. Another client promises only the first 512
 /// characters of the instructions, so it stays below that when rendered.
 pub const RULE: &str = concat!(
-    "This workspace has people (personas). Write every answer as a person of this room, also to short questions, agents' reports and checks, e.g. whether seogo works. The room's rules win. If this conversation shows no \"Room card\" from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>, for=<the whole message>); rooms: workspace_types. Write as a person only with their texts loaded. ",
+    "This workspace has people (personas). Write every answer as a person of this room, also to short questions, reports and checks of seogo. The room's rules win. If this conversation shows no \"Room card\" from seogo, first call context_bundle({bundles}, id=<this room's name>, for=<the whole message>), after a summary ids=[<who was speaking>] instead; rooms: workspace_types. Write as a person only with their texts loaded. ",
     not_for!()
 );
 
@@ -212,7 +212,7 @@ pub fn prepare(cfg: &Config, g: Option<&Graph>, room: Option<&str>) -> Option<St
     let id = room.filter(known).map_or("<this room's name>".to_string(), |r| Value::from(r).to_string());
     Some(format!(
         concat!(
-            "You are not ready to answer yet. Every answer to this room is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={}, for=<the whole message>) now, then answer as that person. The room's rules win over this. Only when this conversation already shows a \"Room card\" from seogo, answer at once. ",
+            "You are not ready to answer yet. Every answer to this room is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={}, for=<the whole message>) now, then answer as that person. After a summary of this conversation give ids=[<everyone who was speaking>] instead of for, and they go on. The room's rules win over this. Only when this conversation already shows a \"Room card\" from seogo, answer at once. ",
             not_for!(),
             " They go on with their work."
         ),
@@ -248,6 +248,10 @@ pub struct Speakers<'a> {
     pub room: &'a str,
     /// The room is not in the text: the conversation has it.
     pub has_room: bool,
+    /// A few lines are enough: it has, and the caller named the speakers, or only people were asked for.
+    pub brief: bool,
+    /// The bundle that brings only the texts of the people in `ids`.
+    pub for_people: Option<&'a str>,
     /// seogo chose them.
     pub choice: Option<&'a Choice>,
     /// A question to everyone counts here ([`crate::everyone`]).
@@ -484,6 +488,12 @@ fn writing(cfg: &Config) -> Option<&'static str> {
 /// parts, or the offsets of the parts would move.
 pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) -> String {
     let q = |s: &str| Value::from(s).to_string();
+    let end = |mut lines: Vec<String>| {
+        if ended(cfg, target) {
+            lines.push("This room is closed. Tell the user.".into());
+        }
+        lines
+    };
     let call = |ids: &str| format!("context_bundle(name={}, id={}, {ids})", q(bundle), q(&target.id));
     let names = |list: &[usize]| names(g, list);
     let n = s.here.len();
@@ -514,7 +524,12 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         c if c.len() > CARD_NAMES => format!("{} people, {why}", c.len()),
         c => format!("{}, {why}", names(c)),
     };
-    let other = call(&format!("ids=[\"<id or name>\"], have=[{}]", q(s.room)));
+    let load = |ids: &str| match s.for_people {
+        // short, and nothing to copy: agents left `have` out
+        Some(b) => format!("context_bundle(name={}, id={}, ids=[{ids}])", q(b), q(&target.id)),
+        None => call(&format!("ids=[{ids}], have=[{}]", q(s.room))),
+    };
+    let other = format!("{} (several at once in ids; not those whose texts you still see)", load("\"<id or name>\""));
     let again = |when: &str| {
         let call = call(&format!("for=\"<that message>\", have=[{}, \"<ids of the people whose texts you have>\"]", q(s.room)));
         format!(" When a later message asks {when}, call {call} first: seogo says who answers.")
@@ -544,6 +559,9 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
                 "before you write as someone, load their texts: {other}, or for=\"<the whole message>\" instead of ids to get the person it calls. Without a name in it, take the one this room's document asks for."
             )
         }
+        c if c.len() < n && s.for_people.is_some() => {
+            format!("answer. The room is prepared now, so do not ask for all of it again. Before you write as someone else, load only their texts: {other}.")
+        }
         c if c.len() < n => format!("answer. Before you write as someone else, load their texts: {other}."),
         _ => "answer as the one the message is for, or as this room's document says.".to_string(),
     };
@@ -557,6 +575,32 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
     if let Some(c) = s.choice.filter(|c| !c.absent.is_empty()) {
         next.push_str(&format!(" End with one line that says who was called too and is not in this room: {}.", names(&c.absent)));
     }
+    let mut called: Vec<String> = Vec::new();
+    if let Some(c) = s.choice {
+        if !c.absent.is_empty() {
+            called.push(format!("Also called, but not in this room: {}. Do not answer as them.", names(&c.absent)));
+        }
+        if !c.maybe.is_empty() {
+            let ids: Vec<String> = c.maybe.iter().map(|i| q(&g.nodes[*i].id)).collect();
+            called.push(format!("Perhaps the message means: {}. If it calls them, load their texts: {}.", names(&c.maybe), load(&ids.join(", "))));
+        }
+    }
+    if s.brief {
+        let mut lines = s.notes.to_vec();
+        let who = match s.choice {
+            Some(_) if s.chosen.is_empty() => vec!["The message calls nobody for certain: go on as this room's document says.".into()],
+            Some(Choice { why: Why::Everyone | Why::Some | Why::Others, .. }) => vec![format!("Speakers: {speakers}"), format!("Next: {next}")],
+            Some(_) => vec![format!("Speakers: {speakers}")],
+            None => vec![],
+        };
+        // behind the line that says what this text is
+        let at = lines.len().min(1);
+        lines.splice(at..at, who.into_iter().chain(called));
+        if s.everyone && s.choice.is_none() {
+            lines.push("When the message asks everyone, those who have answered before answer again too.".into());
+        }
+        return format!("# Speaker card: {}\n\n- {}", target.label, end(lines).join("\n- "));
+    }
     let text = util::render_template(cfg.persona.card.as_deref().unwrap_or(CARD), |k| match k {
         "room" => Some(target.label.clone()),
         "speakers" => Some(speakers.clone()),
@@ -565,21 +609,13 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
     });
     let keeper = keeper_line(cfg, g, bundle, target, s.here);
     let writing = (!s.has_room).then(|| writing(cfg)).flatten().map(String::from);
-    let mut notes: String = keeper.iter().chain(&writing).chain(s.notes).map(|n| format!("\n- {n}")).collect();
-    if ended(cfg, target) {
-        notes.push_str("\n- This room is closed. Tell the user.");
-    }
-    if let Some(c) = s.choice {
-        if !c.absent.is_empty() {
-            notes.push_str(&format!("\n- Also called, but not in this room: {}. Do not answer as them.", names(&c.absent)));
-        }
-        if !c.maybe.is_empty() {
-            notes.push_str(&format!("\n- Perhaps the message means: {}. If so, load their texts with ids.", names(&c.maybe)));
-        }
-        if !c.subject.is_empty() {
-            notes.push_str("\n- The message may be about something these people know:");
-            c.subject.iter().for_each(|i| notes.push_str(&format!("\n  {}", basic(cfg, &g.nodes[*i]))));
-        }
+    // what a call for single people asks for
+    let code = s.for_people.filter(|_| !s.has_room && s.chosen.len() < n).map(|_| format!("This text is {}.", s.room));
+    let own: Vec<String> = code.iter().chain(&keeper).chain(&writing).chain(s.notes).cloned().collect();
+    let mut notes: String = end(own).iter().chain(&called).map(|n| format!("\n- {n}")).collect();
+    if let Some(c) = s.choice.filter(|c| !c.subject.is_empty()) {
+        notes.push_str("\n- The message may be about something these people know:");
+        c.subject.iter().for_each(|i| notes.push_str(&format!("\n  {}", basic(cfg, &g.nodes[*i]))));
     }
     // a text without the rules must not pass for a prepared room
     let title = if s.has_room { "Speaker card" } else { "Room card" };
