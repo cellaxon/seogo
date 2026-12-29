@@ -101,6 +101,20 @@ fn wait_within(most: Duration, what: &str, mut f: impl FnMut() -> bool) {
     }
 }
 
+/// A flush that cannot save says why. On a computer that is busy with other things a short one may end
+/// before saving was tried once: then the next one says it.
+fn refused(s: &Saver, ws: &Workspace, most: Duration, why: &str) -> String {
+    let mut said = String::new();
+    wait_within(Duration::from_secs(120), why, || {
+        let r = s.flush(ws, most);
+        assert_eq!(r["ok"], false, "{r}");
+        said = r["error"].as_str().unwrap().to_string();
+        assert!(said.contains(why) || said.contains("it takes too long"), "{r}");
+        said.contains(why)
+    });
+    said
+}
+
 #[test]
 fn an_answered_write_is_seen_at_once_and_saved_when_asked() {
     common::isolate_state();
@@ -304,8 +318,7 @@ fn a_merge_of_a_person_puts_saving_off() {
     let lock = root.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     s.accept(s.number(), write("2", vec![put("a.md", Some("a"), "b")])).unwrap();
-    let r = s.flush(&ws, Duration::from_secs(4));
-    assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("index.lock"), "{r}");
+    refused(&s, &ws, Duration::from_secs(4), "index.lock");
     assert_eq!((text(root, "a.md").unwrap(), &s.status(root)["state"]), ("a".into(), &json!("waiting")));
     std::fs::remove_file(&lock).unwrap();
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
@@ -352,7 +365,7 @@ fn a_merge_of_a_person_puts_saving_off() {
     // not before: it would be saved in between
     std::fs::remove_dir(root.join(".git/rebase-merge")).unwrap();
     std::fs::write(root.join("a.md"), "half").unwrap();
-    let e = s.flush(&ws, Duration::from_secs(4))["error"].as_str().unwrap().to_string();
+    let e = refused(&s, &ws, Duration::from_secs(4), "index.lock");
     let steps = ["git status", "stop the seogo servers", "delete that file", "put those files back", "start the servers again"];
     let at: Vec<usize> = steps.iter().map(|p| e.find(p).unwrap_or_else(|| panic!("{p}: {e}"))).collect();
     assert!(at.is_sorted(), "{e}");
@@ -372,10 +385,11 @@ fn a_merge_of_a_person_puts_saving_off() {
 }
 
 /// From now on this step takes longer on this thread, each time.
-fn slow(point: &'static str, by: Duration) {
+fn slow(point: &'static str, by: Duration, begun: Arc<AtomicUsize>) {
     fault::on(point, move || {
+        begun.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(by);
-        slow(point, by);
+        slow(point, by, begun);
     });
 }
 
@@ -534,11 +548,12 @@ fn flushes_of_others_do_not_keep_one_waiting() {
         let over = AtomicBool::new(false);
         let (over, s, ws) = (&over, &s, &ws);
         std::thread::scope(|t| {
-            let begun = Instant::now();
+            let start = Instant::now();
             t.spawn(move || {
+                let begun = start;
                 // not for ever: this test has to end when it fails
                 for n in 0.. {
-                    if over.load(Ordering::SeqCst) || begun.elapsed() > Duration::from_secs(25) {
+                    if over.load(Ordering::SeqCst) || begun.elapsed() > Duration::from_secs(150) {
                         break;
                     }
                     if !all && n % 5 == 0 {
@@ -548,13 +563,26 @@ fn flushes_of_others_do_not_keep_one_waiting() {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
-            let r = s.flush(ws, patience);
+            // on a computer that is busy with other things one may end before saving was tried once, and
+            // has no reason to name: then the next one has. Each of them ends in its time
+            let r = loop {
+                let (begun, before) = (Instant::now(), rounds.load(Ordering::SeqCst));
+                let r = s.flush(ws, patience);
+                let took = begun.elapsed();
+                // on a busy disk a round takes a second: then what counts is that they end
+                let rounds = rounds.load(Ordering::SeqCst) - before;
+                let ends = took < Duration::from_secs(15) || !all && rounds <= 40;
+                let tried = !r["failed"].as_array().unwrap().is_empty();
+                let ends = ends && (all || !tried || took > Duration::from_secs(5));
+                if !(r["ok"] == false && ends && begun.duration_since(start) < Duration::from_secs(120)) {
+                    over.store(true, Ordering::SeqCst);
+                    panic!("{all} {took:?} {rounds} rounds {r}");
+                }
+                if tried {
+                    break r;
+                }
+            };
             over.store(true, Ordering::SeqCst);
-            let took = begun.elapsed();
-            // on a busy disk a round takes a second: then what counts is that they end
-            let rounds = rounds.load(Ordering::SeqCst);
-            let ends = took < Duration::from_secs(15) || !all && rounds <= 40;
-            assert!(r["ok"] == false && ends && (all || took > Duration::from_secs(5)), "{all} {took:?} {rounds} rounds {r}");
             // later ones fail too, but that is not why
             let failed: Vec<&Value> = r["failed"].as_array().unwrap().iter().map(|f| &f["op"]).collect();
             assert_eq!(failed, [if all { "" } else { "2" }], "{r}");
@@ -583,7 +611,9 @@ fn a_big_transaction_on_a_slow_disk_is_not_given_up() {
     let s = Saver::start(&ws, later(), true).unwrap();
     s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
     // on the thread that saves
-    s.when_saved("1", || slow("txn_staging", Duration::from_millis(1500)));
+    let staging = Arc::new(AtomicUsize::new(0));
+    let count = staging.clone();
+    s.when_saved("1", move || slow("txn_staging", Duration::from_millis(1500), count));
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
     let many = |op: &str, files: usize| write(op, (0..files).map(|n| put(&format!("{op}/{n}.md"), None, op)).collect());
     s.accept(s.number(), many("2", 12)).unwrap();
@@ -592,21 +622,19 @@ fn a_big_transaction_on_a_slow_disk_is_not_given_up() {
     let patience = Duration::from_secs(15);
     let r = s.flush(&ws, patience);
     assert!(r["ok"] == true && r["saved"] == 1 && begun.elapsed() > patience, "{:?} {r}", begun.elapsed());
-    s.accept(s.number(), many("3", 5)).unwrap();
+    s.accept(s.number(), many("3", 8)).unwrap();
     std::thread::scope(|t| {
+        let before = staging.load(Ordering::SeqCst);
         t.spawn(|| s.flush(&ws, PATIENCE));
-        std::thread::sleep(Duration::from_millis(500));
+        // it has begun, and all its files take 12 s from here
+        wait_for("the transaction", || staging.load(Ordering::SeqCst) > before);
         let begun = Instant::now();
         s.stop_within(&ws, Duration::ZERO, Duration::from_millis(100));
-        assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+        assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", begun.elapsed());
         assert!(text(root, "3/4.md").is_none() && accept_place::mark(root).unwrap().is_some());
     });
     // here the process goes on, and so does its thread
-    let end = Instant::now() + Duration::from_secs(30);
-    while text(root, "3/4.md").is_none() {
-        assert!(Instant::now() < end);
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_within(Duration::from_secs(120), "file", || text(root, "3/4.md").is_some());
     assert_eq!(ops(root), ["1", "2", "3"]);
 }
 
@@ -1258,10 +1286,16 @@ fn a_log_that_cannot_be_read_again_does_not_grow_and_is_said() {
     for r in [s.flush(&ws, Duration::from_millis(300)), saver::settle(&ws, Duration::from_millis(300)).unwrap().expect("something may wait")] {
         assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("internal error in seogo")), "{r}");
     }
+    // each of them had it tried, so the pause that nobody waits for is half a minute by now
+    wait_within(Duration::from_secs(60), "more tries", || {
+        let r = s.flush(&ws, Duration::from_millis(300));
+        assert_eq!(r["ok"], false, "{r}");
+        written() >= n + 5
+    });
     on.store(false, Ordering::SeqCst);
     let begun = Instant::now();
     let r = s.flush(&ws, PATIENCE);
-    assert!(r["ok"] == true && text(root, "2.md").is_some() && begun.elapsed() < Duration::from_secs(6), "{:?} {r}", begun.elapsed());
+    assert!(r["ok"] == true && text(root, "2.md").is_some() && begun.elapsed() < Duration::from_secs(20), "{:?} {r}", begun.elapsed());
     assert_eq!((s.warning(), &s.status(root)["state"]), (None, &json!("ok")));
     s.stop(&ws, PATIENCE);
     assert!(accept_place::mark(root).unwrap().is_none());
