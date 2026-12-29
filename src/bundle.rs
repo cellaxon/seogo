@@ -331,7 +331,7 @@ pub fn named(cfg: &Config, g: &Graph, name: &str, t: usize, all: &[usize], names
 /// room's rules.
 fn elsewhere(cfg: &Config, g: &Graph, name: &str, t: usize, i: usize) -> Option<String> {
     let inner = find(cfg, name).ok()?.wrap.as_deref().unwrap_or(name);
-    let there = |r: usize| r != t && room(cfg, g, inner, &g.nodes[r].id).is_ok_and(|x| x.members.contains(&i));
+    let there = |r: usize| r != t && !crate::persona::ended(cfg, &g.nodes[r]) && room(cfg, g, inner, &g.nodes[r].id).is_ok_and(|x| x.members.contains(&i));
     let (_, r) = g.of_type(&g.nodes[t].ty).find(|(r, _)| there(*r))?;
     let q = |s: &str| serde_json::Value::from(s);
     Some(format!(", but of {}: context_bundle(name={}, id={}, ids=[{}]) brings them as a guest", r.label, q(inner), q(&r.id), q(&g.nodes[i].id)))

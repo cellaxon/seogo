@@ -2187,6 +2187,26 @@ fn the_example_says_one_thing_after_a_compaction() {
     }
 }
 
+/// A persona of two other rooms is asked for: the call that brings them names the room that is open.
+#[test]
+fn a_guest_comes_from_an_open_room() {
+    let fx = Fx::new(&["Helper"]);
+    for (id, name) in [("02", "Shut"), ("03", "Open"), ("04", "Here")] {
+        add_room(&fx, id, name);
+    }
+    let write = |f: &str, text: String| std::fs::write(fx.ws.root.join(f), text).unwrap();
+    let log = std::fs::read_to_string(fx.ws.root.join("rooms.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let end = |id: &str| json!({"date": first["date"], "op": "close", "id": id, "reason": "done", "recorded": "2099-01-01T00:00:00.000Z", "event": seogo::util::ulid()});
+    write("rooms.jsonl", format!("{log}{}\n{}\n", end("01"), end("02")));
+    let people = std::fs::read_to_string(fx.ws.root.join("people.jsonl")).unwrap();
+    write("people.jsonl", people.replace("[\"01\",\"04\",", "[\"01\",").replace(",\"04\"", ""));
+    let ws = Workspace::open(&fx.ws.root, None).unwrap();
+    let who = ws.snapshot().unwrap().graph.of_type("person").next().unwrap().1.id.clone();
+    let e = seogo::tools::bundle(&ws, "session", "04", std::slice::from_ref(&who), &[]).unwrap_err();
+    assert!(e.contains(&format!("context_bundle(name=\"room\", id=\"03\", ids=[\"{who}\"])")), "{e}");
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();
