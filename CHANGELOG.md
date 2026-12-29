@@ -2,20 +2,23 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.6.4 (2026-12-30)
 
 Less text in a conversation: another persona comes without the room, and a chat that was compacted knows what to keep and goes on with the same personas.
-No format changes, and 0.6.3 reads every folder.
+No format changes, no new setting, and 0.6.3 reads every folder.
 
 ### Changes to make
 
-- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect.
-- **With a bot in Orca that runs Claude:** run `seogo setup`, then `seogo setup --apply`. It shows two new hooks for the Claude settings of the bot. They are on unless you say `--compact-hook off`.
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+  `min_seogo` can stay as it is.
+- **Going back to 0.6.3:** `seogo update --back`. Nothing has to be turned off before ([more](docs/compatibility.md#going-back-from-064-to-063)).
+- **With a bot in Orca that is connected already:** run `seogo setup`, then `seogo setup --apply`, once. An upgrade alone changes neither the instructions of the bot nor its settings. The plan shows the new instructions and, for a bot that runs Claude,
+  two new hooks for its Claude settings. The hooks are on unless you say `--compact-hook off`.
+- **If you copied the [example settings for Claude Code](adapters/claude-code/.claude/settings.json):** copy the hooks again, all three. With only the old one, a compacted chat gets the room as it did, and nobody says what the summary should keep.
 - **An agent or a script that calls `context_bundle(name="room", ...)` with `ids`, `for` or `pick`** gets only the personas now. For the room as well: `have=[]`, or the bundle that prepares the room (`session`).
 - **A script that runs `seogo pack export`, `pack import` or `restore --people`** gets the exit code 1 when seogo asks something back (`needs`), as from `seogo backup`. It was 0, though nothing was made.
-- **Going back to 0.6.3:** `seogo update --back`. Nothing has to be turned off before ([more](docs/compatibility.md#going-back-from-the-next-version-to-063)).
 
-### Everything
+### <a id="everything-064"></a>Everything
 
 - **Another persona comes without the room.** Agents asked for one persona after another and got the room's document and its rules with each. The room card now names a short call for that, which brings only the
   personas, several at once if need be ([more](docs/config.md#who-speaks)). It works for a persona of another room too: the rules stay those of the chat, and when an agent asks in the wrong room, the error has the call that brings the persona.
