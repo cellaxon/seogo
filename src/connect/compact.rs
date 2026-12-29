@@ -337,7 +337,7 @@ pub(super) fn carry_out(ws: &Workspace, s: &Change) -> Result<String, String> {
                     said.push(format!("{shown} is new"));
                 }
             }
-            util::replace_file(&f.path, f.new.as_bytes())?;
+            crate::perms::replace_as_it_was(&f.path, f.new.as_bytes())?;
         }
     }
     if let Some(off) = s.off {

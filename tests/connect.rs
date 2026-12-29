@@ -2132,6 +2132,23 @@ fn settings_that_seogo_may_not_replace_stop_nothing() {
     }
 }
 
+/// The settings may hold a key: who may read them stays as it was.
+#[cfg(unix)]
+#[test]
+fn the_settings_keep_their_rights() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for mode in [0o600, 0o640] {
+        let fx = Fx::before_hooks();
+        std::fs::create_dir_all(fx.settings().parent().unwrap()).unwrap();
+        std::fs::write(fx.settings(), "{\"n\": 1}").unwrap();
+        std::fs::set_permissions(fx.settings(), std::fs::Permissions::from_mode(mode)).unwrap();
+        for on in ["on", "off"] {
+            assert_eq!(status(&fx.compact(Go::Apply, on)), "done");
+            assert_eq!(std::fs::metadata(fx.settings()).unwrap().permissions().mode() & 0o777, mode, "{on}");
+        }
+    }
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();
