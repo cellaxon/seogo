@@ -829,7 +829,7 @@ impl Saver {
         let mut s = self.state();
         // while the log has to be read again nobody knows which writes wait: then all that it has
         let mut upto = goes_on.map(|f| f.upto).filter(|n| *n != UNSURE).unwrap_or(s.given);
-        let (mut unsure, mut reread) = (s.unsure, s.reread);
+        let (mut unsure, reread) = (s.unsure, s.reread);
         s.now = s.now.max(upto.min(s.given));
         if goes_on.is_none() {
             // whoever asks may have removed the reason of a failure: it is tried now.
@@ -846,6 +846,9 @@ impl Saver {
         let left = |s: &State, upto: u64| s.queue.range(..=upto).count() + on_way(s, upto);
         let mut all = left(&s, upto);
         let mut now = all;
+        // whether every write that this is about is in the queue or done. Once it is, also for the parts
+        // that go on, `upto` stays: what others write later would have no end
+        let mut known = goes_on.is_some_and(|f| f.upto != UNSURE) || !unsure && on_way(&s, upto) == 0;
         let mut going = false;
         let before = goes_on.map_or(s.aside, |f| f.aside.min(s.aside));
         // how long something is in the way for this flush, not for one before it
@@ -858,7 +861,7 @@ impl Saver {
             let last = if fails { wrote } else { wrote.max(*lock(&self.synced)) };
             last.max(begun).elapsed() < patience
         };
-        while (now > 0 || unsure) && !s.stopping && !s.over && still(&s, wrote) && until.is_none_or(|u| Instant::now() < u) {
+        while (now > 0 || !known) && !s.stopping && !s.over && still(&s, wrote) && until.is_none_or(|u| Instant::now() < u) {
             if most.is_some_and(|m| part.elapsed() >= m) {
                 going = true;
                 break;
@@ -883,33 +886,33 @@ impl Saver {
             }
             let coming = on_way(&s, upto);
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
-            if !unsure && (s.unsure || s.reread != reread) {
-                (all, now) = (all.saturating_sub(coming), now.saturating_sub(coming));
+            if !known {
+                if !unsure && (s.unsure || s.reread != reread) {
+                    (all, now) = (all.saturating_sub(coming), now.saturating_sub(coming));
+                }
+                // (it can be over before this looks)
+                if s.reread != reread {
+                    upto = s.given;
+                    s.now = s.now.max(upto);
+                    let n = left(&s, upto);
+                    (all, now, wrote, known) = (all - now + n, n, Instant::now(), true);
+                    self.changed.notify_all();
+                }
+                unsure = s.unsure;
+                known |= !unsure && on_way(&s, upto) == 0;
             }
-            // (it can be over before this looks)
-            if s.reread != reread {
-                reread = s.reread;
-                let before = left(&s, upto);
-                upto = s.given;
-                s.now = s.now.max(upto);
-                let new = left(&s, upto) - before;
-                (all, now, wrote) = (all + new, now + new, Instant::now());
-                self.changed.notify_all();
-            }
-            unsure = s.unsure;
             let n = left(&s, upto);
             if n < now {
                 (now, wrote) = (n, Instant::now());
             }
         }
-        going &= now > 0 || unsure;
+        going &= now > 0 || !known;
         let failed: Vec<Value> =
             s.trouble.iter().filter(|(op, _)| mine(&s, upto, op)).map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
         let (aside, kept) = (s.aside, s.aside - before);
-        let all_later = unsure || on_way(&s, upto) > 0;
-        let unknown = unsure.then(|| s.log_error.clone().unwrap_or_default());
+        let unknown = (!known).then(|| s.log_error.clone().unwrap_or_default());
         drop(s);
-        let mut out = json!({"ok": now == 0 && !unsure, "saved": all - now, "left": now});
+        let mut out = json!({"ok": now == 0 && known, "saved": all - now, "left": now});
         if kept > 0 {
             // they are done, but not in the files
             out["saved"] = json!((all - now).saturating_sub(kept));
@@ -917,7 +920,7 @@ impl Saver {
         }
         if going {
             (out["going"], out["upto"], out["wrote_ms"], out["aside"]) =
-                (json!(true), json!(if all_later { UNSURE } else { upto }), json!(wrote.elapsed().as_millis() as u64), json!(aside));
+                (json!(true), json!(if known { upto } else { UNSURE }), json!(wrote.elapsed().as_millis() as u64), json!(aside));
             return out;
         }
         out["conflicts"] = json!(conflicts(&ws.root).len());

@@ -89,8 +89,12 @@ fn repeated(ws: &Workspace, op: &str) -> Option<Value> {
     }
 }
 
-fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
+fn wait_for(what: &str, f: impl FnMut() -> bool) {
+    wait_within(Duration::from_secs(30), what, f);
+}
+
+fn wait_within(most: Duration, what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + most;
     while !f() {
         assert!(Instant::now() < end, "no {what}");
         std::thread::sleep(Duration::from_millis(10));
@@ -1148,6 +1152,79 @@ fn a_write_that_was_unknown_for_a_moment_is_saved_too() {
     });
     assert!(accept_place::mark(root).unwrap().is_none());
     s.stop(ws, PATIENCE);
+}
+
+/// Stops this thread at a step each time, until it hears that it may go on.
+fn stands(point: &'static str, at: std::sync::mpsc::Sender<()>, go: std::sync::mpsc::Receiver<()>) {
+    fault::on(point, move || {
+        // (nobody listens any more when the test is over)
+        let _ = at.send(());
+        let _ = go.recv();
+        stands(point, at, go);
+    });
+}
+
+/// Others go on writing, and the log has to be read again and again: a flush is about what was answered
+/// when it began, and ends while all that goes on.
+#[test]
+fn a_flush_ends_while_others_write_and_the_log_is_read_again_and_again() {
+    common::isolate_state();
+    for unsure in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("0", vec![line("0")])).unwrap();
+        let ((at, held), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        s.when_saved("0", move || stands("save_begin", at, wait));
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        s.accept(s.number(), write("1", vec![line("1")])).unwrap();
+        let (saver, ws) = (&s, &ws);
+        let bad = |op: &str| {
+            let r = saver.accept_with(0, write(op, vec![line(op)]), there(|| fault::on("log_synced", || panic!("made up"))));
+            assert!(matches!(r, Err(No::Unknown(_))), "{r:?}");
+        };
+        if unsure {
+            bad("2");
+        }
+        // (`go` ends with this, so that a failure does not wait for ever)
+        std::thread::scope(move |t| {
+            let flush = t.spawn(move || saver.flush(ws, PATIENCE));
+            let mut round = 0;
+            loop {
+                let mut saves = false;
+                // (longer than a flush waits: a busy computer can stand still for half a minute)
+                wait_within(PATIENCE * 2, "a round of saving or the end", || {
+                    saves = saves || held.try_recv().is_ok();
+                    saves || flush.is_finished()
+                });
+                if !saves {
+                    break;
+                }
+                round += 1;
+                assert!(round < 8, "it waits for what came after it: unsure {unsure}");
+                // while that round stands still: an error, and a write that is answered after it
+                bad(&format!("bad-{round}"));
+                wait_within(PATIENCE * 2, "the log", || {
+                    saver.accept(saver.number(), write(&format!("good-{round}"), vec![line(&format!("good-{round}"))])).is_ok()
+                });
+                go.send(()).unwrap();
+            }
+            let r = flush.join().unwrap();
+            assert!(round > 0 && r["ok"] == true && r["left"] == 0, "{r}");
+            let saved = text(root, LIST).unwrap();
+            assert!(["1", "2"][..1 + usize::from(unsure)].iter().all(|n| saved.lines().any(|l| l == *n)), "{saved}");
+            assert!(saver.status(root)["waiting"].as_u64() > Some(0), "others wait still");
+        });
+        assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
+        let saved = text(root, LIST).unwrap();
+        let mut once: Vec<&str> = saved.lines().collect();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), saved.lines().count(), "{saved}");
+        s.stop(ws, PATIENCE);
+        assert!(accept_place::mark(root).unwrap().is_none());
+    }
 }
 
 /// A log that cannot be read again for some time is tried less and less often, for each try writes what it
