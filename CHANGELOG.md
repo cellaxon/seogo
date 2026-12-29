@@ -12,6 +12,7 @@ No format changes, and 0.6.3 reads every folder.
 - **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect.
 - **With a bot in Orca that runs Claude:** run `seogo setup`, then `seogo setup --apply`. It shows two new hooks for the Claude settings of the bot. They are on unless you say `--compact-hook off`.
 - **An agent or a script that calls `context_bundle(name="room", ...)` with `ids`, `for` or `pick`** gets only the personas now. For the room as well: `have=[]`, or the bundle that prepares the room (`session`).
+- **A script that runs `seogo pack export`, `pack import` or `restore --people`** gets the exit code 1 when seogo asks something back (`needs`), as from `seogo backup`. It was 0, though nothing was made.
 - **Going back to 0.6.3:** `seogo update --back`. Nothing has to be turned off before ([more](docs/compatibility.md#going-back-from-the-next-version-to-063)).
 
 ### Everything
@@ -21,6 +22,11 @@ No format changes, and 0.6.3 reads every folder.
 - **What a long chat keeps.** When an agent program replaces a long chat with a summary, seogo says what belongs into it and that the room is prepared again afterwards, once and with everybody who was speaking: in the
   instructions of a connected bot, and for one that runs Claude Code with two hooks that `seogo setup` puts in. A room can say it for itself, in a section `When this chat is compacted` ([more](docs/config.md#when-a-long-chat-is-compacted)).
 - New: `seogo setup --compact-hook on|off`, and `seogo hook claude`, which the hooks run.
+- **Several who are called together** are known for certain in more ways: in Korean with a particle and a word that calls ("both come here", "I want to talk with ..."), in English with "both of you". When a call isn't certain, the room card has the
+  ready call for whom the message may mean.
+- `seogo update` in a `[hooks]` command of a server was refused only while that hook ran. One that took longer than a minute, on a busy computer, was stopped, and the update it had started ended the server. It is refused now, too.
+- `seogo update` says what it is doing when looking at the servers and folders takes longer than a few seconds.
+- `seogo guide` and the instructions of a bot say "computer" where they said "PC".
 
 ## 0.6.3 (2026-12-29)
 

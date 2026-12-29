@@ -155,7 +155,7 @@ are missing:
    logs) by hand to work around the failure. A hand-edited file is left out
    of seogo's automatic commit and has to be sorted out by a person.
 5. `seogo doctor` shows queued memories, incidents and skipped commits on
-   this PC; leave fixing the server to a person.
+   this computer; leave fixing the server to a person.
 <!-- seogo:agents end id=outage -->
 
 <!-- seogo:agents begin id=memory v=2 -->
