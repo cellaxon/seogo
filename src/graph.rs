@@ -1187,7 +1187,7 @@ pub fn replay(cfg: &Config, root: &Path, t: &TypeDef, ev: &EventsDef) -> Result<
             if active.is_some() {
                 let first = created_at.get(&key).cloned().unwrap_or_default();
                 skip!(format!(
-                    "{at} {} {key} is created again (first at {first}); if two PCs added it before a sync, give one of them a new {}",
+                    "{at} {} {key} is created again (first at {first}); if two computers added it before a sync, give one of them a new {}",
                     ev.key, ev.key
                 ));
             }

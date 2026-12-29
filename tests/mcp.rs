@@ -19,8 +19,12 @@ impl Stdio1 {
         Self::start_env(fx, &[])
     }
     fn start_env(fx: &common::Fx, env: &[(&str, &str)]) -> Stdio1 {
+        Self::start_with(fx, env, &[])
+    }
+    fn start_with(fx: &common::Fx, env: &[(&str, &str)], args: &[&str]) -> Stdio1 {
         let mut child = common::seogo()
             .args(["--workspace", fx.root().to_str().unwrap(), "serve"])
+            .args(args)
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
             .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
             .envs(env.iter().copied())
@@ -1352,6 +1356,21 @@ fn a_call_without_a_session_is_answered_and_hears_nothing() {
     wait_changed(port, &path, &old);
     let (status, t) = post("node_get", json!({"id": "0001"}));
     assert!(status == 200 && t.contains("Ada") && !t.contains("room_changed"), "{status} {t}");
+}
+
+/// One that nobody watches the files for, and that asks no server, looks at them itself.
+#[test]
+fn a_session_without_a_watcher_hears_it_too() {
+    let fx = with_card();
+    let local = seogo::local::path(fx.root());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(local, "[idle]\nwatch = false\n").unwrap();
+    let mut s = Stdio1::start_with(&fx, &AT_ONCE, &["--direct"]);
+    let room = json!({"name": "session", "id": "01"});
+    let old = code(s.call("context_bundle", room).unwrap().as_str().unwrap());
+    new_rule(&fx, "Three sentences.");
+    let v = s.call("workspace_ping", json!({})).unwrap();
+    assert!(v["room_changed"].as_str().is_some_and(|t| t.contains(&old)), "{v}");
 }
 
 /// The same for a client that starts seogo itself, alone and with a server that answers for it.

@@ -672,7 +672,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         } else {
             v["plan"] = json!(p.code);
             let args = format!("update --from \"{}\" --into \"{}\" --plan {}", util::display_path(&p.to.dir), util::display_path(&place.bin), p.code);
-            v["next"] = json!(format!("show this to the person who owns this PC. After a yes: {}", paste(&p.worker.exe(), &args)));
+            v["next"] = json!(format!("show this to the person who owns this computer. After a yes: {}", paste(&p.worker.exe(), &args)));
         }
         if wrong {
             v["ok"] = json!(false);

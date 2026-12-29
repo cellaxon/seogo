@@ -1,6 +1,6 @@
 # ---------------------------------------------------------------- people
 
-# A person is a line in people.jsonl (name, role, rooms) and a folder with two texts:
+# A persona is a line in people.jsonl (name, role, rooms) and a folder with two texts:
 # PROFILE.md: only what every answer needs, short (voice, character, what never to do).
 # NOTES.md: everything else; agents read it when an answer needs it.
 [[types]]
@@ -46,7 +46,7 @@ emoji = { max_len = 16 }
 role = { max_len = 80 }
 team = { max_len = 80 }
 aliases = { list = true, max_len = 80 }
-# the rooms this person is in, by id
+# the rooms this persona is in, by id
 rooms = { list = true, pattern = '^\d{2}$' }
 
 [[types.sources]]
@@ -64,7 +64,7 @@ field = "voice"
 doc = "PROFILE.md"
 pattern = '^- @VOICE@:[ \t]*(\S.*)$'
 
-# Agents answer as these people. `enabled = false` turns that off.
+# Agents answer as these personas. `enabled = false` turns that off.
 # `keeper`: who answers questions about this folder and changes it for you. Hand it over with
 # the tool workspace_keeper, or write another id here.
 [persona]
@@ -133,7 +133,7 @@ from_where = { field = "status", eq = "active" }
 # ---------------------------------------------------------------- rules
 
 # One folder each. `common` and `personal` are for every room (`rules` of the bundle "session"), the
-# others for the rooms that name them. `personal`: what people do when they are asked something about
+# others for the rooms that name them. `personal`: what personas do when they are asked something about
 # themselves that is not written down.
 [[types]]
 name = "rule"
@@ -187,7 +187,7 @@ memories = true
 [resources]
 registry = "resources.jsonl"
 kinds = [
-  # the one picture that shows a person; a new one archives the one before
+  # the one picture that shows a persona; a new one archives the one before
   { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true, local_only = false },
   # what new pictures are made after: the face, the whole body
   { name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["person"], local_only = false },

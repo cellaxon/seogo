@@ -27,6 +27,12 @@ fn step(a: &Value, lang: Option<&str>) -> String {
         "server" => Some(("server", vec![])),
         "connections" if does("remember ") => Some(("connections", vec![])),
         "panel" if does("no panel") => Some(("no_panel", vec![])),
+        "PC name" => Some(match detail.split('"').nth(1) {
+            Some(name) => ("pc_named", vec![("name", name.to_string())]),
+            None => ("pc_not_named", vec![]),
+        }),
+        _ if step.ends_with(" weekly") => whose(" weekly").and_then(|name| weekly(a, &detail, name, lang)),
+        _ if step.ends_with(" nightly") => whose(" nightly").and_then(|name| nightly(a, &detail, name)),
         _ if a["sections"].is_array() => Some((if does("create ") { "agents_new" } else { "agents" }, vec![("step", step.clone())])),
         _ if does("create a room token") => step.strip_prefix("room ").map(|name| ("room", vec![("name", name.to_string())])),
         _ if does("register the tools") => whose(" tools").map(|name| ("tools", vec![("name", name)])),
@@ -48,9 +54,50 @@ fn step(a: &Value, lang: Option<&str>) -> String {
     }
 }
 
+type Words = (&'static str, Vec<(&'static str, String)>);
+
+/// The weekly look: when and where comes first, then how to stop it and how to choose another time.
+fn weekly(a: &Value, detail: &str, name: String, lang: Option<&str>) -> Option<Words> {
+    if detail.starts_with("remove the job ") {
+        return Some(("weekly_off", vec![("name", name)]));
+    }
+    let Some((day, time)) = a["at"].as_str().and_then(|at| at.split_once(' ')) else {
+        return detail.starts_with("change the job ").then(|| ("weekly_change", vec![("name", name)]));
+    };
+    Some(("weekly", vec![("name", name), ("day", say(lang, &format!("day_{day}"), &[])), ("time", time.to_string())]))
+}
+
+fn nightly(a: &Value, detail: &str, name: String) -> Option<Words> {
+    if detail.starts_with("remove the job ") {
+        return Some(("nightly_stop", vec![("name", name)]));
+    }
+    let at = a["at"].as_str()?.to_string();
+    Some((if a["push"] == true { "nightly_with_push" } else { "nightly_no_push" }, vec![("name", name), ("at", at)]))
+}
+
+/// What only a person can decide. The JSON tells an agent to ask; here it is the person who reads.
+fn choice(a: &Value, lang: Option<&str>) -> Option<String> {
+    let names = |k: &str, of: &dyn Fn(&Value) -> String| a[k].as_array().map(|l| l.iter().map(of).collect::<Vec<_>>().join(", "));
+    let client = a["step"].as_str()?.strip_prefix("connect ")?;
+    if let Some(names) = names("rooms", &|r| value_str(&r["label"])) {
+        let name = a["detail"].as_str()?.strip_prefix("which room is the main chat of ")?.split_once("? ")?.0;
+        return Some(say(lang, "choose_room", &[("name", name.to_string()), ("rooms", names)]));
+    }
+    let all = crate::connect::adapters();
+    let of = all.iter().find(|x| x.client == client)?;
+    let target = of_client(lang, &format!("target_{}", of.target), &of.target);
+    Some(say(lang, "choose_target", &[("client", of.title.clone()), ("target", target), ("names", names("targets", &value_str)?), ("id", client.to_string())]))
+}
+
 /// The commands of a step, one string each.
-fn commands(a: &Value) -> Vec<String> {
+fn commands(a: &Value, lang: Option<&str>) -> Vec<String> {
     let words = |v: &Value| v.as_array().map(|w| w.iter().map(value_str).collect::<Vec<_>>().join(" "));
+    let named = |c: String| {
+        let by = [("check: ", "check"), ("if the check fails: ", "check_fails")];
+        let known = by.iter().find_map(|(start, name)| Some(format!("{}: {}", say(lang, name, &[]), c.strip_prefix(start)?)));
+        // (the text of a job, which stands in `does`)
+        known.unwrap_or_else(|| format!("{}: {}", say(lang, "runs", &[]), c.replace("<does>", &say(lang, "job_text", &[]))))
+    };
     let list = a["commands"].as_array().into_iter().flatten().map(|c| words(c).unwrap_or_else(|| value_str(c)));
     // the task that seogo itself makes is a long script, and its first line says what it does. A command that
     // comes from the folder is always shown whole: somebody agrees to it
@@ -58,7 +105,7 @@ fn commands(a: &Value) -> Vec<String> {
         Some((i, _)) if a["step"] == "autostart" => format!("{}...", &c[..i]),
         _ => c,
     };
-    list.chain(words(&a["command"])).map(short).collect()
+    list.chain(words(&a["command"])).map(short).map(named).collect()
 }
 
 /// The answer of `seogo setup` as text. `plan`: what was shown before it was done, whose words
@@ -80,7 +127,7 @@ pub fn text(v: &Value, plan: Option<&Value>, lang: Option<&str>) -> String {
             let shown = plan.and_then(|p| p["actions"].as_array()?.iter().find(|x| x["step"] == a["step"] && x["status"] == "would"));
             out.push(format!("  {}. {}", n + 1, step(shown.unwrap_or(a), lang)));
             if !applied {
-                out.extend(commands(a).iter().map(|c| format!("       {}: {c}", say(lang, "runs", &[]))));
+                out.extend(commands(a, lang).iter().map(|c| format!("       {c}")));
             }
         }
     }
@@ -89,7 +136,11 @@ pub fn text(v: &Value, plan: Option<&Value>, lang: Option<&str>) -> String {
         let list = of(status);
         if !list.is_empty() {
             out.push(format!("\n{}", say(lang, title, &[])));
-            out.extend(list.iter().map(|a| format!("  - {}: {}", value_str(&a["step"]), value_str(&a["detail"]))));
+            let words = |a: &Value| choice(a, lang).filter(|_| a["status"] == "choose");
+            out.extend(list.iter().map(|a| match words(a) {
+                Some(s) => format!("  - {s}"),
+                None => format!("  - {}: {}", value_str(&a["step"]), value_str(&a["detail"])),
+            }));
         }
     }
     let rest = all.len() - does.len() - of(&["failed", "manual", "choose"]).len();
@@ -112,6 +163,12 @@ pub fn how(v: &Value, lang: Option<&str>) -> Option<String> {
     v["plan"].as_str()?;
     let command = v["next"].as_str()?.rsplit('`').nth(1)?;
     Some(say(lang, "how", &[("command", command.to_string())]))
+}
+
+/// What is said between the yes and the end: the server may read the folder for a while first.
+pub fn begins(plan: &Value, lang: Option<&str>) -> String {
+    let server = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["step"] == "server" && x["status"] == "would"));
+    say(lang, if server { "begins_server" } else { "begins" }, &[])
 }
 
 /// The question before all of it is done.

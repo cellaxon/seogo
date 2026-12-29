@@ -171,7 +171,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     // per-PC secrets: present or not, never their values
     let tok = crate::perms::expand(&cfg.server.token_file);
     items.push(if Path::new(&tok).is_file() {
-        item("server token", "ok", "present on this PC")
+        item("server token", "ok", "present on this computer")
     } else {
         item("server token", "warn", "missing; `seogo setup --apply` creates it")
     });
@@ -180,9 +180,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
         if !cfg.permissions.rooms.iter().any(|g| &g.room == r) {
             items.push(coded(item(&format!("room {r}"), "error", "not in [[permissions.rooms]]"), "room_unknown"));
         } else if have_rooms.values().any(|x| x == r) {
-            items.push(coded(item(&format!("room {r}"), "ok", "token present on this PC"), "room_token"));
+            items.push(coded(item(&format!("room {r}"), "ok", "token present on this computer"), "room_token"));
         } else {
-            items.push(coded(item(&format!("room {r}"), "warn", "no token on this PC; `seogo setup --apply` creates it"), "room_token"));
+            items.push(coded(item(&format!("room {r}"), "warn", "no token on this computer; `seogo setup --apply` creates it"), "room_token"));
         }
     }
     let v = Vars::of(ws, &cfg, &setup);
@@ -202,7 +202,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
                     item("autostart", "ok", format!("registered: {f}"))
                 }
             }
-            None => item("autostart", "info", "not registered on this PC; `seogo setup` shows what it would do, `seogo setup --apply` does it"),
+            None => item("autostart", "info", "not registered on this computer; `seogo setup` shows what it would do, `seogo setup --apply` does it"),
         });
     }
     let state = load_state(&ws.root);
@@ -213,12 +213,16 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
                     Some((st, at)) if s.step == "autostart" && matches!(st.as_str(), "ok" | "done") && !is_there(ws, &s) => item(
                         "autostart",
                         "warn",
-                        format!("set up on this PC {at}, but the task is not there any more; `seogo doctor --fix` or `seogo setup --apply` makes it again"),
+                        format!(
+                            "set up on this computer {at}, but the task is not there any more; `seogo doctor --fix` or `seogo setup --apply` makes it again"
+                        ),
                     ),
-                    Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this PC {at}; not re-run)")),
-                    Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this PC")),
-                    _ if s.optional => item(&s.step, "info", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
-                    _ => item(&s.step, "warn", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
+                    Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this computer {at}; not re-run)")),
+                    Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this computer")),
+                    _ if s.optional => {
+                        item(&s.step, "info", "not confirmed on this computer; `seogo setup` shows the commands, `seogo setup --apply` runs them")
+                    }
+                    _ => item(&s.step, "warn", "not confirmed on this computer; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
                 };
                 items.push(if s.step.starts_with("client ") { coded(i, "client") } else { i });
             }
@@ -529,7 +533,7 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
         }
     }
     let count = |s: &str| classified.iter().filter(|(_, st, _)| st == s).count();
-    items.push(item("storage", "info", format!("files: {} in git, {} in lfs, {} excluded (this PC only)", count("git"), count("lfs"), count("exclude"))));
+    items.push(item("storage", "info", format!("files: {} in git, {} in lfs, {} excluded (this computer only)", count("git"), count("lfs"), count("exclude"))));
     // registered resources that are not on this PC
     if let (Ok(cfg), Ok(s)) = (ws.config(), ws.snapshot())
         && let Some(rc) = &cfg.resources
@@ -544,7 +548,7 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
             items.push(item(
                 "resources",
                 "info",
-                format!("{} registered file(s) missing on this PC: {}", missing.len(), missing.iter().take(10).cloned().collect::<Vec<_>>().join(", ")),
+                format!("{} registered file(s) missing on this computer: {}", missing.len(), missing.iter().take(10).cloned().collect::<Vec<_>>().join(", ")),
             ));
         }
     }
@@ -624,7 +628,7 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
 pub fn server_items(cfg: &crate::config::Config) -> Vec<Value> {
     let port = cfg.server.port;
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
-        return vec![item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`")];
+        return vec![item("watch", "info", "no server token on this computer; the watcher runs inside `seogo serve`")];
     };
     let health =
         crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
@@ -632,16 +636,19 @@ pub fn server_items(cfg: &crate::config::Config) -> Vec<Value> {
         return vec![item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"))];
     };
     let v: Value = serde_json::from_str(&body).unwrap_or_default();
-    let mut items = vec![watch_report(&v)];
-    if v["writes"]["state"] == "starting" {
-        let why = v["writes"]["last_error"].as_str().unwrap_or_default();
-        items.push(item(
-            "answered writes",
-            "warn",
-            format!("the server answers writes only when they are in the files, until it has their log; it goes on trying: {why}"),
-        ));
-    }
-    items
+    std::iter::once(watch_report(&v)).chain(writes_report(&v)).collect()
+}
+
+/// The `answered writes` item for a server's /health answer, when it cannot save them, or not accept any yet.
+pub fn writes_report(v: &Value) -> Option<Value> {
+    let why = v["writes"]["last_error"].as_str().unwrap_or_default();
+    let (status, what) = match v["writes"]["state"].as_str() {
+        Some("starting") => ("warn", "the server answers writes only when they are in the files, until it has their log; it goes on trying"),
+        Some("failing") => ("warn", "the server cannot put answered writes into the files. They are safe in its log, and it goes on trying"),
+        Some("stuck") => ("error", "the server cannot put answered writes into the files, for long or for many. They are safe in its log"),
+        _ => return None,
+    };
+    Some(item("answered writes", status, format!("{what}: {why}")))
 }
 
 /// The `watch` item for a server's /health answer.

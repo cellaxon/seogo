@@ -9,6 +9,7 @@
 //! like nothing. What is known not to be there (no repository, no remote, no call log) is said
 //! in its own place, not in `unknown`: that would be a warning every day.
 
+mod before;
 pub mod text;
 
 use crate::accept_log::Accept;
@@ -60,7 +61,7 @@ pub fn no_settings(root: &Path, file: &Path, error: String) -> String {
     let line = error.split_once("at line ").map(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>()).unwrap_or_default();
     let at = if line.is_empty() { String::new() } else { format!(" (line {line})") };
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this PC to see what is wrong")
+    format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this computer to see what is wrong")
 }
 
 /// Only what somebody should look at (`--needs-look`): `attention` and `unknown` as in the summary,
@@ -128,8 +129,11 @@ fn collect_with(ws: &Workspace, (from, to): Period, for_look: bool) -> Result<Va
     });
 
     let log = &cfg.write.audit_log;
-    if !root.join(log).is_file() {
-        unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this PC"));
+    // without a log nothing is known, but where nobody wrote yet there is nothing to know
+    let no_log = !root.join(log).is_file();
+    let never = no_log && !unknown.or("audit", before::wrote(ws, &cfg).map(Some)).unwrap_or(true);
+    if no_log && !never && !unknown.has("audit") {
+        unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this computer"));
     }
     // before the audit log: a write that is saved meanwhile is in one of them
     let (waiting, answered) = unknown.or("waiting", waiting(root, now));
@@ -158,7 +162,7 @@ fn collect_with(ws: &Workspace, (from, to): Period, for_look: bool) -> Result<Va
         noted_since(&cfg, &runs, &entries, from, &mut unknown);
     }
     let mut git = if repository {
-        git::within(GIT_LIMIT, || in_git(ws, &entries, from, within, &mut unknown))
+        git::within(GIT_LIMIT, || in_git(ws, &entries, never, from, within, &mut unknown))
     } else {
         InGit { push: no_push("no_repository"), ..Default::default() }
     };
@@ -449,7 +453,7 @@ fn noted_since(cfg: &Config, runs: &[Run], entries: &[Value], from: i64, unknown
     if entries.iter().filter_map(at).any(|t| first.is_none_or(|first| t < first)) {
         match first.map(|t| util::rfc3339(t * 1000)) {
             None => {
-                unknown.add("runs", "no_runs", "no commit or sync was noted on this PC yet".into());
+                unknown.add("runs", "no_runs", "no commit or sync was noted on this computer yet".into());
             }
             Some(t) => unknown.add("runs", "noted_since", format!("commits and syncs are noted since {t}"))["time"] = json!(t),
         }
@@ -575,7 +579,8 @@ fn push(root: &Path) -> Result<Value, String> {
 }
 
 /// What git knows, the quick questions first.
-fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> bool, unknown: &mut Unknown) -> InGit {
+/// `never`: seogo wrote nothing here yet, so a log that is not there is not missed.
+fn in_git(ws: &Workspace, entries: &[Value], never: bool, from: i64, within: impl Fn(i64) -> bool, unknown: &mut Unknown) -> InGit {
     let mut out = InGit::default();
     let root = &ws.root;
     if let Err(e) = git::git(root, &["rev-parse", "--git-dir"]) {
@@ -588,7 +593,7 @@ fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> 
     out.push = unknown.or("push", push(root));
     match commit::uncommitted(ws) {
         Ok(u) => {
-            if let Some(note) = u.note {
+            if let Some(note) = u.note.filter(|_| !never) {
                 // no log, or one that was replaced
                 let why = if unknown.has("audit") { "no_audit_log" } else { "log_replaced" };
                 unknown.add("uncommitted", why, note);

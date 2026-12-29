@@ -50,7 +50,7 @@ fn mirror_now(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, Str
     }
     let Some(dir) = mirror_dir(&ws.root)? else {
         return Ok(
-            json!({"enabled": true, "note": format!("set [mirror] path in {} to use the mirror on this PC", crate::util::display_path(&crate::local::path(&ws.root)))}),
+            json!({"enabled": true, "note": format!("set [mirror] path in {} to use the mirror on this computer", crate::util::display_path(&crate::local::path(&ws.root)))}),
         );
     };
     if !dir.is_dir() {

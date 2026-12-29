@@ -149,12 +149,12 @@ fn same_as_private(ws: &Workspace, changes: &[swap::Change]) -> Result<Vec<Strin
     let places = private::places(&cfg);
     let inside: Vec<String> = new.iter().map(|n| format!("{base}/{n}.md")).filter(|f| places.iter().any(|p| private::below(p, f))).collect();
     if !inside.is_empty() {
-        return Ok(inside.into_iter().map(|f| format!("{f} comes from another PC, and that is a place of private memory here")).collect());
+        return Ok(inside.into_iter().map(|f| format!("{f} comes from another computer, and that is a place of private memory here")).collect());
     }
     let (false, Some(svc)) = (new.is_empty(), ws.memory()?) else { return Ok(Vec::new()) };
     let all = svc.backend.all()?;
     let same = all.iter().filter(|m| private::is_owner(&owners, &m.owner)).filter(|m| new.iter().any(|n| n.rsplit('/').next() == Some(&m.id)));
-    Ok(same.map(|m| format!("memory {} is an entry of {} on this PC, and another one comes with the same id", m.id, m.owner)).collect())
+    Ok(same.map(|m| format!("memory {} is an entry of {} on this computer, and another one comes with the same id", m.id, m.owner)).collect())
 }
 
 /// Which commit became which: the author, the time and the message stay. Two that are
@@ -462,10 +462,12 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
         txn::fault::run("receive_copy");
         let next = match clock.within(|| prepare(ws, &here, &there))? {
             Got::Ready(n) => n,
-            Got::Conflict(files, e) if files.is_empty() => return refuse(format!("git could not put the commits of this PC on top of those of {up} ({e})")),
+            Got::Conflict(files, e) if files.is_empty() => {
+                return refuse(format!("git could not put the commits of this computer on top of those of {up} ({e})"));
+            }
             Got::Conflict(files, _) => {
                 return Err(lasts(format!(
-                    "commits of {up} and of this PC change the same lines of {}; `git pull --rebase` by hand, then settle them",
+                    "commits of {up} and of this computer change the same lines of {}; `git pull --rebase` by hand, then settle them",
                     some(&files)
                 )));
             }
@@ -569,7 +571,7 @@ fn may(ws: &Workspace, there: &str) -> Result<(), Refused> {
     // the program that signs may open a window, and leaving it out is not seogo's to decide
     let signs = git(root, &["config", "--type=bool", "--get", "commit.gpgsign"]).is_ok_and(|v| v == "true");
     if signs && !(ahead.is_empty() && own.is_empty()) {
-        return refuse("commits of this PC are signed (`commit.gpgsign`), and those that are not pushed would have to be signed again; run `seogo sync`");
+        return refuse("commits of this computer are signed (`commit.gpgsign`), and those that are not pushed would have to be signed again; run `seogo sync`");
     }
     if let Some((c, what)) = crate::held::between(root, there, "HEAD")?.first() {
         return refuse(crate::held::advice(c, what));
@@ -654,16 +656,16 @@ pub(crate) fn step(ws: &Workspace, value: &str) -> Result<(bool, String), String
     let now = every(&ws.root);
     let needed = now.as_ref() != Ok(&want);
     let Some(n) = want else {
-        return Ok((needed, "this PC does not receive by itself; `seogo sync` still does it when it is run".into()));
+        return Ok((needed, "this computer does not receive by itself; `seogo sync` still does it when it is run".into()));
     };
     let up = crate::sync::upstream(&ws.root)?.2;
     let mut text = format!(
-        "every {n} minutes the server of this folder looks whether {up} has something new, and puts it into the folder without asking: also rules, rooms and settings that other PCs push. A person's changes and commits are never touched: then it only says why it did not"
+        "every {n} minutes the server of this folder looks whether {up} has something new, and puts it into the folder without asking: also rules, rooms and settings that other computers push. A person's changes and commits are never touched: then it only says why it did not"
     );
     if matches!(crate::server::running(ws), crate::server::Running::No) {
         text.push_str(". No HTTP server of this folder runs now, and without one nothing is received (`seogo doctor` says how it starts)");
     }
-    text.push_str(". It does not push: what is written on this PC gets to the others only with `seogo sync --push`, by hand or by a daily job (`seogo setup --nightly push`)");
+    text.push_str(". It does not push: what is written on this computer gets to the others only with `seogo sync --push`, by hand or by a daily job (`seogo setup --nightly push`)");
     Ok((needed, text))
 }
 
@@ -792,7 +794,7 @@ pub(crate) fn doctor(ws: &Workspace) -> Vec<(&'static str, &'static str, String)
                 "warn",
                 format!("the server of this folder has not looked for new commits since {}, and should every {n} minutes{last}", util::rfc3339(t * 1000)),
             ),
-            _ => ("receive", "ok", format!("what other PCs push comes by itself, every {n} minutes{last}")),
+            _ => ("receive", "ok", format!("what other computers push comes by itself, every {n} minutes{last}")),
         });
     }
     out

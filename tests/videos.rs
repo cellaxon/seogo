@@ -183,7 +183,7 @@ fn a_preview_is_a_picture_that_is_there() {
     put(&fx, "media/sea.jpg", &thumb(1));
     fx.write("media/notes.txt", "a");
     for (preview, why) in
-        [("media/none.jpg", "not on this PC"), ("media/notes.txt", "not a picture"), ("media/sea.mp4", "the file itself"), (".seogo/a.jpg", "protected")]
+        [("media/none.jpg", "not on this computer"), ("media/notes.txt", "not a picture"), ("media/sea.mp4", "the file itself"), (".seogo/a.jpg", "protected")]
     {
         let e = not(&fx, json!({"kind": "video", "path": "media/sea.mp4", "preview": preview}));
         assert!(e.contains(why) && e.contains(preview), "{e}");
@@ -371,7 +371,9 @@ fn what_becomes_of_the_preview_of_a_video_that_is_registered() {
     assert!(std::fs::read(fx.root().join(preview)).unwrap() == small && files(&fx, ".seogo/local/incoming").is_empty());
     assert_eq!(one(&fx, id(&v))["preview"]["exists"], true);
     // another one, and none
-    for (given, says) in [(Some("inbox/two.jpg"), "was not used, and the registered one is not on this PC"), (None, "its preview is not on this PC")] {
+    for (given, says) in
+        [(Some("inbox/two.jpg"), "was not used, and the registered one is not on this computer"), (None, "its preview is not on this computer")]
+    {
         gone();
         let again = register(&fx, args(given));
         let note = again["preview_note"].as_str().unwrap();

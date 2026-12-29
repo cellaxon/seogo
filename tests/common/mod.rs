@@ -52,11 +52,21 @@ pub fn copy_dir(from: &Path, to: &Path) {
 /// instance locks) at one temp folder, so no test reads or writes the
 /// developer's real seogo state. Every fixture calls it; it is set once per
 /// test binary, to a folder under cargo's test temp dir that is emptied
-/// first (so call log lines of an earlier run do not count).
+/// first (so call log lines of an earlier run do not count). A second run of the
+/// same binary at the same time has the next folder: it would empty this one.
 pub fn isolate_state() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let d = DIR.get_or_init(|| {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("seogo-state").join(env!("CARGO_CRATE_NAME"));
+        let all = Path::new(env!("CARGO_TARGET_TMPDIR")).join("seogo-state");
+        std::fs::create_dir_all(&all).unwrap();
+        let mine = |n: &u32| {
+            let name = if *n == 0 { env!("CARGO_CRATE_NAME").to_string() } else { format!("{}-{n}", env!("CARGO_CRATE_NAME")) };
+            let lock = std::fs::File::create(all.join(format!("{name}.lock"))).unwrap();
+            // (until this process ends)
+            lock.try_lock().is_ok().then(|| std::mem::forget(lock))?;
+            Some(all.join(name))
+        };
+        let d = (0..100).find_map(|n| mine(&n)).expect("a free folder");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

@@ -313,7 +313,7 @@ pub fn home() -> PathBuf {
 /// taken for the client. The answer is its standard output.
 pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, Fail> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this PC")))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this computer")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
     let out = util::run_command(cmd, timeout).map_err(|e| Fail::of_program(prog, &e))?;
@@ -674,7 +674,7 @@ impl Plan {
                 let mut again_in = None;
                 let (status, detail) = match act {
                     // what is not noted could not be found again
-                    _ if !kept => ("skipped", "the choice could not be kept on this PC".into()),
+                    _ if !kept => ("skipped", "the choice could not be kept on this computer".into()),
                     Act::Open(_) if !opens => {
                         ("skipped", "not tried, as the one before was not opened. The same command again goes on, and leaves out what is open".into())
                     }
@@ -732,7 +732,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             write_record(&ws.root, r)
         }
         Act::Forget(done) => {
-            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            let mut r = record(&ws.root)?.ok_or("the choice of this computer is gone")?;
             r.connections.retain(|c| failed.contains(&of(c)) || !done.contains(&of(c)));
             r.none = r.connections.is_empty();
             let said = write_record(&ws.root, &r)?;
@@ -880,7 +880,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         [] if ask.weekly.is_some() && ask.connect.is_none() => {
             return Err("nothing is connected on this computer yet; add --connect <client>=<name>. For a program that seogo cannot connect, or without one, let the scheduler of the system run `seogo summary --days 7 --needs-look` (docs/clients/scheduling.md)".into());
         }
-        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
+        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this computer yet; add --connect <client>=<name>".into()),
         _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
         _ => None,
     };
@@ -949,7 +949,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     let (client, target) = wish.split_once('=').ok_or_else(|| format!("--connect takes {} or none", known()))?;
     let a = all.iter().find(|a| a.client == client).ok_or_else(|| format!("no adapter {client:?}; --connect takes {}", known()))?;
     if !is_here(host, a) {
-        return Err(format!("{} is not on this PC ({} is missing)", a.title, a.present));
+        return Err(format!("{} is not on this computer ({} is missing)", a.title, a.present));
     }
     let names = targets(a, host)?;
     if !names.iter().any(|n| n == target) {
@@ -994,7 +994,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     }
     let first = out.steps.len();
     let detail = format!(
-        "remember {} {target:?} on this PC. From then on the texts of this folder, also those that come with a later `git pull`, tell this {} how to act: connect only a folder you trust",
+        "remember {} {target:?} on this computer. From then on the texts of this folder, also those that come with a later `git pull`, tell this {} how to act: connect only a folder you trust",
         a.title, a.target
     );
     keep(&mut out, &old, new, detail);
@@ -1576,7 +1576,7 @@ fn daily(
             None if was.is_some() => out.say(step, "ok", "the job is not there any more"),
             None => {}
             Some(j) if was.is_none() && !off => {
-                out.say(step, "info", format!("the job {:?} is there, but not noted on this PC; `seogo setup --nightly off` removes it", j.name));
+                out.say(step, "info", format!("the job {:?} is there, but not noted on this computer; `seogo setup --nightly off` removes it", j.name));
             }
             Some(j) if ours => {
                 let cmd = job_command(&a.nightly.remove, &[("id", &j.id)]);
@@ -1603,7 +1603,7 @@ fn daily(
         let cmd = job_command(&a.nightly.create, &[("name", &name), ("target", &c.target), ("time", &n.at), ("text", &text)]);
         let again =
             if was.is_some_and(|w| w.sha.is_some()) { ". (It was there before; if you removed it on purpose, choose `seogo setup --nightly off`)" } else { "" };
-        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text), "at": n.at, "push": n.push});
         out.would(step, format!("make the job {name:?}: {does}{again}"), shown, act(cmd, None, Some(made)));
         return Ok((out, Some(Nightly { sha: None, id: None, ..n.clone() })));
     };
@@ -1618,7 +1618,7 @@ fn daily(
         if !on_time {
             cmd.extend(job_command(&a.nightly.retime, &[("time", &n.at)]));
         }
-        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text), "at": n.at, "push": n.push});
         out.would(step, format!("change the job {:?}: {does}", j.name), shown, act(cmd, there, Some(made)));
     } else {
         edited(&mut out, j);
@@ -1647,11 +1647,11 @@ fn carry_out_job(ws: &Workspace, host: &Host, s: &JobStep) -> Result<String, Str
     };
     if s.note {
         let write = || {
-            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            let mut r = record(&ws.root)?.ok_or("the choice of this computer is gone")?;
             r.connections.iter_mut().filter(|c| of(c) == of(&s.c)).for_each(|c| c.nightly = now.clone());
             write_record(&ws.root, &r)
         };
-        write().map_err(|e| format!("done, but it could not be noted on this PC: {e}"))?;
+        write().map_err(|e| format!("done, but it could not be noted on this computer: {e}"))?;
     }
     Ok("done; the list shows it".into())
 }
@@ -2397,7 +2397,7 @@ pub(crate) fn job_of_settings(argv: &[String], host: &Host) -> Option<Value> {
     let sha = |t: &str| text_sha(&t.replace('\\', "/"));
     (sha(&util::value_str(&j[&n.text])) != sha(text)).then(|| {
         let detail = format!(
-            "the job {name:?} of {} does not do what .seogo/setup.toml says: the settings are older, or somebody edited the job. Both were left as they are, and a new PC gets the one of the settings. Put the text that is right into the other one",
+            "the job {name:?} of {} does not do what .seogo/setup.toml says: the settings are older, or somebody edited the job. Both were left as they are, and a new computer gets the one of the settings. Put the text that is right into the other one",
             a.title
         );
         json!({"check": "schedule text", "code": "schedule_text", "status": "warn", "detail": detail})
@@ -2547,7 +2547,10 @@ pub fn questions(
         return Ok(None);
     }
     let say = |name: &str, values: &[(&str, String)]| sentence(lang, &format!("setup.{name}"), values).trim().to_string();
-    let choose = |title: &str, lines: Vec<String>, ask: &mut dyn FnMut(&str) -> Result<String, String>| choose(title, lines, &say("number", &[]), ask);
+    let wrong = |answer: &str, n: usize| say("not_there", &[("answer", answer.to_string()), ("n", n.to_string())]);
+    let choose = |title: &str, lines: Vec<String>, usual: Option<usize>, ask: &mut dyn FnMut(&str) -> Result<String, String>| {
+        choose(title, lines, usual, &say("number", &[]), &wrong, ask)
+    };
     for a in adapters().iter().filter(|a| is_here(host, a)) {
         let target = crate::setup_text::of_client(lang, &format!("target_{}", a.target), &a.target);
         let names = loop {
@@ -2567,14 +2570,14 @@ pub fn questions(
         let Some(names) = names else { continue };
         let title = say("which", &[("client", a.title.clone()), ("target", target)]);
         let none = say("which_none", &[]);
-        let Some(i) = choose(&title, names.iter().cloned().chain([none]).collect(), ask)? else { continue };
+        let Some(i) = choose(&title, names.iter().cloned().chain([none]).collect(), None, ask)? else { continue };
         let Some(target) = names.get(i) else {
             return Ok(Some(Ask { connect: Some("none".into()), ..Ask::default() }));
         };
         let home_room = match home_room(ws, cfg, None)? {
             Home::Choose(rooms) => {
-                let labels = rooms.iter().map(|r| util::value_str(&r["label"])).collect();
-                match choose(&say("main_room", &[]), labels, ask)? {
+                let labels: Vec<String> = rooms.iter().map(|r| util::value_str(&r["label"])).collect();
+                match choose(&say("main_room", &[("usual", labels[0].clone())]), labels, Some(0), ask)? {
                     Some(i) => Some(util::value_str(&rooms[i]["id"])),
                     None => return Ok(None),
                 }
@@ -2582,13 +2585,17 @@ pub fn questions(
             _ => None,
         };
         let langs: Vec<&str> = languages().collect();
-        let Some(i) = choose(&say("instructions", &[]), langs.iter().map(|l| l.to_string()).collect(), ask)? else { return Ok(None) };
+        // the bot was chosen: Enter here must not lose it
+        let here = language_here(ws);
+        let usual = langs.iter().position(|l| *l == here).unwrap_or(0);
+        let title = say("instructions", &[("usual", langs[usual].into())]);
+        let Some(i) = choose(&title, langs.iter().map(|l| l.to_string()).collect(), Some(usual), ask)? else { return Ok(None) };
         let mut nightly = None;
         if commits_already(ws, cfg)?.is_none() {
             let jobs = ["commit", "push", "off"];
             let lines = jobs.iter().map(|j| say(&format!("nightly_{j}"), &[])).collect();
             let title = say("nightly", &[("at", NIGHTLY_AT.into())]);
-            nightly = choose(&title, lines, ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
+            nightly = choose(&title, lines, None, ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
         }
         return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
@@ -2619,17 +2626,29 @@ pub fn server_first(ws: &Workspace, done: &Value, lang: Option<&str>) -> Option<
         .then(|| format!("{} {}", crate::setup_text::init(lang, "server_first", &[]), next_as(ws, lang, "new_chat_later")))
 }
 
-/// The number of the chosen line; None for an empty answer.
-fn choose(title: &str, lines: Vec<String>, number: &str, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<usize>, String> {
+/// The place of the chosen line, by its number or its words. Enter takes the `usual` one, which the
+/// title has to name; None without one, and when the input is over. `wrong` says that there is no
+/// such line.
+fn choose(
+    title: &str,
+    lines: Vec<String>,
+    usual: Option<usize>,
+    number: &str,
+    wrong: &dyn Fn(&str, usize) -> String,
+    ask: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<Option<usize>, String> {
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
+    let mut why = String::new();
     loop {
-        let answer = ask(&format!("{title}\n{list}{number} "))?;
-        let answer = answer.trim();
+        let line = ask(&format!("{why}{title}\n{list}{number} "))?;
+        let answer = line.trim();
         if answer.is_empty() {
-            return Ok(None);
+            return Ok(usual.filter(|_| !line.is_empty()));
         }
-        if let Some(i) = answer.parse::<usize>().ok().filter(|n| (1..=lines.len()).contains(n)) {
-            return Ok(Some(i - 1));
+        let by_number = answer.parse::<usize>().ok().filter(|n| (1..=lines.len()).contains(n)).map(|n| n - 1);
+        if let Some(i) = by_number.or_else(|| lines.iter().position(|l| l.to_lowercase() == answer.to_lowercase())) {
+            return Ok(Some(i));
         }
+        why = format!("{}\n", wrong(answer, lines.len()));
     }
 }

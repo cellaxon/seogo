@@ -63,9 +63,9 @@ pub(crate) fn of_known(ws: &Workspace, n: &Node, given: bool) -> Option<String> 
     let there = preview_of(n).map(|(path, _)| ws.is_file(path));
     let said = match (given, there) {
         (true, Some(true)) => "it has its preview already, so the one of this call was not used",
-        (true, Some(false)) => "the preview of this call was not used, and the registered one is not on this PC",
+        (true, Some(false)) => "the preview of this call was not used, and the registered one is not on this computer",
         (true, None) => "the preview of this call was not used, and it has none",
-        (false, Some(false)) => "its preview is not on this PC",
+        (false, Some(false)) => "its preview is not on this computer",
         (false, _) => return None,
     };
     Some(format!("{said}. To give it one, call resource_update with id = \"{}\" and preview = <the path of a picture in the workspace>", n.id))

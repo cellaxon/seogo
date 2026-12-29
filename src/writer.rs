@@ -147,7 +147,8 @@ impl Drop for Beside {
 /// not wait for the thread that saves those. All others still take turns with it.
 pub(crate) fn beside(root: &Path, wait: Duration) -> Result<Beside, Fail> {
     let until = Instant::now() + wait;
-    let slot = slot_of(&lock_path(root)?);
+    let path = lock_path(root)?;
+    let slot = slot_of(&path);
     let me = std::thread::current().id();
     {
         let mut s = slot.state();
@@ -160,7 +161,7 @@ pub(crate) fn beside(root: &Path, wait: Duration) -> Result<Beside, Fail> {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                return Err(in_vain(&path, wait, "another write of this process"));
             }
             s = slot.free.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -322,6 +323,8 @@ mod tests {
             assert!(there.recv().unwrap());
             // one at a time, and nobody else gets the lock when the saver is done
             assert!(!elsewhere(&|| beside(root, SHORT).is_ok()) && !elsewhere(&|| hold(root, SHORT).is_ok()));
+            // (how long it waited, not what was left of that)
+            assert!(elsewhere(&|| beside(root, SHORT).is_err_and(|e| e.is(Kind::Locked) && e.text.contains("after 0.1s"))));
             drop(saves);
             assert!(!others(root) && hold(root, SHORT).is_err() && !elsewhere(&|| beside(root, SHORT).is_ok()));
             tell.send(()).unwrap();

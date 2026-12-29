@@ -352,10 +352,10 @@ write_req! {
         /// Records of the past to change as well: paths, or "dated" for all of them.
         #[serde(default)]
         pub past: Vec<String>,
-        /// "memory": change only the memories on this PC, by a change of the name that came from another PC.
+        /// "memory": change only the memories on this computer, by a change of the name that came from another computer.
         #[serde(default)]
         pub scope: Option<String>,
-        /// The user says that every other PC has synced (or has a seogo that moves files outside git): go on where the answer asked for that.
+        /// The user says that every other computer has synced (or has a seogo that moves files outside git): go on where the answer asked for that.
         #[serde(default)]
         pub old_pcs: bool,
         /// Go on in the long lists of the answer.

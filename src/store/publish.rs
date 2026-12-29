@@ -669,11 +669,15 @@ impl Workspace {
     /// A file with what waits for it on top.
     fn with_waiting(&self, mut waiting: Arc<crate::waiting::Waiting>, rel: &str) -> Result<Option<Vec<u8>>, String> {
         loop {
-            let text = waiting.content(rel, || crate::txn::Plan::read(&self.root, rel));
+            let text = waiting.content(rel, || {
+                crate::txn::fault::run("read_waiting");
+                crate::txn::Plan::read(&self.root, rel)
+            });
             if !waiting.is_list(rel) {
                 return text;
             }
-            // saved while the file was read: the lines could be there twice
+            // saved while the file was read, here or by the server: the lines could be there twice
+            self.look_at_log();
             let now = lock(&self.waiting).clone();
             if Arc::ptr_eq(&now, &waiting) {
                 return text;

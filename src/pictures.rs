@@ -231,7 +231,7 @@ pub(crate) fn has(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-const NOT_HERE: &str = "is not on this PC: speak of it by its description only, never as if you had seen it";
+const NOT_HERE: &str = "is not on this computer: speak of it by its description only, never as if you had seen it";
 
 /// Whether the caller may write a description down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -287,7 +287,7 @@ const SHOW_VIDEO: &str = "To show a video: its preview, ![](preview.absolute_pat
 /// What to do about a video without a description.
 fn to_look(rights: Rights) -> String {
     let look = "A video with `describe` has no description, or one of an older file. Leave that alone unless the user asks what is in it, or to keep or sort it. \
-                You can hardly open a video: when you can take stills from it (e.g. with ffmpeg, if this PC has it), take 6 to 8 spread evenly over `media.seconds` and look at all of them";
+                You can hardly open a video: when you can take stills from it (e.g. with ffmpeg, if this computer has it), take 6 to 8 spread evenly over `media.seconds` and look at all of them";
     let not = "Never tell a whole video from its preview or the name of its file";
     let write = "write what happens, in order: resource_update(id, text, checked=true, actor=<you>; for changed also expect_sha = its description_sha). \
                  When you cannot, say what the preview shows and that it is one moment of it, and do not use checked. What the user tells you of it is written without checked";

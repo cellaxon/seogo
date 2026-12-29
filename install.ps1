@@ -39,6 +39,9 @@ try {
             return
         }
         $url = if ($Version -eq "latest") { "$BaseUrl/latest/download/$Name" } else { "$BaseUrl/download/$Version/$Name" }
+        # (its progress bar makes Windows PowerShell many times slower; said in this function,
+        # the window that runs `irm ... | iex` keeps its own setting)
+        $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $url -OutFile $Dest -UseBasicParsing
     }
     # An error when the archive is not what the release workflow built for this version.

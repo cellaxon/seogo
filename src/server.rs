@@ -517,7 +517,7 @@ impl Seogo {
             return ok(crate::saver::for_agent(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root))));
         }
         crate::accept::begin().map_err(fail)?;
-        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, false, None)))
+        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, crate::saver::PATIENCE, false, None)))
     }
 
     #[tool(
@@ -859,7 +859,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this computer) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
@@ -1438,8 +1438,10 @@ impl ServerHandler for Seogo {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let (asked, mut found) = (crate::room_news::asked(&request), None);
+        // (one that a client started for itself looks at the files, with `--direct` too)
+        let alone = context.extensions.get::<axum::http::request::Parts>().is_none();
         let r = self.call_and_log(request, context, &mut found).await?;
-        Ok(self.rooms.with(&self.ws, self.forward.is_some(), asked, found, r).await)
+        Ok(self.rooms.with(&self.ws, alone, asked, found, r).await)
     }
 
     async fn list_tools(

@@ -487,7 +487,7 @@ fn free_folders(root: &Path, all: &[(usize, Who)], theirs: &[Theirs], sure: bool
         if let Some(o) = theirs.iter().find(|o| o.who != t.who && low(&o.from) == low(&t.to)) {
             let other = &all[o.who].1;
             return Err(format!(
-                "{} of {} ({}) would become {}, which {} ({}) has until this change. There is no number in this name, so the other PCs could not tell whose photos are in it. Do it one after the other: first give {} another folder name (`slug`), one that nobody has, and let every PC sync; then change {}. Or name the folder in `skip`. Nothing was written",
+                "{} of {} ({}) would become {}, which {} ({}) has until this change. There is no number in this name, so the other computers could not tell whose photos are in it. Do it one after the other: first give {} another folder name (`slug`), one that nobody has, and let every computer sync; then change {}. Or name the folder in `skip`. Nothing was written",
                 t.from, me.old, me.id, t.to, other.old, other.id, other.old, me.old
             ));
         }
@@ -503,7 +503,7 @@ fn free_folders(root: &Path, all: &[(usize, Who)], theirs: &[Theirs], sure: bool
         {
             let (ty, id) = node.split_once(':').unwrap_or(("", &node));
             return Err(format!(
-                "{} was the folder of {ty} {id} until {}. A PC that did not receive that change yet still has their photos in it, and would mix them with those of {} ({}). Let every PC sync first, this one too. When the user says that all of them did, call again with old_pcs = true; nothing was written",
+                "{} was the folder of {ty} {id} until {}. A computer that did not receive that change yet still has their photos in it, and would mix them with those of {} ({}). Let every computer sync first, this one too. When the user says that all of them did, call again with old_pcs = true; nothing was written",
                 t.to,
                 at.get(..10).unwrap_or(&at),
                 me.old,
@@ -1293,7 +1293,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     }
     if !named.is_empty() {
         v["names_in_git"] = json!({
-            "why": "somebody chose what becomes of these files, which the other PCs could not tell. So their old and new names are written into .seogo/moves, which git has, though git has neither the files nor a registry with their names. Say so before the yes",
+            "why": "somebody chose what becomes of these files, which the other computers could not tell. So their old and new names are written into .seogo/moves, which git has, though git has neither the files nor a registry with their names. Say so before the yes",
             "count": named.len(), "files": named.iter().take(SHOWN).collect::<Vec<_>>()
         });
     }

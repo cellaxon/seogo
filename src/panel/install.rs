@@ -305,7 +305,7 @@ pub(crate) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
     } else {
         let names: Vec<&String> = write.iter().map(|(n, _)| n).collect();
         let shown = json!({"files": names});
-        let detail = format!("remember the panel {:?} on this PC and write its files to {}", new.name, util::display_path(&dir));
+        let detail = format!("remember the panel {:?} on this computer and write its files to {}", new.name, util::display_path(&dir));
         out.would(step(&new), detail, shown, connect::Act::Panel(PanelAct::Put(new.clone(), write.clone())));
     }
     if !edited.is_empty() {
@@ -593,30 +593,42 @@ pub fn question(ws: &Workspace, cfg: &Config, host: &Host, asked: &Ask, ask: &mu
     let lines: Vec<String> = names.iter().cloned().chain([say(&lang, "name-own", &[]), say(&lang, "name-none", &[])]).collect();
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
     let title = format!("{}\n{list}{} ", say(&lang, "ask", &[("client", a.title.clone())]), say(&lang, "ask-number", &[]));
+    let mut why = String::new();
     loop {
-        let line = ask(&title)?;
+        let line = ask(&format!("{why}{title}"))?;
         // without a line the input is over, and nobody chose
         if line.is_empty() {
             return Ok(None);
         }
-        let n = if line.trim().is_empty() { 0 } else { line.trim().parse::<usize>().unwrap_or(0).wrapping_sub(1) };
-        if n == none {
-            return Ok(Some("none".into()));
+        let answer = line.trim();
+        let is = |l: &String| l.to_lowercase() == answer.to_lowercase();
+        let n = match answer.parse::<usize>() {
+            _ if answer.is_empty() => Some(0),
+            Ok(n) => n.checked_sub(1),
+            Err(_) if answer.eq_ignore_ascii_case("none") => Some(none),
+            Err(_) => lines.iter().position(is),
+        };
+        match n {
+            Some(n) if n == none => return Ok(Some("none".into())),
+            Some(n) if n < own => return Ok(Some(names[n].clone())),
+            Some(n) if n == own => {}
+            _ => {
+                let own = (own + 1).to_string();
+                why = say(&lang, "ask-wrong", &[("answer", answer.to_string()), ("most", lines.len().to_string()), ("own", own)]) + "\n";
+                continue;
+            }
         }
-        if n < own {
-            return Ok(Some(names[n].clone()));
-        }
-        if n > own {
-            continue;
-        }
+        let own = format!("{} ", say(&lang, "ask-own", &[("n", MOST_NAME.to_string())]));
+        let mut why = String::new();
         loop {
-            let line = ask(&format!("{} ", say(&lang, "ask-own", &[("n", MOST_NAME.to_string())])))?;
+            let line = ask(&format!("{why}{own}"))?;
             if line.is_empty() {
                 return Ok(None);
             }
-            if check_name(line.trim()).is_ok() && line.trim() != "none" {
+            if check_name(line.trim()).is_ok() && !line.trim().eq_ignore_ascii_case("none") {
                 return Ok(Some(line.trim().to_string()));
             }
+            why = say(&lang, "ask-own-wrong", &[("n", MOST_NAME.to_string())]) + "\n";
         }
     }
 }

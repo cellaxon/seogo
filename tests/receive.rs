@@ -548,8 +548,8 @@ fn what_cannot_be_done_file_by_file_is_left_to_git() {
         ("120000", blob.as_str(), "many/link", "symbolic link"),
         ("160000", &head(&w.b), "many/module", "submodule"),
         ("100644", &blob, "many/ONE.md", "differ only in capitals"),
-        ("100644", &blob, ".seogo/local/own-commits.json", "keeps for this PC"),
-        ("100644", &blob, ".SEOGO/Local/x", "keeps for this PC"),
+        ("100644", &blob, ".seogo/local/own-commits.json", "keeps for this computer"),
+        ("100644", &blob, ".SEOGO/Local/x", "keeps for this computer"),
     ] {
         puts(mode, id, path);
         w.refuses(why);
@@ -557,8 +557,8 @@ fn what_cannot_be_done_file_by_file_is_left_to_git() {
         let r = sync::sync(&w.fx.ws, false).unwrap();
         let said = r["message"].as_str().unwrap();
         // (never how to bring in by hand what no PC should get)
-        let there = why.contains("keeps for this PC");
-        assert!(r["ok"] == false && said.contains("git pull --rebase") != there && said.contains("on the PC that made it") == there, "{r}");
+        let there = why.contains("keeps for this computer");
+        assert!(r["ok"] == false && said.contains("git pull --rebase") != there && said.contains("on the computer that made it") == there, "{r}");
         back();
         git(w.a(), &["fetch", "-q", "origin", "+main:refs/remotes/origin/main"]);
         git(w.a(), &["reset", "-q", "--hard", "origin/main"]);

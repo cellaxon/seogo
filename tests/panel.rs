@@ -811,7 +811,7 @@ fn a_panel_goes_without_its_client() {
     *fx.client.broken.borrow_mut() = Some(("plugin", "cli exited 1: not running"));
     let v = fx.setup(Go::Apply, &named("none")).unwrap();
     assert!(steps(&v).contains(&("panel People", "failed")) && fx.folder().exists(), "{v}");
-    *fx.client.broken.borrow_mut() = Some(("plugin", "cli: not installed on this PC"));
+    *fx.client.broken.borrow_mut() = Some(("plugin", "cli: not installed on this computer"));
     let v = fx.setup(Go::Apply, &named("none")).unwrap();
     assert!(steps(&v).contains(&("panel People", "done")) && !fx.folder().exists(), "{v}");
     assert!(install::record(&fx.ws.root).unwrap().unwrap().none);
@@ -1097,6 +1097,18 @@ fn the_question_is_asked_once_and_enter_takes_the_first_name() {
     }
     assert_eq!(asked(&["9\n", "2\n"]).0.as_deref(), Some("\u{C870}\u{C9C1}\u{B3C4}"));
     assert_eq!(asked(&["5\n", "\n", "\u{C6B0}\u{B9AC} \u{B9C8}\u{C744}\n"]).0.as_deref(), Some("\u{C6B0}\u{B9AC} \u{B9C8}\u{C744}"));
+    // the words of a line are as good as its number; all else is asked again, and why. A "no" is no name
+    assert_eq!(asked(&["\u{C870}\u{C9C1}\u{B3C4}\n"]).0.as_deref(), Some("\u{C870}\u{C9C1}\u{B3C4}"));
+    for wrong in ["9\n", "0\n", "y\n", "a\"b\n", "\u{C544}\u{B2C8}\u{C694}\n", "6\u{BC88}\n", "No thanks\n", "\u{C6B0}\u{B9AC} \u{B9C8}\u{C744}\n"] {
+        let (r, shown) = asked(&[wrong, "2\n"]);
+        assert_eq!(r.as_deref(), Some("\u{C870}\u{C9C1}\u{B3C4}"));
+        assert!(shown.contains(&format!("\"{}\": ", wrong.trim())) && shown.contains("5\u{BC88}"), "{shown}");
+    }
+    for none in ["none\n", "None\n"] {
+        assert_eq!(asked(&[none]).0.as_deref(), Some("none"));
+        let (r, shown) = asked(&["5\n", none, "People\n"]);
+        assert!(r.as_deref() == Some("People") && shown.contains("none"), "{shown}");
+    }
     assert_eq!(asked(&["6\n"]).0.as_deref(), Some("none"));
     // the input is over: nobody chose, so nothing is made and it is asked again another time
     assert_eq!(asked(&[]).0, None);

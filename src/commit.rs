@@ -722,6 +722,18 @@ pub fn commit_skipped(root: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// Whether a commit here saw entries of the audit log.
+pub(crate) fn saw_writes(root: &Path) -> Result<bool, String> {
+    let path = commit_state_path(root);
+    let failed = |e: String| format!("{}: {e}", util::display_path(&path));
+    let state: Value = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        r => r.map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())).map_err(failed)?,
+    };
+    let some = |k: &str| state[k].as_object().is_some_and(|o| !o.is_empty());
+    Ok(state["last_id"].is_string() || state["last_line"].as_u64().is_some_and(|n| n > 0) || some("pending") || some("skipped"))
+}
+
 /// Most entries of [`Noted::starts`]: the first and the newest are kept.
 const MAX_STARTS: usize = 1000;
 
@@ -866,7 +878,7 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
     let since = since_commit(ws, &cfg)?;
     let log = &cfg.write.audit_log;
     let note = if !ws.root.join(log).is_file() {
-        Some(format!("there is no audit log ({log}) on this PC, so changes seogo made before are not counted; `git status` shows every change"))
+        Some(format!("there is no audit log ({log}) on this computer, so changes seogo made before are not counted; `git status` shows every change"))
     } else if !since.notes.is_empty() {
         Some(format!(
             "the audit log ({log}) was replaced since the last `seogo commit`, so changes seogo made before may not be counted; `git status` shows every change"
@@ -1167,7 +1179,7 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
     let own = include.iter().map(|(p, _)| p).find(|p| !takes(cfg, p) && *p != ".gitignore").map(|p| {
         let why = if crate::moves::is_file(p) {
-            "the other PCs learn there which folders have another name".into()
+            "the other computers learn there which folders have another name".into()
         } else {
             format!("{} changed who keeps this workspace", crate::keeper::TOOL)
         };

@@ -88,7 +88,7 @@ pub fn through(text: &str, file: &str, first: usize, key: Option<&str>, depth: D
     for (re, what) in [(&EMAIL, "an e-mail address"), (&PHONE, "a telephone number"), (&PERSON, "the number of a person")] {
         l.each(re, Rule::Contact, what);
     }
-    l.each(&PC_PATH, Rule::PcPath, "a path of a PC");
+    l.each(&PC_PATH, Rule::PcPath, "a path of a computer");
     if depth == Depth::All {
         l.each(&HTML, Rule::Html, "HTML does not show when the text is shown, but an AI reads it");
         l.each(&PICTURE, Rule::TextPicture, "a picture in a text: put it into the pack as a file, such as picture-1.webp");

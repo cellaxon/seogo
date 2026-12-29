@@ -163,7 +163,7 @@ fn only_files_on_this_pc_are_picked() {
     assert_eq!((files(&v).len(), files(&v)[0].ends_with("0003/2.jpg")), (1, true), "{v}");
     std::fs::remove_file(there).unwrap();
     let v = ask(&fx, json!({"pick": 3, "id": "0003"})).unwrap();
-    assert!(files(&v).is_empty() && v["matches"] == 3 && v["note"].as_str().unwrap().contains("on this PC"), "{v}");
+    assert!(files(&v).is_empty() && v["matches"] == 3 && v["note"].as_str().unwrap().contains("on this computer"), "{v}");
     // a list may not point out of the workspace
     let out = fx.dir.path().join("outside.jpg");
     std::fs::write(&out, "x").unwrap();

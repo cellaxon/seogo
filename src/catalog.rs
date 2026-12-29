@@ -420,9 +420,9 @@ fn answer(
         Some(n) => {
             let picked = pick(ws, c, waiting, &all, n);
             if picked.is_empty() && !all.is_empty() {
-                v["note"] = json!("none of the files that match is on this PC");
+                v["note"] = json!("none of the files that match is on this computer");
             } else if picked.len() < n && !all.is_empty() {
-                v["note"] = json!(format!("only {} of the files that match are on this PC", picked.len()));
+                v["note"] = json!(format!("only {} of the files that match are on this computer", picked.len()));
             }
             // they are opened next, from a disk that may need a while for each
             let files: Vec<PathBuf> = picked.iter().filter_map(|e| field(e, &c.path)).map(|p| ws.root.join(util::value_str(p))).collect();

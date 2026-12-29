@@ -193,7 +193,7 @@ fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
         v["present"] = json!(here);
         v["absolute_path"] = json!(crate::util::slash_path(&path));
         if !here {
-            v["note"] = json!("missing on this PC");
+            v["note"] = json!("missing on this computer");
         } else if ws.waiting().has(&rel) {
             v["note"] = json!(crate::write::NOT_YET);
         }
@@ -599,12 +599,27 @@ fn holds_files(dir: &std::path::Path, exclude: &[String]) -> bool {
     false
 }
 
+/// A type for which nothing was read.
+pub struct Unread {
+    /// As [`check`] says it.
+    pub warning: String,
+    pub name: String,
+    /// Where seogo looked.
+    pub places: Vec<String>,
+}
+
+/// The warnings of [`check`] about places where nothing is, for somebody who is told in other words.
+pub fn nothing_read(ws: &Workspace) -> Result<Vec<Unread>, String> {
+    let s = snap(ws)?;
+    Ok(unread_sources(&ws.root, &s.cfg, &s.graph))
+}
+
 /// Types (and the wiki) with a source that gave nothing, and where seogo
 /// looked: a folder with another name, or files the pattern does not match,
 /// would otherwise look like a workspace without problems. A place that is
 /// there and empty is left empty on purpose, so it is named only when
 /// nothing was read at all.
-fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
+fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<Unread> {
     use crate::config::SourceDef;
     let wiki = cfg.wiki.as_ref();
     let nothing = cfg.types.iter().map(|t| &t.name).chain(wiki.map(|w| &w.node_type)).all(|t| g.of_type(t).next().is_none());
@@ -652,19 +667,24 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
             })
             .collect();
         if !places.is_empty() {
-            out.push(format!(
+            let warning = format!(
                 "type {:?}: nothing was read from {}; correct the source in the config, or put the files there (paths are relative to {})",
                 t.name,
                 places.join(", "),
                 crate::util::display_path(root)
-            ));
+            );
+            // (each begins with the place in quotation marks)
+            let places = places.iter().filter_map(|p| p.split('"').nth(1)).map(String::from).collect();
+            out.push(Unread { warning, name: t.name.clone(), places });
         }
     }
     // a folder of the wiki that is missing has its own warning
     if let Some(w) = wiki.filter(|w| g.of_type(&w.node_type).next().is_none()) {
         let places = globs(w.pages.list(), "file", false);
         if !places.is_empty() {
-            out.push(format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", ")));
+            let warning = format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", "));
+            let places = places.iter().filter_map(|p| p.split('"').nth(1)).map(String::from).collect();
+            out.push(Unread { warning, name: w.node_type.clone(), places });
         }
     }
     out
@@ -868,7 +888,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(ws, w)));
     let index = s.cfg.wiki.as_ref().and_then(|w| w.index.as_ref());
     warnings.extend(index.filter(|i| crate::wiki::by_hand(ws, i)).map(|i| crate::wiki::by_hand_note(i)));
-    warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    warnings.extend(unread_sources(&ws.root, &s.cfg, g).into_iter().map(|u| u.warning));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
     let lost = lost_memories(&s.cfg, g);
@@ -889,14 +909,16 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     // per-PC state must never be committed
     let git = |args: &[&str]| crate::git::git_output(&ws.root, args, &[], None, CHECK_GIT_TIMEOUT);
-    let in_git = crate::calllog::phase("check.git_rev_parse", || git(&["rev-parse", "--git-dir"])).is_ok_and(|o| o.code == Some(0));
+    let in_git = crate::calllog::phase("check.git_rev_parse", || {
+        crate::git::within(CHECK_GIT_TIMEOUT, || crate::git::git(&ws.root, &["rev-parse", "--git-dir"])).is_ok()
+    });
     // those that seogo may write: nobody else is changing them
     let mut git_files = Vec::new();
     if in_git {
         match crate::calllog::phase("check.git_check_ignore", || git(&["check-ignore", "-q", "--no-index", ".seogo/local/probe"])) {
             Ok(o) if o.code == Some(0) => {}
             Ok(o) if o.code == Some(1) => {
-                warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into())
+                warnings.push("add `/.seogo/local/` to .gitignore: it holds per-computer locks, journals, approvals and the audit log".into())
             }
             Ok(o) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {}", String::from_utf8_lossy(&o.stderr).trim())),
             Err(e) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {e}")),

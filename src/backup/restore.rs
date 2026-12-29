@@ -90,7 +90,7 @@ pub fn restore(r: &Req) -> Result<Value, String> {
     let _ = approval::take(&root, &code, GATE);
     let mut next = vec![
         "tell the user where the new folder is and what is in it".to_string(),
-        "in it, `seogo setup` shows what it would do on this PC: show that too, and ask before `seogo setup --apply`".into(),
+        "in it, `seogo setup` shows what it would do on this computer: show that too, and ask before `seogo setup --apply`".into(),
     ];
     if made.as_ref().is_some_and(|m| Path::new(&m.root).join("seogo.toml").is_file()) {
         next.push(format!(
@@ -119,7 +119,7 @@ pub fn restore(r: &Req) -> Result<Value, String> {
         Err(e) => out["check"] = json!({"errors": [e]}),
     }
     if !b.list.missing.is_empty() {
-        out["missing"] = json!({"count": b.list.missing.len(), "note": "registered files that were not on the PC where the backup was made"});
+        out["missing"] = json!({"count": b.list.missing.len(), "note": "registered files that were not on the computer where the backup was made"});
     }
     Ok(out)
 }

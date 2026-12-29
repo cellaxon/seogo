@@ -669,12 +669,84 @@ fn the_questions_on_a_terminal() {
     };
     assert!(with(&[""]).0.is_none(), "not now");
     assert_eq!(with(&["3"]).0.unwrap().connect.as_deref(), Some("none"));
+    // Enter at a later question takes what it shows, and does not lose the bot; only the end of the input does
+    let (got, asked) = with(&["1\n", "\n"]);
+    let got = got.expect("the bot was chosen");
+    assert_eq!((got.connect, got.lang.as_deref()), (Some(format!("{}=Helper", fx.client.name)), Some("en")));
+    assert!(asked.contains("(Enter: en)"), "{asked}");
+    assert!(with(&["1\n"]).0.is_none(), "nobody is there any more");
+    // the words of a line are as good as its number, and what is no line is said
+    let (got, asked) = with(&["nobody\n", "other\n", "ko\n"]);
+    let got = got.unwrap();
+    assert_eq!((got.connect, got.lang.as_deref()), (Some(format!("{}=Other", fx.client.name)), Some("ko")));
+    assert!(asked.contains("\"nobody\" is not in the list"), "{asked}");
     let (got, asked) = with(&["9", "2", "2"]);
     let got = got.unwrap();
     assert_eq!((got.connect, got.lang.as_deref()), (Some(format!("{}=Other", fx.client.name)), Some("ko")));
     assert!(asked.contains("1) Helper") && asked.contains("trust") && !asked.contains("Which room"), "{asked}");
     fx.setup(Go::Apply, &Ask { connect: Some("none".into()), ..Ask::default() }).unwrap();
     assert!(with(&["1"]).1.is_empty(), "not asked again");
+}
+
+/// The language that Enter takes is the one of the folder, and so is the first room.
+#[test]
+fn enter_takes_the_language_of_the_folder_and_the_first_room() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Second");
+    let rooms: Vec<_> = fx.ws.snapshot().unwrap().graph.of_type("room").map(|(_, n)| n.docs[0].path.clone()).collect();
+    for r in rooms {
+        std::fs::write(
+            fx.ws.root.join(r),
+            "# \u{BC29}\n\u{C6B0}\u{B9AC}\u{AC00} \u{D568}\u{AED8} \u{C77C}\u{D558}\u{B294} \u{BC29}\u{C785}\u{B2C8}\u{B2E4}.\n",
+        )
+        .unwrap();
+    }
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let host = on(fx.client.home.clone(), &run);
+    let ws = Workspace::open(&fx.ws.root, None).unwrap();
+    let here = connect::language_here(&ws);
+    assert_eq!(here, "ko");
+    let mut left = ["1\n", "\n", "\n"].iter();
+    let mut asked = String::new();
+    let got = connect::questions(&ws, &ws.config().unwrap(), &host, Some("en"), &mut |q: &str| {
+        asked.push_str(q);
+        Ok(left.next().map(|a| a.to_string()).unwrap_or_default())
+    });
+    let got = got.unwrap().expect("the bot was chosen");
+    assert_eq!((got.lang.as_deref(), got.home_room.as_deref()), (Some(here.as_str()), Some("01")), "{asked}");
+    assert!(asked.contains(&format!("(Enter: {here})")), "{asked}");
+}
+
+/// What a person has to decide is said to them, and not to an agent that is to ask them.
+#[test]
+fn a_person_is_not_told_to_ask_the_user() {
+    let fx = Fx::new(&["Helper", "Other"]);
+    let plan = fx.setup(Go::Plan, &Ask::default()).unwrap();
+    add_room(&fx, "02", "Second");
+    let room = fx.setup(Go::Plan, &fx.ask("Helper")).unwrap();
+    for lang in ["en", "ko"] {
+        for (v, words) in [(&plan, ["Helper, Other", "--connect none"]), (&room, ["Second", "--home-room"])] {
+            let text = seogo::setup_text::text(v, None, Some(lang));
+            assert!(words.iter().all(|w| text.contains(w)) && !text.contains("Ask the user") && !text.contains("setup.choose"), "{text}");
+        }
+    }
+    assert!(plan.to_string().contains("Ask the user"), "the JSON stays: {plan}");
+}
+
+/// The weekly look in words: when and where first, how to stop it, and no word of the command line of the client alone.
+#[test]
+fn the_weekly_look_in_words() {
+    let fx = Fx::connected("Helper");
+    let words = |on: &str, at: Option<&str>, lang: &str| seogo::setup_text::text(&fx.setup(Go::Plan, &weekly(on, at)).unwrap(), None, Some(lang));
+    let en = words("on", None, "en");
+    assert!(en.contains("1. Every Monday at 09:00, Helper says in its main chat"), "{en}");
+    let ko = words("on", Some("fri 18:30"), "ko");
+    assert!(ko.contains("\u{AE08}\u{C694}\u{C77C} 18:30") && !ko.contains("make the job"), "{ko}");
+    for text in [&en, &ko] {
+        assert!(text.contains("--weekly off") && text.contains("--weekly-at") && !text.contains("<does>") && !text.contains("setup.weekly"), "{text}");
+    }
+    fx.setup(Go::Apply, &weekly("on", None)).unwrap();
+    assert!(words("off", None, "en").contains("Turn the weekly look of Helper off"));
 }
 
 /// A client without a target says how to make one, and looks again until the

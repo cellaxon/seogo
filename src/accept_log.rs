@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Version of the lines and of the folder.
@@ -193,7 +194,7 @@ pub struct Log {
     finished: u64,
     closed: Option<String>,
     /// The lock goes last.
-    _owner: txn::Locked,
+    owner: Arc<txn::Locked>,
 }
 
 fn segment_path(dir: &Path, n: u64) -> PathBuf {
@@ -455,12 +456,26 @@ impl Log {
     /// and a second copy of the workspace does not take it. `marked`: the
     /// workspace says that writes may wait in it, so it has to be there.
     pub fn open(dir: &Path, workspace: &Path, marked: bool, wait: Duration) -> Result<(Log, Contents), String> {
+        Log::open_as(dir, workspace, marked, || txn::lock_file(&dir.join("owner.lock"), wait).map(Arc::new).map_err(String::from))
+    }
+
+    /// The lock of this log: whoever keeps it has the log, also while it is read again.
+    pub(crate) fn owner(&self) -> Arc<txn::Locked> {
+        self.owner.clone()
+    }
+
+    /// [`Log::open`] for whoever has the lock already.
+    pub(crate) fn open_again(dir: &Path, workspace: &Path, owner: &Arc<txn::Locked>) -> Result<(Log, Contents), String> {
+        Log::open_as(dir, workspace, true, || Ok(owner.clone()))
+    }
+
+    fn open_as(dir: &Path, workspace: &Path, marked: bool, lock: impl FnOnce() -> Result<Arc<txn::Locked>, String>) -> Result<(Log, Contents), String> {
         if marked && !dir.join("meta.json").exists() {
             // no new one in its place
             Contents { missing: Some("a readable meta.json".into()), ..Default::default() }.whole(dir)?;
         }
         private_folder(dir)?;
-        let owner = txn::lock_file(&dir.join("owner.lock"), wait)?;
+        let owner = lock()?;
         let (mut contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
         if marked {
             contents = contents.whole(dir)?;
@@ -484,7 +499,7 @@ impl Log {
         // the folders above may be new too, or were when a process was killed here
         dir.parent().map_or(Ok(()), |d| sync_folders(d, 3)).map_err(|e| err(dir, e))?;
         let next = segments.keys().last().map_or(1, |n| n + 1);
-        Ok((Log { dir: dir.into(), workspace, segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
+        Ok((Log { dir: dir.into(), workspace, segments, current: None, next, finished: 0, closed: None, owner }, contents))
     }
 
     /// Put lines on disk, all or none; one flush for all of them.

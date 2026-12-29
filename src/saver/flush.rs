@@ -64,6 +64,9 @@ pub(super) fn part() -> Duration {
     SAID_AFTER
 }
 
+/// [`Further::upto`] while it is not known which writes the log has, or may soon not be: all of them.
+pub(super) const UNSURE: u64 = u64::MAX;
+
 /// A flush that goes on after its first part, which does not begin to count again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Further {
@@ -169,7 +172,8 @@ pub fn settle(ws: &Workspace, patience: Duration) -> Result<Option<Value>, Strin
 
 fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<Value>, String> {
     if let Some(s) = ws.saver() {
-        return Ok((stop || !s.state().queue.is_empty()).then(|| flush_here(ws, stop, None)));
+        let waits = |s: &super::State| s.unsure || !s.queue.is_empty();
+        return Ok((stop || waits(&s.state())).then(|| flush_here(ws, patience, stop, None)));
     }
     let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
     let wait = if patience < PATIENCE { patience } else { FLUSH_WAIT };
@@ -238,7 +242,7 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
 }
 
 /// Save what waits in this process. `part_of`: at most one part ([`in_parts`]) of it.
-pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Further>>) -> Value {
+pub(crate) fn flush_here(ws: &Workspace, patience: Duration, stop: bool, part_of: Option<Option<Further>>) -> Value {
     if stop && ws.saver().is_none() && ws.starts_later().is_some() {
         // with the lock no try is on its way
         match writer::hold(&ws.root, txn::command_wait()) {
@@ -258,8 +262,8 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Furt
         s.close();
     }
     let mut r = match part_of {
-        None => s.flush(ws, PATIENCE),
-        Some(upto) => s.flush_part(ws, PATIENCE, None, Some(part()), upto),
+        None => s.flush(ws, patience),
+        Some(upto) => s.flush_part(ws, patience, None, Some(part()), upto),
     };
     if r["going"] == true {
         return r;
@@ -270,7 +274,7 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Furt
     }
     if stop
         && r["ok"] == true
-        && let Err(e) = s.unmark(ws)
+        && let Err(e) = s.unmark(ws).and_then(|gone| if gone { Ok(()) } else { Err("the log of answered writes is still in use; run this again".into()) })
     {
         (r["ok"], r["error"]) = (json!(false), json!(e));
     }
@@ -310,6 +314,11 @@ pub(crate) fn health(ws: &Workspace) -> Option<Value> {
         return Some(json!({"state": "damaged", "accepting": false, "last_error": error}));
     }
     Some(json!({"state": "starting", "accepting": false, "last_error": ws.starts_later()?}))
+}
+
+/// Where the settings of this workspace put the log of answered writes, when they say it.
+pub(crate) fn log_folder(root: &Path) -> Result<Option<std::path::PathBuf>, String> {
+    Ok(Settings::for_workspace(root)?.and_then(|s| s.dir))
 }
 
 /// Damaged lines of the accept log that nobody has looked at yet.
@@ -420,7 +429,7 @@ pub fn flush_command(ws: &Workspace, stop: bool, accept_loss: bool) -> Result<Va
             }
         };
     }
-    let mut r = settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, false, None));
+    let mut r = settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, PATIENCE, false, None));
     if let Some((name, what)) = said {
         r[name] = json!(what);
     }

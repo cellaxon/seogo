@@ -168,8 +168,8 @@ pub(super) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
         return Ok(());
     }
     let chosen = at.unwrap_or(AT);
-    let (day, time) = when(chosen)?;
-    let (day, check) = (day.to_string(), command(&folder, t.lang));
+    let (day_of_week, time) = when(chosen)?;
+    let (day, check) = (day_of_week.to_string(), command(&folder, t.lang));
     let values = [("name", name.as_str()), ("target", &c.target), ("day", &day), ("time", time), ("check", &check), ("text", &text)];
     let does = "looks for what a person should look at and says it in the main chat; in a week with nothing no agent is started";
     let (cmd, detail) = match j {
@@ -189,7 +189,9 @@ pub(super) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
             (cmd, format!("change the job {:?}: every week{time} it {does}", j.name))
         }
     };
-    let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+    // (a job that is there keeps its time, which seogo does not know)
+    let at = (j.is_none() || at.is_some()).then(|| format!("{} {time}", DAYS[day_of_week]));
+    let shown = json!({"does": text, "commands": shown_job(&cmd, &text), "at": at});
     out.would(step, detail, shown, act(cmd, Some(text_sha(&text))));
     Ok(())
 }

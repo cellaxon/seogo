@@ -125,7 +125,7 @@ fn an_id_created_on_two_pcs_is_reported_clearly() {
     fx.write("people.jsonl", &format!("{base}{dup}\n"));
     fx.ws.invalidate();
     let err = tools::check(&fx.ws).map(|v| v.to_string()).unwrap_or_else(|e| e);
-    assert!(err.contains("0003 is created again (first at people.jsonl:3)") && err.contains("two PCs"), "{err}");
+    assert!(err.contains("0003 is created again (first at people.jsonl:3)") && err.contains("two computers"), "{err}");
 }
 
 #[test]

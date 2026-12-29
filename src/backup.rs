@@ -310,7 +310,7 @@ fn room_for(dir: Option<&Path>, needs: u64) -> Result<(), String> {
     }
 }
 
-const ELSEWHERE: &str = "this PC did not make this backup. It has rules and settings that agents will follow, and texts that somebody else may have written: open it only when you trust who made it";
+const ELSEWHERE: &str = "this computer did not make this backup. It has rules and settings that agents will follow, and texts that somebody else may have written: open it only when you trust who made it";
 
 /// A name of the zip in an answer.
 fn shown(name: &str) -> String {

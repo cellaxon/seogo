@@ -489,7 +489,7 @@ fn what_cannot_be_undone_says_so_at_once() {
     let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&c)));
     assert!(v["ok"] == true && v["undo_note"].as_str().unwrap().contains("could not be kept"), "{v}");
     assert!(r.fx.read("wiki/pages/beta.md").contains("New."));
-    assert!(r.try_undo(&v["request_id"]).unwrap_err().contains("not found among the writes of this PC"));
+    assert!(r.try_undo(&v["request_id"]).unwrap_err().contains("not found among the writes of this computer"));
     // the number is as good as any
     let again = Request::new(v["request_id"].as_str().unwrap(), "test", &Map::new()).unwrap();
     assert!(matches!(requests::start(&r.ws, &again).unwrap(), Start::Done(a) if a.contains("undo_note")));

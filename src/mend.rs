@@ -138,7 +138,7 @@ pub fn plan(ws: &Workspace) -> Result<Value, String> {
     if !fixes.is_empty() {
         let code = result_of(&json!([util::display_path(&ws.root), fixes]).to_string());
         out["next"] = json!(format!(
-            "nothing was changed yet; show the fixes to the person who owns this PC, and only after they agreed run `seogo doctor --fix --plan {code}`"
+            "nothing was changed yet; show the fixes to the person who owns this computer, and only after they agreed run `seogo doctor --fix --plan {code}`"
         ));
         out["plan"] = json!(code);
     }

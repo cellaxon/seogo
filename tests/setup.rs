@@ -263,10 +263,10 @@ fn doctor_reports_committed_excluded_files_and_missing_resources() {
     assert_eq!(doc["ok"], false, "{doc}");
     let text = doc.to_string();
     assert!(text.contains("excluded by the rules but committed") && text.contains("media/a.jpg"), "{text}");
-    assert!(text.contains("missing on this PC: r-1 media/gone.jpg"), "{text}");
+    assert!(text.contains("missing on this computer: r-1 media/gone.jpg"), "{text}");
     let r = seogo::write::resource_get(&fx.ws, "r-1").unwrap();
     assert_eq!(r["exists"], false);
-    assert!(r["note"].as_str().unwrap().contains("missing on this PC"));
+    assert!(r["note"].as_str().unwrap().contains("missing on this computer"));
     let g = seogo::tools::get(&fx.ws, "r-1", Some("resource"), &[], &[]).unwrap();
     assert_eq!(g["present"], false, "{g}");
 }
@@ -1110,6 +1110,19 @@ fn seogow_runs_seogo_and_passes_the_exit_code() {
     assert!(ok.success());
     let bad = std::process::Command::new(env!("CARGO_BIN_EXE_seogow")).arg("no-such-command").status().unwrap();
     assert!(!bad.success());
+}
+
+/// What the server says of writes it answered and cannot save is in `seogo doctor`.
+#[test]
+fn doctor_says_that_the_server_cannot_save() {
+    let of = |state: &str| setup::writes_report(&serde_json::json!({"writes": {"state": state, "last_error": "the reason"}}));
+    for state in ["ok", "waiting", "late", "conflict"] {
+        assert_eq!(of(state), None, "{state}");
+    }
+    for (state, status) in [("starting", "warn"), ("failing", "warn"), ("stuck", "error")] {
+        let i = of(state).unwrap();
+        assert!(i["check"] == "answered writes" && i["status"] == status && i["detail"].as_str().unwrap().ends_with(": the reason"), "{i}");
+    }
 }
 
 /// The `watch` item warns when the server falls behind outside changes or

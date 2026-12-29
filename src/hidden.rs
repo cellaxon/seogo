@@ -67,6 +67,11 @@ impl Hidden {
         }
     }
 
+    /// What to say when git did not answer.
+    pub fn unknown(&self, why: &str) -> String {
+        format!("whether git leaves some of the memories out could not be looked at: {why}")
+    }
+
     pub fn has(&self, id: &str) -> bool {
         self.left_out.contains(id)
     }
@@ -97,24 +102,33 @@ pub(crate) fn counted(owners: &BTreeMap<String, usize>) -> String {
     format!("{n} {} of {}{more}", if n == 1 { "memory" } else { "memories" }, first.join(", "))
 }
 
-/// The same for the folder, when git leaves some of the memories out and not all.
-fn here(ws: &Workspace, cfg: &Config) -> Option<String> {
+/// The same for the folder, when git leaves some of the memories out and not all; the error when
+/// git could not say it.
+fn here(ws: &Workspace, cfg: &Config) -> Option<Result<String, String>> {
     let all = ws.memory().ok()??.backend.all().ok()?;
     let h = Hidden::of(&ws.root, cfg, &all);
+    if let Some(e) = &h.failed {
+        return Some(Err(h.unknown(e)));
+    }
     let owners = h.owners(&all);
-    (!h.all() && !owners.is_empty()).then(|| counted(&owners))
+    (!h.all() && !owners.is_empty()).then(|| Ok(counted(&owners)))
 }
 
 /// For doctor.
 pub(crate) fn warning(ws: &Workspace, cfg: &Config) -> Option<String> {
-    here(ws, cfg).map(|n| {
-        format!(
-            "git leaves out {n}, by a rule that is not about all memories. If they are private, keep them with an owner that has memory = \"private\" (docs/config.md#private-memory): only that keeps them out of backups and copies too. If not, take the rule out of .gitignore, or other computers do not get them"
-        )
-    })
+    let n = match here(ws, cfg)? {
+        Ok(n) => n,
+        Err(e) => return Some(e),
+    };
+    Some(format!(
+        "git leaves out {n}, by a rule that is not about all memories. If they are private, keep them with an owner that has memory = \"private\" (docs/config.md#private-memory): only that keeps them out of backups and copies too. If not, take the rule out of .gitignore, or other computers do not get them"
+    ))
 }
 
 /// For a copy of all memories.
 pub(crate) fn note(ws: &Workspace, cfg: &Config) -> Option<String> {
-    here(ws, cfg).map(|n| format!("git leaves out {n}, by a rule that is not about all memories, so somebody may want them private; they are in this copy"))
+    here(ws, cfg).map(|r| match r {
+        Ok(n) => format!("git leaves out {n}, by a rule that is not about all memories, so somebody may want them private; they are in this copy"),
+        Err(e) => format!("{e}. All of them are in this copy"),
+    })
 }

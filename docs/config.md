@@ -1469,7 +1469,7 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 
 ### `seogo doctor` in plain words, and what it can fix
 
-`seogo doctor` answers with JSON. `--format text` says the same in sentences, in the language of `--lang` or `SEOGO_LANG`: what can be fixed, what a person should
+`seogo doctor` answers with JSON. `--format text` says the same in sentences, in the language of `--lang` or `SEOGO_LANG`, else in that of the folder: what can be fixed, what a person should
 look at with the next step, and how much is good. An item has a `code` that stays the same when its text changes.
 
 `seogo doctor --fix` shows what it can do, asks, and does it. It never deletes, never pushes, and runs none of the commands in `setup.toml`. Doing it again changes
@@ -1821,7 +1821,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first persona; without it that of the computer. |
+| `SEOGO_LANG` | `seogo summary`, `seogo doctor`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: that of the folder; for `guide` English). For `init` the proposed language of the first persona; without it that of the computer. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |

@@ -983,6 +983,10 @@ fn asked_about(store: &str) {
     rules(&one);
     std::fs::write(pc.at("w/village/.git/config"), "[core\n").unwrap();
     assert!(quiet("broken").contains("could not be looked at"));
+    let (_, d) = exit(&pc, &["doctor"]);
+    assert!(d["items"].as_array().unwrap().iter().any(|i| i["detail"].as_str().is_some_and(|t| t.contains("could not be looked at"))), "{d}");
+    let v = run(&pc, "village", &["export", "--to", &format!("markdown:{}", pc.at("copy-2").display())]).unwrap();
+    assert!(v["note"].as_str().is_some_and(|t| t.contains("could not be looked at") && t.contains("in this copy")), "{v}");
     let (ends, v) = exit(&pc, &["backup", "--hidden-memories", "out", "--to", "../no.zip"]);
     assert!(ends == 1 && v.as_str().unwrap().contains("nothing was made") && !pc.at("no.zip").exists(), "{v}");
 }
@@ -1063,7 +1067,7 @@ fn a_person_answers_both_questions() {
         calls.push(answers.clone());
         Ok(if answers.is_empty() { json!({"ok": false, "pictures": {"all": "3 GB", "portraits": "1 GB"}, "needs": needs}) } else { json!({"ok": true}) })
     };
-    for (lang, says) in [("en", "12 memories (of 0002)"), ("ko", "(in, out)")] {
+    for (lang, says) in [("en", "(of 0002: 12)"), ("ko", "(in, out)")] {
         let (mut asked, mut answers) = (Vec::new(), vec!["out", "maybe", "none"]);
         let mut ask = |q: &str| {
             asked.push(q.to_string());
