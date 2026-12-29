@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod compact;
+pub(crate) use compact::KEEP_OFF;
 #[path = "../adapters/embedded.rs"]
 pub(crate) mod embedded;
 pub mod picture;
@@ -2481,7 +2482,8 @@ fn read_plain(home: &Path, path: &Path) -> Result<Option<String>, String> {
     use std::io::Read as _;
     let shown = util::display_path(path);
     let below: Vec<&Path> = path.ancestors().take_while(|p| *p != home).collect();
-    for p in below {
+    // (from the outside: a link counts also when the file behind it is not there)
+    for p in below.into_iter().rev() {
         match std::fs::symlink_metadata(p) {
             Ok(m) if m.file_type().is_symlink() => return Err(format!("{} is a link; seogo writes nothing through links here", util::display_path(p))),
             Ok(_) => {}

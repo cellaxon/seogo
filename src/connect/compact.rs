@@ -59,6 +59,9 @@ fn mark() -> String {
     format!(" hook {HOOK_CLIENT} ")
 }
 
+/// The step that only remembers a choice.
+pub(crate) const KEEP_OFF: &str = "remember that no hooks are wanted here";
+
 /// Seconds a hook may take.
 const LIMIT: u64 = 10;
 
@@ -174,7 +177,21 @@ fn with(text: &str, command: &str) -> Result<String, String> {
 
 /// What is not of seogo, to compare: nothing of it may be another one afterwards.
 fn others(text: &str) -> Result<Value, String> {
-    parse(&without(text)?)
+    let mut v = parse(&without(text)?)?;
+    // (a place for hooks with nothing in it says nothing)
+    if let Some(h) = v.get_mut("hooks").and_then(Value::as_object_mut) {
+        h.retain(|_, x| x.as_array().is_none_or(|a| !a.is_empty()));
+        if h.is_empty() {
+            v.as_object_mut().expect("an object").remove("hooks");
+        }
+    }
+    Ok(v)
+}
+
+/// The settings with the hooks, when nothing else changes by it.
+fn added(text: &str, command: &str) -> Result<String, String> {
+    let new = with(text, command)?;
+    if others(&new)? == others(text)? { Ok(new) } else { Err("the hooks cannot go in without changing something else".into()) }
 }
 
 /// What a person can put in by hand.
@@ -202,9 +219,12 @@ fn look(out: &mut Plan, step: &str, ws: &Workspace, cfg: &Config, host: &Host, a
     let path = in_home(host, &a.compact.file.replace("{target}", &c.target));
     let shown = util::display_path(&path);
     let is_off = off_list(&ws.root)?.contains(&key(c));
-    let seen = read_plain(&host.home, &path)?;
+    let read = read_plain(&host.home, &path);
+    let unread = read.is_err();
+    let seen = read.as_ref().ok().cloned().flatten();
     let text = seen.as_deref().unwrap_or("{}\n");
-    let there = parse(text).map(|v| ours(&v));
+    // whatever is wrong with the file is a reason to leave it alone, and none to stop
+    let there = read.and_then(|_| parse(text)).and_then(|v| without(text).map(|_| ours(&v)));
     let has = there.as_ref().is_ok_and(|t| !t.is_empty());
     let backup = backup_path(&ws.root, c).with_extension("json");
     let change = |off: Option<bool>, new: Option<String>| {
@@ -218,18 +238,23 @@ fn look(out: &mut Plan, step: &str, ws: &Workspace, cfg: &Config, host: &Host, a
     let on = wish == Wish::On || (wish == Wish::Keep && !is_off);
     if !on {
         let off = (wish == Wish::Off && !is_off).then_some(true);
-        if let Err(why) = &there {
-            // (a file without a word of seogo has nothing to take out)
-            if text.contains(&mark()) {
-                out.say(step, "manual", format!("{shown}: {why}, so nothing was taken out; remove the entries with `seogo hook` by hand"));
-            }
-        }
-        if has {
-            let new = without(text)?;
+        // (a file without a word of seogo has nothing to take out)
+        let rest = there
+            .as_ref()
+            .err()
+            .filter(|_| unread || text.contains(&mark()))
+            .map(|why| format!("{shown}: {why}, so nothing was taken out; remove the entries with `seogo hook` by hand, if there are any"));
+        if let Some((_, _, _, now)) = there.iter().flatten().next() {
+            // the text before, when nothing but the hooks came since
+            let before = std::fs::read_to_string(&backup).ok().filter(|b| with(b, now).as_deref() == Ok(text));
+            let new = before.map_or_else(|| without(text), Ok)?;
             let detail = "take the two hooks of seogo out again. Nothing else in the file changes";
             out.would(step, detail, show(&new), change(off, Some(new)));
         } else if off.is_some() {
-            out.would(step, "remember that no hooks are wanted here", json!({}), change(off, None));
+            let more = rest.map(|r| format!(". {r}")).unwrap_or_default();
+            out.would(step, format!("{KEEP_OFF}{more}"), json!({}), change(off, None));
+        } else if let Some(r) = rest {
+            out.say(step, if wish == Wish::Away { "manual" } else { "ok" }, r);
         } else if wish != Wish::Away {
             out.say(step, "ok", "off, as chosen (`--compact-hook on` turns the hooks on)");
         }
@@ -254,8 +279,8 @@ fn look(out: &mut Plan, step: &str, ws: &Workspace, cfg: &Config, host: &Host, a
     }
     let command = command(program, texts(a, c).lang, &bundle)?;
     let forget = is_off.then_some(false);
-    let there = match there {
-        Ok(t) => t,
+    let (there, new) = match there.and_then(|t| Ok((t, added(text, &command)?))) {
+        Ok(x) => x,
         Err(why) => {
             let detail =
                 format!("{shown}: {why}, so seogo writes nothing there. Correct it and run this again, put `add` in by hand, or say --compact-hook off");
@@ -269,15 +294,7 @@ fn look(out: &mut Plan, step: &str, ws: &Workspace, cfg: &Config, host: &Host, a
         out.say(step, "ok", "the hooks for long conversations are there");
         return Ok(());
     }
-    let new = if right {
-        None
-    } else {
-        let new = with(text, &command)?;
-        if others(&new)? != others(text)? {
-            return Err(format!("{shown}: seogo cannot change it without changing something else; put the hooks in by hand"));
-        }
-        Some(new)
-    };
+    let new = (!right).then_some(new);
     let detail = format!(
         "{} two hooks for long conversations: when {} makes a chat of this {} shorter, seogo says what the summary should keep, and then that the room is prepared again. They run only `seogo hook` and nothing else in the file changes. To turn them off: `seogo setup --apply --compact-hook off`",
         if has { "bring up to date" } else { "add" },

@@ -2031,6 +2031,107 @@ fn settings_that_seogo_cannot_read_are_left_alone() {
     }
 }
 
+/// Whatever the file looks like: what was there comes back to the letter, or nothing is touched.
+#[test]
+fn an_odd_settings_file_comes_back_to_the_letter_or_is_left_alone() {
+    let with = |text: &str| {
+        let fx = Fx::before_hooks();
+        std::fs::create_dir_all(fx.settings().parent().unwrap()).unwrap();
+        std::fs::write(fx.settings(), text).unwrap();
+        fx
+    };
+    let read = |fx: &Fx| std::fs::read_to_string(fx.settings()).unwrap();
+    // places for hooks with nothing in them, and blanks where the hooks go
+    for text in ["{\"model\":\"x\",\"hooks\":{}}", "{\"hooks\":{\"PreCompact\":[],\"Stop\":[]}}", "{\"hooks\":{\"SessionStart\":[]}}", "{ }", "{\n}\n"] {
+        let fx = with(text);
+        assert_eq!(status(&fx.compact(Go::Apply, "on")), "done", "{text}");
+        assert!(read(&fx).contains("--bundle session"), "{text}");
+        assert_eq!(status(&fx.compact(Go::Apply, "off")), "done", "{text}");
+        assert_eq!(read(&fx), text);
+    }
+    // what the user changed meanwhile stays
+    let fx = with("{ \"n\": 1 }");
+    fx.compact(Go::Apply, "on");
+    std::fs::write(fx.settings(), read(&fx).replace("\"n\": 1", "\"n\": 2")).unwrap();
+    fx.compact(Go::Apply, "off");
+    assert_eq!(serde_json::from_str::<Value>(&read(&fx)).unwrap(), json!({"n": 2}));
+    // another shape: by hand, and the rest of the setup goes on
+    for text in [
+        "{\"hooks\":null}",
+        "{\"hooks\":[]}",
+        "{\"hooks\":{\"PreCompact\":null}}",
+        "{\"hooks\":{},\"hooks\":{}}",
+        "{\"hooks\":{\"PreCompact\":[1]},\"hooks\":3}",
+    ] {
+        let fx = with(text);
+        let v = fx.hooks(Go::Apply, &Ask::default());
+        let s = fx.step(&v, "compaction");
+        assert!(v["ok"] == true && status(&s) == "manual" && s["add"]["hooks"]["SessionStart"].is_array(), "{text}: {v}");
+        assert_eq!(read(&fx), text);
+        assert_eq!(status(&fx.compact(Go::Apply, "off")), "done", "{text}");
+        assert_eq!(read(&fx), text);
+    }
+    // the words of seogo in a file that is no JSON: one step, and it is remembered
+    let text = format!("{{ \"hooks\": \"seogo hook {} \", }}", connect::hook_client());
+    let fx = with(&text);
+    let v = fx.hooks(Go::Apply, &Ask { compact_hook: Some("off".into()), ..Ask::default() });
+    let steps = v["actions"].as_array().unwrap().iter().filter(|a| a["step"].as_str().unwrap().ends_with(" compaction")).count();
+    assert!(v["ok"] == true && steps == 1 && read(&fx) == text, "{v}");
+    let plan = fx.step(&fx.hooks(Go::Plan, &Ask::default()), "compaction");
+    assert!(status(&plan) == "ok" && plan["detail"].as_str().unwrap().contains("by hand"), "{plan}");
+}
+
+/// Another way to a folder (a junction on Windows needs no rights).
+fn dir_link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        // (cmd takes a / for the beginning of an option)
+        let plain = |p: &Path| p.display().to_string().replace('/', "\\");
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain(link), &plain(target)]).output().unwrap().status.success());
+    }
+}
+
+/// Settings behind a link, with a second name or in another encoding: seogo writes nothing there, and
+/// neither turning the hooks off nor ending the connection fails for it.
+#[test]
+fn settings_that_seogo_may_not_replace_stop_nothing() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    type Make = fn(&Path, &Path);
+    let cases: [(&str, Make); 4] = [
+        ("a link to nothing yet", |dir, to| dir_link(to, dir)),
+        ("a link", |dir, to| {
+            std::fs::write(to.join("settings.json"), "{}").unwrap();
+            dir_link(to, dir);
+        }),
+        ("two names", |dir, to| {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(to.join("other"), "{}").unwrap();
+            std::fs::hard_link(to.join("other"), dir.join("settings.json")).unwrap();
+        }),
+        ("not UTF-8", |dir, _| {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("settings.json"), b"{\"a\":\"\xff\"}").unwrap();
+        }),
+    ];
+    for (n, (what, make)) in cases.into_iter().enumerate() {
+        let fx = Fx::before_hooks();
+        let to = elsewhere.path().join(n.to_string());
+        std::fs::create_dir(&to).unwrap();
+        make(fx.settings().parent().unwrap(), &to);
+        let (before, there) = (std::fs::read(fx.settings()).ok(), std::fs::read_dir(&to).unwrap().count());
+        let v = fx.hooks(Go::Apply, &Ask::default());
+        let s = fx.step(&v, "compaction");
+        assert!(v["ok"] == true && status(&s) == "manual" && s["add"].is_object(), "{what}: {v}");
+        assert_eq!(status(&fx.compact(Go::Apply, "off")), "done", "{what}");
+        assert_eq!(status(&fx.step(&fx.hooks(Go::Apply, &Ask::default()), "compaction")), "ok", "{what}");
+        let v = fx.hooks(Go::Apply, &Ask { connect: Some("none".into()), ..Ask::default() });
+        assert!(v["ok"] == true && fx.client.tools.borrow().is_empty(), "{what}: {v}");
+        assert_eq!((std::fs::read(fx.settings()).ok(), std::fs::read_dir(&to).unwrap().count()), (before, there), "{what}");
+    }
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();
