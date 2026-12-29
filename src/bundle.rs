@@ -307,14 +307,18 @@ fn takes_everyone(case: &CaseDef, card: bool, members: usize) -> bool {
     if card { case.people.as_deref() == Some("full") || members == 1 } else { !case.pick }
 }
 
+fn types_of(g: &Graph, all: &[usize]) -> Vec<String> {
+    all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 /// The members of a target that these ids or names mean.
-pub fn named(g: &Graph, t: usize, all: &[usize], names: &[String]) -> Result<Vec<usize>, String> {
-    let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+pub fn named(cfg: &Config, g: &Graph, name: &str, t: usize, all: &[usize], names: &[String]) -> Result<Vec<usize>, String> {
+    let types = types_of(g, all);
     let mut out = Vec::new();
     for p in names {
         let i = resolve(g, p, &types)?;
         if !all.contains(&i) {
-            return Err(format!("{} is not a member of {}", g.nodes[i].label, g.nodes[t].label));
+            return Err(format!("{} is not a member of {}{}", g.nodes[i].label, g.nodes[t].label, elsewhere(cfg, g, name, t, i).unwrap_or_default()));
         }
         if !out.contains(&i) {
             out.push(i);
@@ -323,13 +327,32 @@ pub fn named(g: &Graph, t: usize, all: &[usize], names: &[String]) -> Result<Vec
     Ok(out)
 }
 
+/// How to bring somebody who is a member of another room: with the inner bundle, so without that
+/// room's rules.
+fn elsewhere(cfg: &Config, g: &Graph, name: &str, t: usize, i: usize) -> Option<String> {
+    let inner = find(cfg, name).ok()?.wrap.as_deref().unwrap_or(name);
+    let there = |r: usize| r != t && room(cfg, g, inner, &g.nodes[r].id).is_ok_and(|x| x.members.contains(&i));
+    let (_, r) = g.of_type(&g.nodes[t].ty).find(|(r, _)| there(*r))?;
+    let q = |s: &str| serde_json::Value::from(s);
+    Some(format!(", but of {}: context_bundle(name={}, id={}, ids=[{}]) brings them as a guest", r.label, q(inner), q(&r.id), q(&g.nodes[i].id)))
+}
+
 fn is_room_code(have: &str) -> bool {
     have == HAVE_ROOM || have.starts_with("room:")
 }
 
 /// The members among what a conversation has already (`have`).
-pub fn had(g: &Graph, t: usize, all: &[usize], have: &[String]) -> Result<Vec<usize>, String> {
-    named(g, t, all, &have.iter().filter(|h| !is_room_code(h)).cloned().collect::<Vec<_>>())
+pub fn had(g: &Graph, all: &[usize], have: &[String]) -> Result<Vec<usize>, String> {
+    let types = types_of(g, all);
+    let mut out = Vec::new();
+    for h in have.iter().filter(|h| !is_room_code(h)) {
+        let i = resolve(g, h, &types)?;
+        // a guest of another room is not one of this room's
+        if all.contains(&i) && !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    Ok(out)
 }
 
 /// Members (graph index) and the bytes of their texts.
@@ -812,7 +835,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let only = if card { only_people(cfg, g, req, t) } else { None };
     let people_only = only.is_some();
     let has_room = people_only || rooms.iter().any(|h| **h == room);
-    let has = had(g, t, &all, req.have)?;
+    let has = had(g, &all, req.have)?;
     let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
         if !card {
             let mut head = Rendered::default();
@@ -834,7 +857,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     } else if req.people.is_empty() {
         here.clone()
     } else {
-        named(g, t, &all, req.people)?
+        named(cfg, g, req.name, t, &all, req.people)?
     };
     // the speakers whose texts this conversation lacks
     let (known, sent): (Vec<usize>, Vec<usize>) = chosen.iter().copied().partition(|i| has.contains(i));

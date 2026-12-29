@@ -96,7 +96,7 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         return Ok(None);
     }
     let (case, all) = (room.case, &room.members);
-    let named = bundle::named(g, room.target, all, req.people)?;
+    let named = bundle::named(cfg, g, req.name, room.target, all, req.people)?;
     let working = |i: &usize| crate::persona::working(cfg, &g.nodes[*i]);
     let ids = |list: &[usize]| list.iter().map(|i| g.nodes[*i].id.clone()).collect::<Vec<_>>();
     let random = |n: usize| {
@@ -119,7 +119,7 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         return Ok(Some(Choice { ids: ids(&called.sure), why: Why::Called, maybe: called.maybe, absent: called.absent, ..Choice::default() }));
     }
     if let Some((text, asked)) = asked {
-        let had = bundle::had(g, room.target, all, req.have)?;
+        let had = bundle::had(g, all, req.have)?;
         let (list, why) = everyone::who(cfg, g, case, &people, &had, text, asked);
         return Ok(Some(Choice { ids: ids(&list), why, absent: called.absent, ..Choice::default() }));
     }

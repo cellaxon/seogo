@@ -297,6 +297,15 @@ fn a_guest_does_not_bring_the_rules_of_their_room() {
         assert!(line.contains(s), "{s}: {t}");
     }
     assert!(!line.contains("id=\"02\""), "{t}");
+    // asked for in the room of the chat: how to bring them; and a guest is no reason to refuse `have`
+    let fx = fx("");
+    let ask = |people: &[&str], have: &[&str]| {
+        let (people, have) = (own(people), own(have));
+        tools::bundle_with(&fx.ws, &bundle::Request { name: "session", target: "02", people: &people, have: &have, brief: true, ..Default::default() })
+    };
+    let e = ask(&["0001"], &[]).unwrap_err();
+    assert!(e.contains("context_bundle(name=\"room\", id=\"01\", ids=[\"0001\"]) brings them as a guest"), "{e}");
+    ask(&["0003"], &["0001"]).unwrap();
 }
 
 /// Five who are together come in one call, by their ids and by their names in a message.

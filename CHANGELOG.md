@@ -18,7 +18,7 @@ No format changes, and 0.6.3 reads every folder.
 ### Everything
 
 - **Another persona comes without the room.** Agents asked for one persona after another and got the room's document and its rules with each. The room card now names a short call for that, which brings only the
-  personas, several at once if need be ([more](docs/config.md#who-speaks)). It works for a persona of another room too: the rules stay those of the chat.
+  personas, several at once if need be ([more](docs/config.md#who-speaks)). It works for a persona of another room too: the rules stay those of the chat, and when an agent asks in the wrong room, the error has the call that brings the persona.
 - **What a long chat keeps.** When an agent program replaces a long chat with a summary, seogo says what belongs into it and that the room is prepared again afterwards, once and with everybody who was speaking: in the
   instructions of a connected bot, and for one that runs Claude Code with two hooks that `seogo setup` puts in. A room can say it for itself, in a section `When this chat is compacted` ([more](docs/config.md#when-a-long-chat-is-compacted)).
 - New: `seogo setup --compact-hook on|off`, and `seogo hook claude`, which the hooks run.
