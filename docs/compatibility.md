@@ -176,6 +176,15 @@ answers `invalid_argument` (unknown field).
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
 
+### Going back from the next version to 0.6.3
+
+`seogo update --back`, or install 0.6.3 and restart the servers. The formats are the same, and nothing has to be undone first.
+
+- The [hooks for long chats](config.md#connections) in the Claude settings of a bot stay and do nothing: 0.6.3 does not know `seogo hook`, and their command ends without an error all the same, so chats are compacted as before. `seogo setup --connect none` of
+  0.6.3 does not take them out. To have them gone, run `seogo setup --apply --compact-hook off` before you go back, or delete the two entries with `seogo hook` by hand.
+- The section in the instructions of a bot has a newer version; 0.6.3 leaves it as it is and says so. It still works.
+- A room prepared by 0.6.3 answers `context_bundle(name="room", ...)` with the whole room again.
+
 ### Going back from 0.6.3 to 0.6.2
 
 `seogo update --back`, or install 0.6.2 and restart the servers. The formats are the same, and nothing has to be undone, also with [answered writes](write-guarantees.md#writes-that-are-answered-first)

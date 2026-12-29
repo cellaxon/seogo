@@ -24,6 +24,8 @@ struct Client {
     this: RefCell<Option<usize>>,
     /// (chat, message) of what went to a chat that was open.
     told: RefCell<Vec<(String, String)>>,
+    /// The agent its bots run, when it says that.
+    agent: RefCell<Option<&'static str>>,
     /// (id, name, what it does, time, bot)
     jobs: RefCell<Vec<[String; 5]>>,
     /// The check before a weekly job, each time one was made or changed.
@@ -107,7 +109,7 @@ impl Client {
             return Ok("{}".into());
         }
         if has("list") {
-            let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b, "id": format!("id-{b}")})).collect();
+            let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b, "id": format!("id-{b}"), "agent": *self.agent.borrow()})).collect();
             return self.list("bots", bots);
         }
         if has("chats") {
@@ -183,6 +185,7 @@ impl Fx {
             chats: RefCell::default(),
             this: RefCell::default(),
             told: RefCell::default(),
+            agent: RefCell::default(),
             jobs: RefCell::default(),
             checks: RefCell::default(),
             ran: RefCell::default(),
@@ -538,7 +541,7 @@ fn a_client_that_hangs_is_asked_once() {
     };
     fx.client.tools.borrow_mut().clear();
     setup_connected(&fx.ws, Go::Apply, false, &Ask::default(), &on(fx.client.home.clone(), &run)).unwrap();
-    assert_eq!(*limits.borrow(), [(true, 5), (true, 5), (false, 30)]);
+    assert_eq!(*limits.borrow(), [(true, 5), (true, 5), (true, 5), (false, 30)]);
 }
 
 /// The file is the one that was shown, a plain file, and keeps its line ends.
@@ -595,6 +598,7 @@ fn a_name_is_only_a_name() {
             chats: RefCell::default(),
             this: RefCell::default(),
             told: RefCell::default(),
+            agent: RefCell::default(),
             jobs: RefCell::default(),
             checks: RefCell::default(),
             ran: RefCell::default(),
@@ -1917,4 +1921,172 @@ fn without_a_connection_there_is_only_advice_about_a_weekly_job() {
     let fx = Fx::new(&["Helper"]);
     let e = fx.setup(Go::Apply, &weekly("on", None)).unwrap_err();
     assert!(e.contains("summary --days 7 --needs-look") && e.contains("scheduling.md") && fx.client.ran.borrow().is_empty(), "{e}");
+}
+
+// ------------------------------------------------------------------ long conversations
+
+impl Fx {
+    /// A folder that was connected before there were hooks, and bots that run the agent with hooks.
+    fn before_hooks() -> Fx {
+        let fx = Fx::connected("Helper");
+        assert!(!fx.settings().exists());
+        *fx.client.agent.borrow_mut() = Some(connect::hook_client());
+        fx
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.file("Helper").with_file_name(format!(".{}", connect::hook_client())).join("settings.json")
+    }
+
+    fn hooks(&self, go: Go, ask: &Ask) -> Value {
+        let run = |argv: &[String], _| self.client.answer(argv);
+        let host = on(self.client.home.clone(), &run).with_program(PathBuf::from("/opt/seogo/seogo"));
+        setup_connected(&self.ws, go, false, ask, &host).unwrap()
+    }
+
+    fn compact(&self, go: Go, on: &str) -> Value {
+        let v = self.hooks(go, &Ask { compact_hook: Some(on.into()), ..Ask::default() });
+        assert_eq!(v["ok"], true, "{v}");
+        self.step(&v, "compaction")
+    }
+}
+
+/// The settings of a user, not written as a program would write them.
+const SETTINGS: &str = "{\r\n\t\"model\" : \"x\",\r\n\t\"hooks\": {\"PreCompact\": [ {\"hooks\":[{\"type\":\"command\",\"command\":\"mine\"}]} ], \"Stop\":[]},\r\n  \"n\": 1.50\r\n}";
+
+#[test]
+fn the_hooks_go_in_next_to_those_of_the_user_and_out_again_to_the_letter() {
+    for before in [Some(SETTINGS), Some("{}\n"), None] {
+        let fx = Fx::before_hooks();
+        let file = fx.settings();
+        if let Some(t) = before {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, t).unwrap();
+        }
+        // an upgrade writes nothing; doctor says it in one line, and the plan shows it all
+        let run = |argv: &[String], _| fx.client.answer(argv);
+        let host = on(fx.client.home.clone(), &run).with_program(PathBuf::from("/opt/seogo/seogo"));
+        let items = connect::doctor_items(&fx.ws, &fx.ws.config().unwrap(), &host);
+        let item: Vec<&Value> = items.iter().filter(|i| i["code"] == "connection_compaction").collect();
+        assert!(item.len() == 1 && item[0]["status"] == "info", "{items:?}");
+        let plan = fx.hooks(Go::Plan, &Ask::default());
+        let s = fx.step(&plan, "compaction");
+        assert!(
+            s["detail"].as_str().unwrap().contains("--compact-hook off")
+                && s["diff"].as_str().unwrap().contains(&format!("seogo hook {}", connect::hook_client())),
+            "{s}"
+        );
+        assert!(s["file"].as_str().unwrap().ends_with("settings.json"), "{s}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), before);
+        // done, and once only
+        assert_eq!(fx.hooks(Go::Apply, &Ask::default())["ok"], true);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let list = v["hooks"]["PreCompact"].as_array().unwrap();
+        let own = list.last().unwrap()["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(own, format!("/opt/seogo/seogo hook {} --lang en --bundle session || exit 0", connect::hook_client()));
+        assert_eq!(v["hooks"]["SessionStart"], json!([{"matcher": "compact", "hooks": [{"type": "command", "command": own, "timeout": 10}]}]));
+        if before == Some(SETTINGS) {
+            assert!(list.len() == 2 && list[0]["hooks"][0]["command"] == "mine" && text.contains("\"n\": 1.50\r\n}"), "{text}");
+        }
+        assert_eq!(status(&fx.step(&fx.hooks(Go::Apply, &Ask::default()), "compaction")), "ok");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // the connection ends
+        let v = fx.hooks(Go::Apply, &Ask { connect: Some("none".into()), ..Ask::default() });
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), before);
+    }
+}
+
+#[test]
+fn hooks_that_were_turned_off_stay_off() {
+    let fx = Fx::before_hooks();
+    // before there were any
+    fx.compact(Go::Apply, "off");
+    for _ in 0..2 {
+        let s = fx.step(&fx.hooks(Go::Apply, &Ask::default()), "compaction");
+        assert!(status(&s) == "ok" && s["detail"].as_str().unwrap().contains("off, as chosen") && !fx.settings().exists(), "{s}");
+    }
+    assert_eq!(status(&fx.compact(Go::Apply, "on")), "done");
+    assert!(fx.settings().exists());
+    // and after they were there
+    fx.compact(Go::Apply, "off");
+    fx.hooks(Go::Apply, &Ask::default());
+    assert!(!fx.settings().exists());
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    assert!(
+        setup_connected(&fx.ws, Go::Plan, false, &Ask { compact_hook: Some("maybe".into()), ..Ask::default() }, &on(fx.client.home.clone(), &run)).is_err()
+    );
+}
+
+#[test]
+fn settings_that_seogo_cannot_read_are_left_alone() {
+    for text in ["{\"a\": 1,}\n", "// mine\n{}\n", "[]", ""] {
+        let fx = Fx::before_hooks();
+        std::fs::create_dir_all(fx.settings().parent().unwrap()).unwrap();
+        std::fs::write(fx.settings(), text).unwrap();
+        let s = fx.step(&fx.hooks(Go::Apply, &Ask::default()), "compaction");
+        assert!(status(&s) == "manual" && s["add"]["hooks"]["PreCompact"][0]["hooks"][0]["command"].is_string(), "{s}");
+        assert_eq!(std::fs::read_to_string(fx.settings()).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_bot_of_another_agent_gets_no_hooks() {
+    let fx = Fx::before_hooks();
+    for agent in [Some("another"), None] {
+        *fx.client.agent.borrow_mut() = agent;
+        let v = fx.hooks(Go::Apply, &Ask::default());
+        assert!(v["ok"] == true && !v.to_string().contains("compaction") && !fx.settings().exists(), "{v}");
+        let v = fx.hooks(Go::Apply, &Ask { compact_hook: Some("on".into()), ..Ask::default() });
+        assert!(v["ok"] == false && status(&fx.step(&v, "compaction")) == "failed", "{v}");
+    }
+}
+
+/// What the client runs: it says something at two events, and never ends with an error. The exit code
+/// 2 would stop the client from making the conversation shorter.
+#[test]
+fn the_hook_speaks_at_two_events_and_never_fails() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let client = connect::hook_client();
+    let run = |c: &mut Command, input: &[u8]| {
+        let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let _ = p.stdin.take().unwrap().write_all(input);
+        let o = p.wait_with_output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap())
+    };
+    let hook = |args: &[&str], input: &[u8]| run(Command::new(env!("CARGO_BIN_EXE_seogo")).arg("hook").args(args), input);
+    let event = |name: &str, more: Value| {
+        let mut v = json!({"session_id": "s", "hook_event_name": name});
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        v.to_string().into_bytes()
+    };
+    let before = event("PreCompact", json!({"trigger": "auto", "custom_instructions": ""}));
+    for (lang, section) in [("en", "When this chat is compacted"), ("ko", "\u{C555}\u{CD95}\u{D560} \u{B54C}"), ("xx", "When this chat is compacted")] {
+        let (code, t) = hook(&[client, "--lang", lang], &before);
+        // (the client takes 10,000 characters)
+        assert!(code == Some(0) && t.contains(section) && t.chars().count() < 5000 && !t.contains("{bundle}"), "{t}");
+        let (code, t) = hook(&[client, "--lang", lang, "--bundle", "ready"], &event("SessionStart", json!({"source": "compact"})));
+        assert!(code == Some(0) && t.contains("context_bundle(name=\"ready\"") && t.contains("ids=["), "{t}");
+    }
+    for input in [
+        event("SessionStart", json!({"source": "startup"})),
+        event("PreCompact", json!({"agent_id": "a1"})),
+        event("Stop", json!({})),
+        b"".to_vec(),
+        b"no json".to_vec(),
+        b"[1]".to_vec(),
+        vec![0xff; 3_000_000],
+    ] {
+        assert_eq!(hook(&[client], &input), (Some(0), String::new()));
+    }
+    assert_eq!(hook(&["other"], &before), (Some(0), String::new()));
+    // a seogo from before this command, and one that is gone
+    let exe = env!("CARGO_BIN_EXE_seogo");
+    assert_eq!(run(Command::new(exe).args(["hoook", client]), &before).0, Some(2));
+    for (program, word) in [(exe, "hoook"), ("no-such-seogo", "hook")] {
+        let (shell, flag) = if cfg!(windows) { ("cmd", "/c") } else { ("sh", "-c") };
+        assert_eq!(run(Command::new(shell).args([flag, &format!("{program} {word} {client} --lang en || exit 0")]), &before).0, Some(0));
+    }
 }

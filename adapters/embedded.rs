@@ -28,6 +28,29 @@ pub struct Texts {
     pub weekly: &'static str,
 }
 
+/// An event of a client at which `seogo hook` says something (`src/hook.rs`).
+pub struct Event {
+    pub name: &'static str,
+    /// What the event has to be about: the matcher in the settings, and `source` in what the client says.
+    pub matcher: Option<&'static str>,
+    /// By language.
+    pub texts: &'static [(&'static str, &'static str)],
+}
+
+/// The client whose hooks run `seogo hook <client>`.
+pub const HOOK_CLIENT: &str = "claude";
+
+/// Claude Code: what the first says goes to whoever writes the summary, and what the second says
+/// stands in the conversation after it. https://code.claude.com/docs/en/hooks.md
+pub const EVENTS: &[Event] = &[
+    Event { name: "PreCompact", matcher: None, texts: &[("en", include_str!("claude-code/compact.en.md")), ("ko", include_str!("claude-code/compact.ko.md"))] },
+    Event {
+        name: "SessionStart",
+        matcher: Some("compact"),
+        texts: &[("en", include_str!("claude-code/compacted.en.md")), ("ko", include_str!("claude-code/compacted.ko.md"))],
+    },
+];
+
 pub const ADAPTERS: &[Embedded] = &[Embedded {
     toml: include_str!("orca/adapter.toml"),
     texts: &[

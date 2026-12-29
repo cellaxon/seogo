@@ -23,7 +23,7 @@ Checks (all files except LICENSE texts and Cargo.lock):
     fake CJK names for search tests). Exact exceptions: the Korean README README.ko.md,
     the word tables of the memory search src/memory/korean.toml, the Korean text in
     locales/ko.toml and locales/guide.ko.md, the Korean files that `seogo init` writes
-    (locales/init/ko), the Korean texts of adapters/orca, and the one language-switch line of
+    (locales/init/ko), the Korean texts of adapters/orca and adapters/claude-code, and the one language-switch line of
     README.md. Every other rule still applies to these files.
   * the organisation name outside the repository URL. Exact exception: the one sentence in
     README.md and README.ko.md that says whose product Orca is not
@@ -97,6 +97,9 @@ HANGUL_OK_FILES = (
     "adapters/orca/plain.ko.md",
     "adapters/orca/renamed.ko.md",
     "adapters/orca/weekly.ko.md",
+    # what the hooks for a long conversation say
+    "adapters/claude-code/compact.ko.md",
+    "adapters/claude-code/compacted.ko.md",
 )
 # README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
 HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")

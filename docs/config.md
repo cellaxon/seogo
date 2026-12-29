@@ -449,6 +449,40 @@ Without `ids`, `for` and `pick` there are only basics.
   nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.
 
+#### When a long chat is compacted
+
+An agent program makes a long conversation shorter: a summary replaces it, and the rules of the room and the texts of the personas are gone. A room can say what belongs into that summary, in a section of its document (`target_doc`)
+with the heading `When this chat is compacted` (in a Korean folder the one that `seogo guide rules --lang ko` names). Two or three lines are enough: what to keep, what to leave out, who goes on afterwards. There is no setting for it. Three examples:
+
+```md
+## When this chat is compacted            <- a tea house, where people come and go
+
+- Keep who is here and what we talk about. Here is whoever spoke in the last 10 answers, five at most: leave out first who has been silent longest. Whoever was sent away is not here any more; whoever was asked to stay is.
+- Of the others only the name and one line about what was said.
+- Afterwards get the texts of all who are here in one call. When a message calls nobody, the one who spoke last answers.
+```
+
+```md
+## When this chat is compacted            <- a pottery class
+
+- Keep the step we are at, the exercise and the hints that were given, what was understood and what was not, and what comes next. An answer that was not told yet: only that it is open, not the answer.
+- Leave out finished exercises word for word.
+- Afterwards the teachers of this step go on.
+```
+
+```md
+## When this chat is compacted            <- a boat yard, where work is done
+
+- Keep decisions and requests in the words they were said in, how far the work is, checks as passed, failed or not run, where the results are, and what must not be done.
+- Leave out the output of commands, and what stands in a document already: its name is enough.
+- Afterwards get the texts of everybody who was speaking in the matter at hand, not only of the last one.
+```
+
+What comes first: what the user writes behind the command for it (`/compact ...`), then this section, then what seogo says by itself. That is: keep the name of the room, who was speaking in the matter at hand, that matter,
+decisions and requests, promises and what is left to do; leave out the texts of rules, room and personas and the output of tools; and go on with the same personas. Passwords, tokens and private memories never belong into a summary.
+
+seogo says this in the [instructions of a connected bot](#connections), and for a bot that runs Claude Code also with two hooks (`--compact-hook`). It does not read the summary: an agent writes it, so look at one when you wrote a new section.
+
 On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
 because an older server would not know them.
 
@@ -1663,6 +1697,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); that is only Orca, where `
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 | `--weekly on\|off` | A weekly job of the client that says in its main chat [what somebody should look at](clients/scheduling.md#once-a-week-what-somebody-should-look-at). In a week with nothing no agent is started, so it uses nothing. There is none unless you ask for it. |
 | `--weekly-at "mon 09:00"` | The day (`mon` to `sun`) and the time, by the clock of the client; goes with `--weekly on`. Default `mon 09:00`. |
+| `--compact-hook on\|off` | Two hooks in the Claude settings of a bot that runs Claude Code, which say [what a summary of a long chat should keep](#when-a-long-chat-is-compacted). **They are on by themselves**, for connections from before with the next `seogo setup --apply`: the plan shows the file and the lines. `off` takes them out, and they stay out until `on`. |
 
 With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
 (`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
@@ -1743,6 +1778,10 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
 - **The weekly job** is noted in no file, because 0.6.1 does not read a record with a key it does not know. seogo finds it in the list of the client by its name,
   `seogo weekly <number of the folder> <folder>`: leave the beginning of the name as it is. `--weekly on` again changes the same job, and leaves its time unless you name one; a job that somebody edited stays as it is. `--connect none` removes it.
   A folder with the word `commit` or `sync` in its path gets none: 0.6.1 would take it for the daily job. The plan says so.
+- **The hooks for long chats** go into `~/.orca/bots/<bot>/.claude/settings.json`, which counts only for the chats of this bot: `PreCompact`, and `SessionStart` after a compaction. Both run `seogo hook claude`, which reads no workspace, asks no server
+  and always ends without an error. seogo changes only the characters of its own two entries; other hooks and settings stay as they are, to the letter. The text before is kept beside the record (`....before.json`). A file that is no
+  plain JSON is not touched: the plan shows the lines to put in by hand. `--connect none` takes the hooks out, and so removes them before seogo itself is removed; without seogo the entries do nothing. An upgrade alone writes nothing there; `seogo doctor`
+  says when they are missing. That they are off is noted in `<folder>-<hash>.compact-hook-off.txt` beside the record.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now. The weekly job of
   a folder that is not there any more is only named, with `--weekly on` or `off`.

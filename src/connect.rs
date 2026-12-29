@@ -25,13 +25,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod compact;
 #[path = "../adapters/embedded.rs"]
-mod embedded;
+pub(crate) mod embedded;
 pub mod picture;
 mod weekly;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 5;
+const SECTION_VERSION: u32 = 6;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -63,6 +64,7 @@ pub struct Adapter {
     chats: Chats,
     nightly: Jobs,
     weekly: WeeklyJob,
+    compact: compact::Hooks,
     pub(crate) panel: Panel,
     picture: Picture,
     /// What opens a link.
@@ -423,6 +425,8 @@ pub struct Ask {
     pub weekly: Option<String>,
     /// "mon 09:00"
     pub weekly_at: Option<String>,
+    /// `on` or `off` ([`compact`]).
+    pub compact_hook: Option<String>,
     /// How the other PCs of the workspace see this one ([`crate::pcs`]).
     pub pc_name: Option<String>,
     /// Minutes, or `off` ([`crate::receive`]).
@@ -456,6 +460,7 @@ impl Ask {
             || self.nightly_at.is_some()
             || self.weekly.is_some()
             || self.weekly_at.is_some()
+            || self.compact_hook.is_some()
     }
 
     /// Nothing but chats was asked for.
@@ -488,6 +493,7 @@ impl Ask {
             }
         };
         add("answer-first", &self.answer_first);
+        add("compact-hook", &self.compact_hook);
         add("connect", &self.connect);
         add("home-room", &self.home_room);
         add("lang", &self.lang);
@@ -528,6 +534,7 @@ pub(crate) enum Act {
     RemoveTools(Connection, Vec<String>),
     Job(JobStep),
     Weekly(weekly::Weekly),
+    Compact(compact::Change),
     Panel(PanelAct),
     Write {
         /// The user's folder, below which no folder may be a link.
@@ -812,6 +819,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
         }
         Act::Job(s) => carry_out_job(ws, host, s),
         Act::Weekly(w) => weekly::carry_out(ws, host, w),
+        Act::Compact(c) => compact::carry_out(ws, c),
         Act::Panel(p) => {
             let client = record(&ws.root)?.unwrap_or_default().connections.into_iter().next().map(|c| c.client);
             // (without a connection there is only one to take away)
@@ -870,6 +878,7 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
 
 fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan, String> {
     weekly::asked(ask)?;
+    let hooks = compact::wish(ask)?;
     let mut out = Plan::default();
     let old = record(&ws.root)?;
     let rec = old.clone().unwrap_or(Record { schema_version: 1, ..Record::default() });
@@ -909,7 +918,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
             match all.iter().find(|a| a.client == c.client) {
                 Some(a) => {
                     let (jobs, _) = daily(ws, cfg, host, a, Some(c), c, None)?;
-                    connection(&mut out, ws, cfg, host, a, c, jobs)?;
+                    connection(&mut out, ws, cfg, host, a, c, jobs, hooks)?;
                 }
                 None => out.say(format!("connect {}", c.client), "skipped", "this seogo has no adapter for it"),
             }
@@ -998,7 +1007,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         a.title, a.target
     );
     keep(&mut out, &old, new, detail);
-    connection(&mut out, ws, cfg, host, a, &c, jobs)?;
+    connection(&mut out, ws, cfg, host, a, &c, jobs, hooks)?;
     // the last step is the section: a bot without it would have the tools and not know what for
     let last = &out.steps.last().expect("just added").shown;
     if before.is_none() && (last["status"] == "failed" || last["status"] == "manual" && last["diff"].is_null()) {
@@ -1224,13 +1233,23 @@ fn section(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connectio
             let bundle = persona::bundles(cfg).first().map(|b| b.name.clone()).ok_or("no bundle prepares a room")?;
             plain_value("room", &label, MAX_NAME)?;
             // part of a command, without quotation marks
-            if bundle.chars().count() > MAX_NAME || bundle.starts_with('-') || !bundle.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
+            if !plain_name(&bundle) {
                 return Err(format!("the bundle {bundle:?} cannot be part of the instructions: its name may have letters, digits, - and _ only"));
             }
             fill(texts.people, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle), ("program", &program)])
         }
     };
     Ok(Section { id: section_id(&ws.root), v: SECTION_VERSION, sha: None, body: body.trim_end().to_string() })
+}
+
+/// The client that runs `seogo hook`.
+pub fn hook_client() -> &'static str {
+    embedded::HOOK_CLIENT
+}
+
+/// Whether a name can be part of a command without quotation marks.
+fn plain_name(v: &str) -> bool {
+    v.chars().count() <= MAX_NAME && !v.starts_with('-') && v.chars().all(|c| c.is_alphanumeric() || "-_".contains(c))
 }
 
 pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
@@ -1249,8 +1268,9 @@ fn section_id(root: &Path) -> String {
 
 // ------------------------------------------------------------------ one connection
 
-/// The steps of one connection: the tools, the daily job ([`daily`]) and the section.
-fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, jobs: Plan) -> Result<(), String> {
+/// The steps of one connection: the tools, the daily job ([`daily`]), the hooks and the section.
+#[allow(clippy::too_many_arguments)]
+fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, jobs: Plan, hooks: compact::Wish) -> Result<(), String> {
     let step = |what: &str| format!("{} {} {what}", c.client, c.target);
     if !safe_target(&c.target) {
         return Err(format!("{}: {:?} cannot be a {}", util::display_path(&record_path(&ws.root)), c.target, a.target));
@@ -1274,6 +1294,7 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
         }
     }
     out.steps.extend(jobs.steps);
+    compact::plan(out, ws, cfg, host, a, c, hooks);
     let path = in_home(host, &a.file.replace("{target}", &c.target));
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let step = step(&name);
@@ -1670,6 +1691,7 @@ fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     if let Err(e) = weekly::plan(out, ws, cfg, host, a, c, weekly::Wish::Away) {
         out.say(step("weekly"), "failed", e);
     }
+    compact::plan(out, ws, cfg, host, a, c, compact::Wish::Away);
     let command = || -> Vec<String> { a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect() };
     match tools(cfg, host, a, c) {
         // it has no tools when it is not there
@@ -2326,6 +2348,7 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
         let of = |end: &str| name.ends_with(&format!(" {end}"));
         let code = match () {
             _ if of("tools") => "connection_tools",
+            _ if of("compaction") => "connection_compaction",
             _ if of("nightly") || of("besides") || name.contains(" nightly of ") => "connection_nightly",
             _ if name == "connections" => "connections",
             _ if name.starts_with("connect ") => "no_connection",
@@ -2353,7 +2376,7 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
     let mut items = Vec::new();
     for (a, c) in rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))) {
         let mut plan = Plan::default();
-        let steps = daily(ws, cfg, host, a, Some(c), c, None).and_then(|(jobs, _)| connection(&mut plan, ws, cfg, host, a, c, jobs));
+        let steps = daily(ws, cfg, host, a, Some(c), c, None).and_then(|(jobs, _)| connection(&mut plan, ws, cfg, host, a, c, jobs, compact::Wish::Keep));
         if let Err(e) = steps {
             items.push(item(format!("{} {}", c.client, c.target), "error", e));
             continue;
@@ -2363,6 +2386,10 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
             let name = util::value_str(&s.shown["step"]);
             items.push(match s.shown["status"].as_str() {
                 Some(s @ ("ok" | "info")) => item(name, s, detail),
+                // an upgrade alone writes nothing into the folder of a target
+                Some("would") if name.ends_with(" compaction") => {
+                    item(name, "info", "the hooks for long conversations are not there yet, or not as this seogo makes them: `seogo setup --apply` shows them and puts them in, `seogo setup --apply --compact-hook off` keeps them out".into())
+                }
                 Some("would") => item(name, "warn", format!("not as chosen; `seogo setup` shows what it would do: {detail}")),
                 Some("manual") if s.edited => item(name, "info", detail),
                 Some("failed") if name.ends_with(" tools") || name.ends_with(" nightly") => item(name, "info", format!("cannot tell: {detail}")),
@@ -2446,14 +2473,19 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
 /// The instructions of a target: a plain file with one name, in folders that
 /// are no links, so nothing else is read or replaced through it.
 fn read_instructions(home: &Path, path: &Path) -> Result<String, String> {
+    read_plain(home, path)?.ok_or_else(|| format!("{} is not there; write what it is for in the client first", util::display_path(path)))
+}
+
+/// Such a file, or None when it or a folder of it is not there.
+fn read_plain(home: &Path, path: &Path) -> Result<Option<String>, String> {
     use std::io::Read as _;
     let shown = util::display_path(path);
     let below: Vec<&Path> = path.ancestors().take_while(|p| *p != home).collect();
     for p in below {
         match std::fs::symlink_metadata(p) {
-            Ok(m) if m.file_type().is_symlink() => return Err(format!("{} is a link; seogo writes no instructions through links", util::display_path(p))),
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("{} is a link; seogo writes nothing through links here", util::display_path(p))),
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("{shown} is not there; write what it is for in the client first")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{shown}: {e}")),
         }
     }
@@ -2467,7 +2499,7 @@ fn read_instructions(home: &Path, path: &Path) -> Result<String, String> {
     }
     let mut b = Vec::new();
     f.take(MAX_FILE + 1).read_to_end(&mut b).map_err(|e| format!("{shown}: {e}"))?;
-    String::from_utf8(b).map_err(|_| format!("{shown}: not UTF-8 text"))
+    String::from_utf8(b).map(Some).map_err(|_| format!("{shown}: not UTF-8 text"))
 }
 
 enum Place {

@@ -61,7 +61,7 @@ client hook or a plain instruction can inject it.
 | Client | Guide | Connect | Session start | Identity |
 |---|---|---|---|---|
 | Orca | [orca.md](orca.md) | HTTP (`orca bot tools add`) | `seogo setup --connect` writes it into the instructions of the bot | room name + room token per chat |
-| Claude Code (tested in part) | [claude-code.md](claude-code.md) | HTTP or stdio | `SessionStart` hook runs `seogo bundle` | `.seogo/client.toml` |
+| Claude Code (tested in part) | [claude-code.md](claude-code.md) | HTTP or stdio | `SessionStart` hook runs `seogo bundle`; two more [for long conversations](claude-code.md#long-conversations) | `.seogo/client.toml` |
 | Codex (connection tested) | [codex.md](codex.md) | stdio or HTTP | AGENTS.md line | `.seogo/client.toml` |
 | Gemini CLI, Antigravity (not tested) | [gemini.md](gemini.md) | HTTP (`httpUrl`) or stdio | GEMINI.md line | `.seogo/client.toml` |
 | Cursor, VS Code (not tested) | [cursor-vscode.md](cursor-vscode.md) | HTTP | rules file line | `.seogo/client.toml` |

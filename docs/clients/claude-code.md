@@ -39,6 +39,16 @@ runs `seogo bundle` in a `SessionStart` hook; its output is added to the
 session context. `seogo bundle` reads `.seogo/client.toml` for the workspace
 and room, asks the running server, and falls back to reading the files.
 
+## Long conversations
+
+When Claude Code compacts a conversation, the rules of the room and the texts of the personas are gone. The same [settings.json](../../adapters/claude-code/.claude/settings.json) has two hooks for that:
+`seogo hook claude` says at `PreCompact` what the summary should keep, and at `SessionStart` with the source `compact` that the room has to be prepared again, with everybody who was speaking.
+What a room wants to keep it says [in its document](../config.md#when-a-long-chat-is-compacted); what you write behind `/compact` comes first.
+
+- Keep `|| exit 0` at the end of the command: at `PreCompact` the exit code 2 stops the compaction, and that is how a seogo from before this command answers.
+- `--lang ko` says it in Korean, and `--bundle <name>` names another bundle than `session`.
+- For a bot in Orca `seogo setup` puts them in ([orca.md](orca.md#long-chats)).
+
 ## Identity and writes
 
 Room and token come from `.seogo/client.toml`; add `--with-room-token` to the

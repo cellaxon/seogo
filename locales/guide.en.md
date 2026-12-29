@@ -74,7 +74,7 @@ Nothing is missing. Ask what the user wants to do.
 - `person`: add, change, rest or remove a person
 - `room`: add, change or close a room
 - `members`: who is in which room
-- `rules`: rules, and how people talk
+- `rules`: rules, how people talk, and what a long chat keeps
 - `memory`: what is remembered
 - `private`: what stays on this PC and out of git
 - `personal`: when a person is asked something about themselves that is not written down
@@ -382,6 +382,12 @@ First find out which one the user means.
 Show the old and the new line, and say for whom it holds. After a yes, write it and call `workspace_check`. Keep a rule short: agents read it before every first answer. A rule that is needed only now and then belongs into a text that is read when needed.
 
 An open chat has the new rule after its room is prepared again.
+
+**What a long chat keeps.** An agent program replaces a long chat with a summary. Without a word about it the summary keeps the room, who was speaking, the matter at hand, decisions, promises and what is left to do, and the same people go on. When the user wants something else for a room, write a section with the heading "When this chat is compacted" into that room's document, two or three lines: what to keep, what to leave out, who goes on. Examples:
+
+- A tea house, where people come and go: "Keep who is here (spoke in the last 10 answers, five at most, not those who were sent away) and what we talk about. Of the others the name and one line. Afterwards get the texts of all who are here in one call; when nobody is called, the one who spoke last answers."
+- A pottery class: "Keep the step we are at, the exercise, the hints given, and that its answer is not told yet, without the answer. Leave out finished exercises. Afterwards the teachers of this step go on."
+- A boat yard, where work is done: "Keep decisions and requests word for word, how far the work is, checks as passed, failed or not run, and what must not be done. Leave out the output of commands. Afterwards get everybody who was speaking in the matter at hand, not only the last one."
 <!-- rules.person -->
 change the card of that person, `node_update` with `docs`. Send the whole text with only that line changed.
 <!-- rules.person-file -->

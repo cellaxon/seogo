@@ -81,6 +81,12 @@ Orca has no session-start hook for chats. `seogo setup --connect` writes the rul
 room's name once at the start; if the tool fails, read the files as before".
 The room name is the chat title.
 
+## Long chats
+
+When a chat gets too long, the agent program replaces it with a summary. The section in the bot's instructions says what that should keep and that the room is prepared again afterwards. For a bot that runs Claude Code
+`seogo setup --apply` also puts two hooks into the bot's own Claude settings, which say the same at the right moment (`--compact-hook off` takes them out and keeps them out; [more](../config.md#connections)).
+What a room wants to keep it says [in its document](../config.md#when-a-long-chat-is-compacted).
+
 ## Identity
 
 Every write tool takes `room`, `room_token` and `actor`. Give each writing
@@ -117,7 +123,7 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
 ## Limits and fallbacks
 
 * The panel of personas needs Orca on the same computer; it isn't for a paired host.
-* No hook: if a chat forgets to call `context_bundle`, it reads files the old way;
+* No hook at the start of a chat: if it forgets to call `context_bundle`, it reads files the old way;
   the room rule makes the call the first step.
 * Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the
   server is warm (first load a few hundred).

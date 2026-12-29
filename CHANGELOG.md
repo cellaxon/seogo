@@ -2,6 +2,26 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+Less text in a conversation: another persona comes without the room, and a chat that was compacted knows what to keep and goes on with the same personas.
+No format changes, and 0.6.3 reads every folder.
+
+### Changes to make
+
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect.
+- **With a bot in Orca that runs Claude:** run `seogo setup`, then `seogo setup --apply`. It shows two new hooks for the Claude settings of the bot. They are on unless you say `--compact-hook off`.
+- **An agent or a script that calls `context_bundle(name="room", ...)` with `ids`, `for` or `pick`** gets only the personas now. For the room as well: `have=[]`, or the bundle that prepares the room (`session`).
+- **Going back to 0.6.3:** `seogo update --back`. Nothing has to be turned off before ([more](docs/compatibility.md#going-back-from-the-next-version-to-063)).
+
+### Everything
+
+- **Another persona comes without the room.** Agents asked for one persona after another and got the room's document and its rules with each. The room card now names a short call for that, which brings only the
+  personas, several at once if need be ([more](docs/config.md#who-speaks)). It works for a persona of another room too: the rules stay those of the chat.
+- **What a long chat keeps.** When an agent program replaces a long chat with a summary, seogo says what belongs into it and that the room is prepared again afterwards, once and with everybody who was speaking: in the
+  instructions of a connected bot, and for one that runs Claude Code with two hooks that `seogo setup` puts in. A room can say it for itself, in a section `When this chat is compacted` ([more](docs/config.md#when-a-long-chat-is-compacted)).
+- New: `seogo setup --compact-hook on|off`, and `seogo hook claude`, which the hooks run.
+
 ## 0.6.3 (2026-12-29)
 
 The first steps lose nothing on the way, a new folder is quiet, and answered writes go on after an error inside seogo.

@@ -283,6 +283,17 @@ enum Cmd {
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
     },
+    /// What the hooks run that `setup` put into the settings of an agent program: for a long
+    /// conversation, what its summary should keep. It reads the event from standard input.
+    Hook {
+        /// The program whose hook it is.
+        client: String,
+        #[arg(long, default_value = "en")]
+        lang: String,
+        /// The bundle that prepares a room.
+        #[arg(long, default_value = "session")]
+        bundle: String,
+    },
     /// Set this computer up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
@@ -326,6 +337,10 @@ enum Cmd {
         /// When the weekly job runs (default "mon 09:00").
         #[arg(long, value_name = "DAY HH:MM")]
         weekly_at: Option<String>,
+        /// The hooks that say, when a long conversation of a bot is made shorter, what the summary should keep, where the agent program has such hooks.
+        /// They are on by themselves; `off` takes them out, and they stay out.
+        #[arg(long, value_parser = ["on", "off"])]
+        compact_hook: Option<String>,
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
@@ -1502,6 +1517,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Cmd::Hook { client, lang, bundle } => {
+            if client == seogo::connect::hook_client() {
+                seogo::hook::run(&lang, &bundle);
+            }
+            Ok(0)
+        }
         Cmd::Guide { topic, lang } => {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
@@ -1522,6 +1543,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             nightly_at,
             weekly,
             weekly_at,
+            compact_hook,
             pc_name,
             receive,
             answer_first,
@@ -1545,6 +1567,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 nightly_at,
                 weekly,
                 weekly_at,
+                compact_hook,
                 pc_name,
                 receive,
                 answer_first,
@@ -1806,6 +1829,7 @@ fn setup_this_pc(
         && ask.connect.is_none()
         && ask.nightly.is_none()
         && ask.weekly.is_none()
+        && ask.compact_hook.is_none()
         && !ask.only_server()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, Some(&say.lang), &mut prompt)?
     {

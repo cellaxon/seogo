@@ -68,6 +68,13 @@ create = ["orca", "automations", "create", "--name", "{name}", "--bot", "{target
 edit = ["orca", "automations", "edit", "{id}", "--precheck", "{check}", "--precheck-timeout", "300", "--prompt", "{text}"]
 retime = ["--trigger", "weekly", "--day", "{day}", "--time", "{time}"]
 
+# the hooks for long conversations. A chat of a bot runs in the folder of the bot, and Claude Code
+# reads the settings there. Only for the bots whose agent it is
+[compact]
+field = "agent"
+agent = "claude"
+file = "~/.orca/bots/{target}/.claude/settings.json"
+
 # the panel of people in the right sidebar, as a plugin from a folder of this PC.
 # {dir} is that folder. A person turns it on in Orca: the answer of `load` has a
 # number that would do it, and seogo neither uses nor shows that
