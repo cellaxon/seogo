@@ -34,6 +34,9 @@ fn step(a: &Value, lang: Option<&str>) -> String {
         _ if step.ends_with(" weekly") => whose(" weekly").and_then(|name| weekly(a, &detail, name, lang)),
         _ if step.ends_with(" compaction") => {
             let name = whose(" compaction");
+            if detail == crate::connect::KEEP_OFF {
+                return say(lang, "compact_keep_off", &[("name", name.unwrap_or_default())]);
+            }
             let known = [("add two hooks", "compact"), ("bring up to date two hooks", "compact_change"), ("take the two hooks", "compact_off")];
             name.zip(known.iter().find(|(start, _)| does(start)).map(|(_, k)| *k)).map(|(name, k)| (k, vec![("name", name)]))
         }

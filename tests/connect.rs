@@ -2149,6 +2149,21 @@ fn the_settings_keep_their_rights() {
     }
 }
 
+/// That the hooks stay off has a sentence of its own, unless there is more to say.
+#[test]
+fn turning_the_hooks_off_in_words() {
+    let fx = Fx::before_hooks();
+    let off = Ask { compact_hook: Some("off".into()), ..Ask::default() };
+    let words = |lang| seogo::setup_text::text(&fx.hooks(Go::Plan, &off), None, Some(lang));
+    for lang in ["en", "ko"] {
+        let t = words(lang);
+        assert!(!t.contains("remember that no hooks") && !t.contains("setup.compact") && t.contains("Helper"), "{t}");
+    }
+    std::fs::create_dir_all(fx.settings().parent().unwrap()).unwrap();
+    std::fs::write(fx.settings(), format!("seogo hook {} ", connect::hook_client())).unwrap();
+    assert!(words("ko").contains("by hand"), "{}", words("ko"));
+}
+
 #[test]
 fn a_bot_of_another_agent_gets_no_hooks() {
     let fx = Fx::before_hooks();

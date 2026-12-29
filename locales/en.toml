@@ -553,6 +553,7 @@ Tell {name} what a summary should keep when a long chat is made shorter, and to 
      To turn them off: `seogo setup --apply --compact-hook off`"""
 compact_change = "Bring the two hooks for long chats of {name} up to date. To turn them off: `seogo setup --apply --compact-hook off`"
 compact_off = "Take the two hooks for long chats of {name} out again. Nothing else in the file changes, and seogo does not put them in again by itself."
+compact_keep_off = "Keep the two hooks for long chats out of {name}. To have them: `seogo setup --apply --compact-hook on`"
 nightly_no_push = "Every day at {at}, {name} commits what seogo wrote and posts a summary in its main chat. To turn it off: `seogo setup --apply --nightly off`"
 nightly_with_push = "Every day at {at}, {name} commits what seogo wrote, pushes every commit of this branch that is not on the remote yet (yours too) and posts a summary in its main chat. To turn it off: `seogo setup --apply --nightly off`"
 nightly_stop = "Turn the daily commit of {name} off."
