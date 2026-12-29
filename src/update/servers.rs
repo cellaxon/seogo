@@ -236,7 +236,11 @@ impl Manager {
         };
         servers.sort_by(|a, b| (&a.name, &a.at).cmp(&(&b.name, &b.at)));
         let serving = |p: &Process| p.exe.as_deref().filter(|e| is_seogo(e)).and_then(|_| serve(&p.argv));
-        let inside = above(&all, std::process::id()).into_iter().find(|p| serving(p).is_some_and(|s| s.http)).map(|p| p.pid);
+        // who started this process, and who ran the hook that did: a hook that took too long was
+        // stopped, and what it started runs on with nobody above it
+        let hook = std::env::var(crate::schedule::HOOK_OF).ok().and_then(|p| p.parse::<u32>().ok());
+        let started = above(&all, std::process::id()).into_iter().chain(all.iter().filter(|p| hook == Some(p.pid)));
+        let inside = started.into_iter().find(|p| serving(p).is_some_and(|s| s.http)).map(|p| p.pid);
         let known = folders_by_pid();
         let mut others = Vec::new();
         for p in all.iter().filter(|p| p.pid != std::process::id()) {
