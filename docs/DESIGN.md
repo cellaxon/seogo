@@ -656,7 +656,7 @@ that persona (what the ledger says they are called, else the whole name: a surna
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
 - What belongs to a registered file (`_parts` in its line: `preview`, and `source`, the SVG of a drawn picture) is no resource of its own, or it would be in every list, number and pick.
   Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media`, `_parts`, `_made` and `_face` say with `of` which file they are about: an older seogo that replaces the file leaves them in the line, and they do not count then.
-- A pack leaves the source of a picture out. Its format takes pictures and plain texts only, 0.6.x would refuse the whole pack for a file that it does not know, and a comment or an id in an SVG may say what nobody meant to give away. A backup is for oneself and has it.
+- A pack leaves the source of a picture out. Its format takes pictures and plain texts only, every import so far leaves an SVG out, and a comment or an id in an SVG may say what nobody meant to give away. A backup is for oneself and has it.
 - Registered resources whose file is not on this computer say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
