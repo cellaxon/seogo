@@ -266,8 +266,8 @@ Then `seogo newface start --lang {lang} --looks "<the looks in one line>"`.{miss
 
 Then show all three, each with its number and a few words, and ask which one it should be, or what should be different.
 <!-- newface.candidates.svg -->
-Tell the user in one sentence that you are drawing three, and that it takes a few minutes. Looks: {looks}. Write three files into `{dir}`: `a.svg`, `b.svg`, `c.svg`. The three should clearly differ: another shape of the face, hair, colours, clothes, mood.
-- `viewBox="0 0 1000 1000"`, upright and seen straight from the front, looking at the viewer, a calm friendly face. The head with the hair lies within x 250 to 750 and y 90 to 590; below it the neck, the shoulders and the chest down to the lower edge, with the clothes in detail: collar, seams, folds, buttons. A plain background over the whole picture.
+Tell the user in one sentence that you are drawing three, and that it takes a few minutes. Looks: {looks}. Write three files into `{dir}`: `a.svg`, `b.svg`, `c.svg`. The three should clearly differ: another shape of the face, hair, colours, clothes, mood. Each has one or two large marks that are still seen when the picture is tiny, such as a hat, glasses or the shape of the hair.
+- `viewBox="0 0 1000 1000"`, upright and seen straight from the front, looking at the viewer, a calm friendly face. The head with the hair lies within x 250 to 750 and y 90 to 590; below it the neck, the shoulders and the chest down to the lower edge, with the clothes in detail: collar, seams, folds, buttons. A plain background over the whole picture, no frame.
 - Draw carefully, as for a book: soft gradients on skin, hair and cloth, light from one side with shadows under the chin, the nose and the hair; hair as a mass with some strands over it, a part behind the head and a part over the forehead; eyes with white, iris, pupil, light and an upper lid; ears, a neck with a shadow.
 - Groups with the ids `eyes`, `brows` and `mouth`, drawn after the face; only the hair of the forehead may come later. The expressions are made from them.
 - Shapes, paths, gradients and `clipPath`, with attributes and no `style`, no text, no filters, up to 64 KB and 500 elements.
@@ -726,7 +726,7 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
 <!-- photos.draw -->
 - You can write SVG, and the user wants you to draw somebody made up: draw them yourself. Nobody real and nobody out of another work, also not "in the style of"; nothing sexual, and everyday clothes for whoever may look like a minor.
-  1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB and 500 elements.
+  1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB.
   2. `resource_register` as for the portrait below, with `source` = the SVG, `face` = the square around the head as `[x, y, side]` in thousandths, and `dry_run=true`. Open `look_at.picture` and `look_at.small_face` before the user sees anything, and correct the SVG, twice at most.
   3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps its own copy of the SVG beside the picture, so delete the file you wrote, also that of an expression.
 - `made` says how a picture was made: `"drawn"`, `"generated"` by a picture program, or `"photo"`. Give it when you know it.
@@ -756,7 +756,7 @@ What the user asks for decides; ask back only when it is not clear whether they 
 - **"Not in this room"**: put this line into the document of the room, or change the one about faces: `- Faces: none in this room {nomark}`. {room}
 - **"Only in this room"**: when all rooms are off and only this one should have them, put this into its document: `- Faces: on in this room {mark}`.
 - **"Put them back"**: in the same place `{mark}` instead of `{nomark}`. When only this room was off, take its line out.
-- **"Only the plain face", "no expressions"**: the faces stay. Put this line into the rule for every room, or into the document of the one room: `- Expressions: none, always the plain face {noexpr}`. **Back**: take that line out. Only this room should have them: `- Expressions: on in this room {expr}` in its document.
+- **"Only the plain face", "no expressions"**: the faces stay. Put this line into the rule for every room, or into the document of the one room: `- Expressions: none, always the plain face {noexpr}`. **Back**: take that line out. Only this room should have them: `- Expressions: on in this room {expr}` in its document. A line of the same room that says the opposite goes, and when it is for every room, so do those of the rooms above.
 - **A folder that never had them** has no such line. When the user wants them, add it to the rule for every room: `- Faces: where your own instructions say that the chat shows pictures, the picture line that the room card has for the one who speaks stands directly above the name label. When the user does not want the faces, or wants them back: workspace_guide(topic="faces") {mark}`. A rule or a room that says that an answer begins with the name label wins: show that line to the user and offer to add "only a face from the room card stands above it".
 
 Send the whole text with only that line changed. Then prepare the room again: the card has the lines, or has none any more. When it has them and this chat shows pictures, but your instructions do not say so, the bot was connected before seogo had faces: `seogo setup` shows the new text for it (topic `connect`).
@@ -766,6 +766,8 @@ with faces
 without faces
 <!-- faces.expressions-on -->
 with expressions
+<!-- faces.expressions-where -->
+with expressions, where there are faces
 <!-- faces.expressions-off -->
 without expressions
 <!-- faces.expressions-rule -->

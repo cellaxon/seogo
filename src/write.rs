@@ -1531,6 +1531,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     resources::check_expression(kind, fields)?;
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
+    resources::room_for_one(&s, rc, kind, owner, fields)?;
     let mut plan = records_plan();
     let mut file = || match kind.mode.as_str() {
         "link" => {
@@ -1598,12 +1599,14 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     if let Some(n) = resources::same_content(&s, rc, kind, owner, &hash) {
         // the picture may have been another expression
         let had = n.get_str(EXPRESSION);
-        let asked = also.fields.and_then(|f| f.get(EXPRESSION)).map(value_str).filter(|x| kind.place(&n.fields).is_some() && *x != had);
+        let asked = kind.place(fields).filter(|_| !kind.single).map(|_| resources::as_kept(EXPRESSION, &fields[EXPRESSION]));
+        let asked = asked.filter(|x| *x != *util::nfc(&had));
+        let which = format!("{} {had}", kind.name);
         let named = asked.map(|x| format!("fields = {}", json!({EXPRESSION: x})));
         return Err(match (n.get_str("status").as_str(), named) {
             ("active", None) => format!("{} is the {} of {} already", n.id, kind.name, owner.id),
             ("active", Some(f)) => {
-                format!("{} is the {} {had} of {} already; resource_update with id = \"{0}\" and {f} gives it the other name", n.id, kind.name, owner.id)
+                format!("{} is the {} of {} already; resource_update with id = \"{0}\" and {f} gives it the other name", n.id, which.trim_end(), owner.id)
             }
             (_, None) => format!("{} is the same file, used before; resource_update with id = \"{0}\" and status = \"active\" brings it back", n.id),
             (_, Some(f)) => format!("{} is the same file, used before; resource_update with id = \"{0}\", status = \"active\" and {f} brings it back", n.id),
@@ -1822,7 +1825,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         plan.says.insert("description_sha".into(), json!(pictures::sha(&value_str(d))));
     }
     for (k, v) in about.iter().chain(c.fields) {
-        ev[k] = v.clone();
+        ev[k] = resources::as_kept(k, v);
     }
     if let Some(status) = c.status {
         ev["status"] = json!(status);

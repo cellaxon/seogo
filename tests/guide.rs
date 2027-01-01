@@ -668,7 +668,7 @@ fn pictures_of_real_people_and_minors() {
         let ws = with_pictures(&root, lang);
         let text = guide(&ws, Some("photos"), Some(lang)).unwrap();
         assert!(text.contains(real) && text.contains(minor), "{text}");
-        assert!(text.len() < 9600, "{lang}: {} bytes", text.len());
+        assert!(text.len() < 9500, "{lang}: {} bytes", text.len());
     }
 }
 

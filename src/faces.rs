@@ -307,44 +307,64 @@ struct Want {
 }
 
 impl Want {
-    fn made(self, dir: &Path, limit: Duration) -> Option<PathBuf> {
-        made(dir, self.kept, &self.source, limit, || self.face.or_else(|| same_square(&self.source, self.plain.as_ref())))
+    fn made(&self, dir: &Path, limit: Duration) -> Option<PathBuf> {
+        made(dir, self.kept.clone(), &self.source, limit, || self.face.or_else(|| same_square(&self.source, self.plain.as_ref())))
     }
 }
 
-/// The small pictures of somebody, the plain one first, and then with the name of each expression
+/// Each of them, made when it is not there, some at once. What is there needs no thread: that is so in
+/// nearly every card.
+fn all_made(dir: &Path, all: &[&Want]) -> Vec<Option<PathBuf>> {
+    let mut out: Vec<_> = all.iter().map(|w| known(&w.kept)).collect();
+    let mut open: Vec<_> = out.iter_mut().zip(all).filter(|(o, _)| o.is_none()).collect();
+    for some in open.chunks_mut(AT_ONCE) {
+        std::thread::scope(|s| {
+            let all: Vec<_> = some.iter_mut().map(|(o, w)| s.spawn(move || **o = Some(w.made(dir, convert::SMALL_LIMIT)))).collect();
+            all.into_iter().for_each(|t| drop(t.join()));
+        });
+    }
+    out.into_iter().map(Option::flatten).collect()
+}
+
+/// The plain picture of somebody, and the others by the name of the expression.
+type Set = (Want, Vec<(String, Want)>);
+
+/// The small pictures of somebody, the plain one, and then with the name of each expression
 /// before the ending. All of them have the same name in front, and another one when any of them
 /// changes: no chat shows an old face because it has one with this name.
-fn set(root: &Path, dir: &Path, rel: &str, face: Option<Square>, all: &[Expression]) -> Option<Vec<(Option<String>, Want)>> {
+fn set(root: &Path, dir: &Path, rel: &str, face: Option<Square>, all: &[Expression]) -> Option<Set> {
     let (p, mut now) = as_it_is(root, rel, face)?;
     let all: Vec<_> = all.iter().filter_map(|e| Some((e, as_it_is(root, &e.path, e.face)?))).take(MOST_EXPRESSIONS).collect();
     all.iter().for_each(|(e, (_, its))| now += &format!("\n{} {its}", e.name));
     let name = named(rel, &now);
     let plain = face.map(|f| (p.clone(), f));
-    let mut out = vec![(None, Want { source: p, kept: dir.join(format!("{name}.webp")), face, plain: None })];
-    for (e, (source, _)) in all {
-        let want = Want { source, kept: dir.join(format!("{name}.{}.webp", e.name)), face: e.face, plain: plain.clone() };
-        out.push((Some(e.name.clone()), want));
+    let of = |e: &Expression, source| Want { source, kept: dir.join(format!("{name}.{}.webp", e.name)), face: e.face, plain: plain.clone() };
+    let more = all.into_iter().map(|(e, (source, _))| (e.name.clone(), of(e, source))).collect();
+    Some((Want { source: p, kept: dir.join(format!("{name}.webp")), face, plain: None }, more))
+}
+
+/// What is known of a small picture without making it: it is there, or it could not be made a short
+/// time ago. None: nothing.
+fn known(kept: &Path) -> Option<Option<PathBuf>> {
+    if let Ok(m) = std::fs::metadata(kept)
+        && m.is_file()
+    {
+        if m.len() > 0 {
+            return Some(Some(kept.to_path_buf()));
+        }
+        // an empty one: this file cannot be made smaller, which need not be tried each time
+        if m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t < AGAIN) {
+            return Some(None);
+        }
     }
-    Some(out)
+    FAILED.lock().unwrap_or_else(PoisonError::into_inner).get(kept).is_some_and(|t| t.elapsed() < AGAIN).then_some(None)
 }
 
 /// The small picture of `p` at its place, made when it is not there.
 fn made(dir: &Path, kept: PathBuf, p: &Path, limit: Duration, face: impl FnOnce() -> Option<Square>) -> Option<PathBuf> {
     let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Ok(m) = std::fs::metadata(&kept)
-        && m.is_file()
-    {
-        if m.len() > 0 {
-            return Some(kept);
-        }
-        // an empty one: this file cannot be made smaller, which need not be tried each time
-        if m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|t| t < AGAIN) {
-            return None;
-        }
-    }
-    if failed().get(&kept).is_some_and(|t| t.elapsed() < AGAIN) {
-        return None;
+    if let Some(known) = known(&kept) {
+        return known;
     }
     tidy(dir);
     let new = dir.join(format!("{}.new", util::ulid()));
@@ -492,7 +512,8 @@ pub(crate) fn prepare(root: &Path, cfg: &Config, g: &Graph, n: &crate::graph::No
     let pictures = Pictures::new(root, cfg, g);
     let (Some(rel), Ok(dir)) = (pictures.of(n), crate::txn::local_folder(root, &["faces"], true)) else { return };
     let all = expressions(cfg, g).remove(&(n.ty.clone(), n.id.clone())).unwrap_or_default();
-    for (_, w) in set(root, &dir, &rel, pictures.square(&rel), &all).into_iter().flatten() {
+    let Some((plain, more)) = set(root, &dir, &rel, pictures.square(&rel), &all) else { return };
+    for w in std::iter::once(&plain).chain(more.iter().map(|(_, w)| w)) {
         let _ = w.made(&dir, convert::SMALL_PATIENT);
     }
 }
@@ -508,40 +529,27 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], bri
     let files: Vec<(usize, String)> = speakers.iter().filter_map(of).take(MOST).collect();
     let of_all = if with_expressions { expressions(cfg, g) } else { BTreeMap::new() };
     let dir = (!files.is_empty()).then(|| crate::txn::local_folder(root, &["faces"], true).ok()).flatten()?;
-    let mut wanted = Vec::new();
-    for (i, rel) in &files {
-        let all = of_all.get(&(g.nodes[*i].ty.clone(), g.nodes[*i].id.clone())).map(Vec::as_slice).unwrap_or_default();
-        wanted.extend(set(root, &dir, rel, pictures.square(rel), all).into_iter().flatten().map(|(name, w)| (*i, name, w)));
-    }
-    let mut lines: Vec<String> = Vec::new();
-    // (whose line is the last one: without the plain picture an expression is no use)
-    let (mut last, mut first) = (None, None);
-    while !wanted.is_empty() {
-        let some: Vec<_> = wanted.drain(..wanted.len().min(AT_ONCE)).collect();
-        let made: Vec<_> = std::thread::scope(|s| {
-            let all: Vec<_> = some.into_iter().map(|(i, name, w)| (i, name, s.spawn(|| w.made(&dir, convert::SMALL_LIMIT)))).collect();
-            all.into_iter().filter_map(|(i, name, t)| Some((i, name, t.join().ok().flatten()?))).collect()
-        });
-        for (i, expression, p) in made {
-            match expression {
-                None => {
-                    lines.push(format!("  - {} ({}): {}", g.nodes[i].label, g.nodes[i].id, line(&name(&g.nodes[i]), &p)));
-                    last = Some((i, " | "));
-                }
-                Some(e) => {
-                    if let (Some((whose, before)), Some(l)) = (&mut last, lines.last_mut())
-                        && *whose == i
-                    {
-                        *l += &format!("{before}{e}");
-                        *before = ", ";
-                        first.get_or_insert(e);
-                    }
-                }
-            }
-        }
+    let sets: Vec<(usize, Set)> = files
+        .iter()
+        .filter_map(|(i, rel)| {
+            let all = of_all.get(&(g.nodes[*i].ty.clone(), g.nodes[*i].id.clone())).map(Vec::as_slice).unwrap_or_default();
+            Some((*i, set(root, &dir, rel, pictures.square(rel), all)?))
+        })
+        .collect();
+    let plain = all_made(&dir, &sets.iter().map(|(_, (w, _))| w).collect::<Vec<_>>());
+    // (without the plain picture an expression is no use)
+    let there: Vec<_> = sets.iter().zip(plain).filter_map(|((i, (_, more)), p)| Some((*i, p?, more))).collect();
+    let mut others = all_made(&dir, &there.iter().flat_map(|(_, _, more)| more.iter().map(|(_, w)| w)).collect::<Vec<_>>()).into_iter();
+    let (mut lines, mut first): (Vec<String>, Option<&str>) = (Vec::new(), None);
+    for (i, p, more) in &there {
+        let n = &g.nodes[*i];
+        let names: Vec<&str> = more.iter().zip(others.by_ref()).filter_map(|((name, _), p)| p.map(|_| name.as_str())).collect();
+        let behind = if names.is_empty() { String::new() } else { format!(" | {}", names.join(", ")) };
+        lines.push(format!("  - {} ({}): {}{behind}", n.label, n.id, line(&name(n), p)));
+        first = first.or(names.first().copied());
     }
     // for those who have some, once, and short: it is in every conversation
-    let how = first.map(|e| how_to_choose(&e)).unwrap_or_default();
+    let how = first.map(how_to_choose).unwrap_or_default();
     (!lines.is_empty()).then(|| {
         if brief {
             return format!(

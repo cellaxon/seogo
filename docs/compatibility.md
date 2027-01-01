@@ -167,7 +167,7 @@ Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
 | `<!-- seogo:no-expressions -->`, `<!-- seogo:expressions -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.6.4 |
 | `expression-<number>` and `expression` in a [pack](pack-format.md#pictures) | `pack.toml` | n/a; 0.6.4 leaves them out and takes the rest |
 
-**A kind of your own with the name `expression`**, `mode = "copy"` and a field `expression` has one active file for each name and owner from 0.7.0 on: of several, the latest counts, and `seogo check` names the others. No file is changed. To keep them all in use, give the kind another name.
+**A kind of your own with the name `expression`**, `mode = "copy"` and a field `expression` has one active file for each name and owner from 0.7.0 on: of several, the latest counts, and `seogo check` names the others. A new one needs [a name that answers can use](config.md#the-kind-for-expressions), an SVG becomes a webp, and the card names those of a persona. No file is changed. To keep them all in use, give the kind another name.
 
 An SVG given as `source` for a portrait, a reference or a kept photo becomes a webp from 0.7.0 on. 0.6.4 copies it as it is, and refuses it for a kept photo.
 

@@ -1169,7 +1169,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 
 <a id="pictures-from-an-svg"></a>**Pictures from an SVG.** An agent that can write SVG can draw a persona whom somebody made up; `seogo guide photos` says how. Chats and the panel show no SVG, so seogo makes a webp of it, registers that, and keeps the SVG beside
-it with the same name and the ending `.svg`. It does so for a kept photo and for copies (`mode = "copy"`) of the kinds `portrait`, `reference`, `photo` and `expression`, by their name or their `use`. Every other kind, e.g. one for logos, and a file that is
+it with the same name and the ending `.svg`. It does so for a kept photo and for copies (`mode = "copy"`) of the kinds `portrait`, `reference` and `photo`, by their name or their `use`, and [`expression`](#the-kind-for-expressions), by its name. Every other kind, e.g. one for logos, and a file that is
 registered where it lies keep an SVG as it is. What is in the file counts, not its name.
 
 ```json
@@ -1227,6 +1227,7 @@ local_only = false
 ```
 
 - **The name** has up to 24 letters of any language, digits and `-`, and begins with a letter or a digit. Capitals make no difference for which one it is.
+- **At most 12** for one persona: a thirteenth is refused until one is taken out (`resource_delete`).
 - **One of each name.** A new one archives the one before in the same write, and so does `resource_update` when it brings one back or gives it the name of another. When an older seogo or another computer registered a second one, the later one counts, and `seogo check` names the other.
 - **The face.** One that is as large as the portrait is cut with the `face` of the portrait. For another size give a `face` of its own.
 - For a persona that an agent drew, it changes only the groups `eyes`, `brows` and `mouth` of the SVG, so the face stays the same.
