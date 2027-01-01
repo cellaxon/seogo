@@ -46,6 +46,7 @@ pub mod merge;
 pub mod migrate;
 pub mod moves;
 mod names;
+pub mod newface;
 mod own;
 pub mod pack;
 pub mod page;

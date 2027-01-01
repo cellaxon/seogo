@@ -72,6 +72,7 @@ Nothing is missing. Ask what the user wants to do.
 - `interview`: a few questions in the first conversation that set this folder up together
 - `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
+- `newface`: somebody new with pictures, from the looks to the finished person ("make me somebody new")
 - `room`: add, change or close a room
 - `members`: who is in which room
 - `rules`: rules, how people talk, and what a long chat keeps
@@ -197,6 +198,8 @@ This folder has no place for a world yet, and no tool makes one. When the user w
 <!-- person -->
 ## Add a person
 
+This is the short way, without pictures. "Make me somebody new", without a word about who that is, or a wish for somebody with a picture or a face: read the topic `newface` instead, when you can run commands here and this chat shows pictures.
+
 1. Ask, one at a time: the name, what they do, the language they speak, and how they talk. When the user leaves something to you, make a suggestion and say that it is one.
 2. Write two short texts.
    - The card, needed whenever they speak: language, character, way of talking, rules, point of view, each as a few keywords in one line. One or two example sentences if they help. Under 1,000 bytes.
@@ -209,6 +212,192 @@ This folder has no place for a world yet, and no tool makes one. When the user w
 6. Ask in which rooms they should be. This workspace's rooms show how that is written: do it the same way, after a yes.
 <!-- person.friends -->
 **Bori and Dduktak**, the dog and the beaver who come with a new folder, can come later too. Run `seogo pack import {pack} --set bori.rooms=<id of a room> --set dduktak.rooms=<id of a room>` in this folder (`--without bori` or `--without dduktak` for only one of them). It changes nothing yet: say who would come and into which room, and after a yes run it again with `--confirm <code>`.
+<!-- newface -->
+# Somebody new, with pictures
+
+For whoever leads the user through it, any person of this folder. Answer in your own voice and in the user's language.
+
+- Run the commands below in `{root}`.{program} Each one writes down where you are and answers with `next`, the step that comes now: go on with it in the same turn, until a step has a question for the user. All that you write for it, scripts too, belongs into the folder of this person that the steps name, and nowhere else.
+- One question at a time, about five in all. Numbers of commands, files, steps and seogo are your matter: the user only hears of the person and the pictures.
+- A picture is shown with the line `show` of an answer, as it is, on a line of its own, with its number above it. Never show an SVG. Open `picture` and `small_face` yourself before the user sees them. What is wrong, correct and `add` again with `--instead <number>`, twice at most: the picture keeps its number. Without `--instead` is for what the user saw already.
+- Draw only somebody made up: nobody real, nobody out of another work, also not "in the style of"; nothing sexual; everyday clothes for whoever may look like a minor.
+
+**What the user may say at any time**
+- "Again", "a little different", "number 2, but with a blue hat": make it as a new file, `add` it in the same way, and show only the new one. It gets a new number, and the old ones stay.
+- "The one before": `seogo newface choose <n> <number>`.
+- "Skip", "without it": `seogo newface skip <n> body`, or `scene`, `expressions`, the name of one expression, or `face` for no pictures at all.
+- "Here is a picture": copy it into the folder of this person and `add` it. Add `--made photo` when it shows a real person: of them nothing is drawn.
+- "Later", "stop": everything is kept. Say that they only need to say so to go on, tomorrow or in another chat; then this topic says where it stands.
+- "Forget it": `seogo newface remove <n>`.
+
+{step}
+<!-- newface.closed -->
+This does not work here: {why}. Without pictures: topic `person`.
+<!-- newface.no-place -->
+This folder has no place for: {what}. Leave that out. Topic `photos` says how to add it, when the user wants it.
+<!-- newface.one -->
+**Where it stands**
+{list}
+
+When the user wants another person and not this one, begin with `seogo newface start --lang {lang} --looks "<what they look like>"`. Else go on:
+
+{step}
+<!-- newface.several -->
+**Several are not finished**
+{list}
+
+When it is not clear which one the user means, ask. `seogo newface show <n>` then says what comes next. For another person:
+
+{looks}
+<!-- newface.looks -->
+## The looks
+
+Ask what they should look like. Give two or three short ideas that fit this folder, and "surprise me" as one more. When the user has said something about it already, do not ask: fill in the rest yourself. Do not ask for the name or the character yet: they come when there is a face.
+
+{way}
+
+Then `seogo newface start --lang {lang} --looks "<the looks in one line>"`.{missing}
+<!-- newface.way -->
+**How the pictures are made.** You draw them yourself as an illustration; say nothing about it. Only when the user wants somebody realistic: say in one sentence that you can draw illustrations and no photos, and that they can give pictures of their own. When they have pictures of their own, or make them with another program, add `--from own`.
+<!-- newface.candidates -->
+## Three candidates
+
+{draw}
+
+Then show all three, each with its number and a few words, and ask which one it should be, or what should be different.
+<!-- newface.candidates.svg -->
+Tell the user in one sentence that you are drawing three, and that it takes a few minutes. Looks: {looks}. Write three files into `{dir}`: `a.svg`, `b.svg`, `c.svg`. The three should clearly differ: another shape of the face, hair, colours, clothes, mood.
+- `viewBox="0 0 1000 1000"`, upright and seen straight from the front, looking at the viewer, a calm friendly face. The head with the hair lies within x 250 to 750 and y 90 to 590; below it the neck, the shoulders and the chest down to the lower edge, with the clothes in detail: collar, seams, folds, buttons. A plain background over the whole picture.
+- Draw carefully, as for a book: soft gradients on skin, hair and cloth, light from one side with shadows under the chin, the nose and the hair; hair as a mass with some strands over it, a part behind the head and a part over the forehead; eyes with white, iris, pupil, light and an upper lid; ears, a neck with a shadow.
+- Groups with the ids `eyes`, `brows` and `mouth`, drawn after the face; only the hair of the forehead may come later. The expressions are made from them.
+- Shapes, paths, gradients and `clipPath`, with attributes and no `style`, no text, no filters, up to 64 KB and 500 elements.
+
+`seogo newface add {n} face=a.svg face=b.svg face=c.svg --face 250,90,500 --text "<what a shows>" --text "<b>" --text "<c>"`
+<!-- newface.candidates.own -->
+Ask for pictures of the face, seen from the front, one or a few; the full body and others can come along. The user gives the paths or sends them. Copy them into `{dir}`. WebP, PNG and JPEG are taken. Looks: {looks}.
+
+`seogo newface add {n} face=<file> face=<file> --made <drawn, generated or photo> --text "<what it shows>"`. For other pictures `body=`, `scene=` or the name of an expression in the place of `face`. When a small face does not show the head well: `seogo newface choose {n} <number> --face <x,y,side>`, the square around the head, in thousandths of the width.
+<!-- newface.choose -->
+## Which one
+
+{pictures}
+
+The user names one: `seogo newface choose {n} <number>`. With only one picture there is nothing to ask: choose it.
+
+Something else is wanted: {draw} Ask again then.
+<!-- newface.again.svg -->
+copy the file of the nearest one in `{dir}`, change what the user said, and leave the rest as it is. For something quite new draw three again. `seogo newface add {n} face=<file>.svg --face 250,90,500 --text "<what it shows>"`.
+<!-- newface.again.own -->
+ask for another picture, and `seogo newface add {n} face=<file>`.
+<!-- newface.body -->
+## The whole body, and the name
+
+{draw}
+
+{person}
+<!-- newface.body.svg -->
+Draw the chosen one (`{dir}{svg}`) from head to foot: `{dir}body.svg`, `viewBox="0 0 800 1400"`, upright, from the front, the arms a little away from the body, both feet in the picture, a plain background. The same face, hair, clothes and colours: put the parts of the head into a group with `transform="translate(...) scale(...)"`, so that the whole person is about seven heads high, and draw the body below it with trousers or a skirt and shoes that fit. The shoulders are about two heads wide, the legs begin in the middle of the whole height, and the hands end at the upper thigh.
+
+`seogo newface add {n} body=body.svg --text "<the clothes and the build>"`. Show it in the same answer as the names below.
+<!-- newface.body.svg-after -->
+Open the chosen picture and draw the same person from head to foot, as like as you can: `{dir}body.svg`, `viewBox="0 0 800 1400"`, upright, from the front, both feet in the picture, a plain background. Shapes, paths and gradients, with attributes and no `style`, up to 64 KB and 500 elements.
+
+`seogo newface add {n} body=body.svg --text "<the clothes and the build>"`. Show it in the same answer as the names below.
+<!-- newface.body.own -->
+When the user gave a picture of the whole body, `seogo newface add {n} body=<file>`. When they have none, `seogo newface skip {n} body`; it can come later. Ask for it together with the name below.
+<!-- newface.person -->
+## Who it is
+
+Look at the chosen picture and suggest three names that fit it, each with a character and a way of talking in a few words, and with what they could do here. They differ clearly from each other and from the people who are here. Ask which one it should be, or what the user has in mind; a name alone is enough, and the rest is your suggestion.
+
+Then write `{dir}person.json`: {form}
+- `fields`: {fields}
+- `docs`: a text for each of {docs}. The card, needed whenever they speak: language, character, way of talking, rules, point of view, each as a few keywords in one line, with one or two example sentences, under 1,000 bytes. The details: background, tastes, and what they look like.{place}
+
+`seogo newface set {n} --person person.json`. It says when the name is taken or something is missing. Go on without a question.
+<!-- newface.person.one-room -->
+- The room: there is only {rooms}. Put `{field}` into `fields`, and say on the last screen that they come into it.
+<!-- newface.person.rooms -->
+- The rooms: {rooms}. Put those that fit into `fields`, by their ids, like `{field}`, and name them on the last screen as your suggestion.
+<!-- newface.rest -->
+## The other pictures
+
+{draw}
+
+Look at all of them and go on without showing them: the next step shows everything.
+<!-- newface.expressions.svg -->
+**Expressions: {names}.** For each one copy `{dir}{svg}` (that file itself stays as it is) into a new file and change only the groups `eyes`, `brows` and `mouth`, so clearly that it is seen in a picture of 100 pixels: a smile has raised cheeks and narrower eyes, thinking looks up to one side with one brow higher and a small mouth, surprise has wide eyes, high brows and an open mouth. Everything else stays exactly the same.
+
+`seogo newface add {n} {args} --face 250,90,500`
+<!-- newface.expressions.svg-after -->
+**Expressions: {names}.** Open the chosen picture and draw the same person with each of them, seen from the front: `viewBox="0 0 1000 1000"`, the head within x 250 to 750 and y 90 to 590, shapes, paths and gradients, no `style`. Draw the first one well, then change only eyes, brows and mouth for the others.
+
+`seogo newface add {n} {args} --face 250,90,500`
+<!-- newface.expressions.own -->
+**Expressions: {names}.** Ask once whether the user has pictures of the same person with them, or with others. `seogo newface add {n} <name>=<file>` for each. When there are none: `seogo newface skip {n} expressions`.
+<!-- newface.scene.svg -->
+**A scene.** The same person at something that fits them, in the place where they would be: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, half of the body or all of it, in a light that fits, with a few things that tell about them. Take the parts of the head from `{dir}{svg}` in a group with a `transform`.
+
+`seogo newface add {n} scene=scene.svg --text "<what is to be seen, where, and the mood>"`
+<!-- newface.scene.svg-after -->
+**A scene.** The same person at something that fits them, in the place where they would be: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, half of the body or all of it, with a few things that tell about them.
+
+`seogo newface add {n} scene=scene.svg --text "<what is to be seen, where, and the mood>"`
+<!-- newface.scene.own -->
+**Another picture**, for example at work or outside: ask once, together with the expressions. `seogo newface add {n} scene=<file> --text "<what it shows>"`, or `seogo newface skip {n} scene`.
+<!-- newface.confirm -->
+## The last yes
+
+Show everything of {name} on one screen: the chosen picture, the whole body, each expression with its name, the scene, and the card. Say what of it is your suggestion. These are the pictures:
+
+{pictures}
+
+Ask whether {name} should come as they are, or what should be different. A change: `add` a new picture, or write the person again with `seogo newface set {n} --person person.json`, and show what is new. Only after a clear yes to this screen:
+
+`seogo newface register {n} --actor "<your name>"{room}`
+<!-- newface.room-option -->
+ --room "<the name of this room>" --room-token <the token in the preparation of this room; without one leave it out, and never ask for it>
+<!-- newface.left -->
+## Not all of it is in the folder yet
+
+What is left: {left}. The yes that the user gave counts for what they saw; ask again only for what is new since then. `seogo newface register {n} --actor "<your name>"{room}` goes on where it stopped, and nothing is there twice. When one picture is the reason, `add` it again or `skip` it. When an answer has `waits`, do what it says, and add `--confirm <code>`.
+<!-- newface.done -->
+## {name} is here
+
+{name} has the number `{id}`. Call `workspace_check`. Then let {name} say hello in one or two sentences, in their own voice, with their picture.{rooms}{later}{spare}
+<!-- newface.done.rooms -->
+They are in no room yet, so do not ask for a room with them. Ask in which rooms they should be; topic `members` says how that is written.
+<!-- newface.later -->
+Left out: {what}. Say once that this can come later; then `add` and `register` with the same number.
+<!-- newface.spare -->
+In the same answer ask whether the {count} pictures that were not chosen ({size}) may go. After a yes `seogo newface remove {n}`, and the same with the code that it gives. What {name} has stays.
+<!-- newface.is.face -->
+face
+<!-- newface.is.body -->
+whole body
+<!-- newface.is.scene -->
+scene
+<!-- newface.is.expressions -->
+expressions
+<!-- newface.three -->
+smile, thinking, surprise
+<!-- newface.at.candidates -->
+the candidates are to be made
+<!-- newface.at.choose -->
+one of the candidates is to be chosen
+<!-- newface.at.body -->
+a face is chosen; the whole body and the name come next
+<!-- newface.at.person -->
+the name and the character come next
+<!-- newface.at.rest -->
+the other pictures come next
+<!-- newface.at.confirm -->
+everything is there; the last yes is missing
+<!-- newface.at.left -->
+not all of it is in the folder yet
+<!-- newface.at.done -->
+finished
+
 <!-- room -->
 ## Add a room
 
@@ -355,6 +544,7 @@ Say what fits the user, with one or two examples in your own words. Things to as
 - "Remember that we meet on Tuesdays.": it is written down and is there in the next conversation, also in another program that is connected.
 - "Sora, what do you think?", "Sora, Ben, what do you think?": everyone who is called answers. Without a name, the one who answers first in the room does.
 - "What does everyone think?": everyone in the room answers; in a large room a few do, and "What do the others think?" brings more. Only in rooms whose document has this rule (topic `members`).
+- "Make me somebody new": you draw them and find a name together (topic `newface`).
 - "Add somebody who knows about taxes.", "Make a room for the move.", "Put Sora into that room.": topics `person`, `room`, `members`.
 - "Talk to me more politely.": topic `rules`.
 - "What was written today?": `seogo summary`.
@@ -506,6 +696,7 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
 
 **The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures.
+- Somebody who is not here yet: topic `newface`.
 - Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
@@ -535,7 +726,7 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
 <!-- photos.draw -->
 - You can write SVG, and the user wants you to draw somebody made up: draw them yourself. Nobody real and nobody out of another work, also not "in the style of"; nothing sexual, and everyday clothes for whoever may look like a minor.
-  1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB.
+  1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB and 500 elements.
   2. `resource_register` as for the portrait below, with `source` = the SVG, `face` = the square around the head as `[x, y, side]` in thousandths, and `dry_run=true`. Open `look_at.picture` and `look_at.small_face` before the user sees anything, and correct the SVG, twice at most.
   3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps its own copy of the SVG beside the picture, so delete the file you wrote, also that of an expression.
 - `made` says how a picture was made: `"drawn"`, `"generated"` by a picture program, or `"photo"`. Give it when you know it.
@@ -557,7 +748,7 @@ When you drew them, copy the SVG (`source` in `resource_list`; that file itself 
 - People with a portrait: {n}
 - Expressions: {expressions}. People who have some: {some}
 
-A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label. Somebody with expressions (`photos`) can answer with another face, such as a smile: the card names them behind the picture line.
+A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label. Somebody new with a picture: topic `newface`. Somebody with expressions (`photos`) can answer with another face, such as a smile: the card names them behind the picture line.
 
 What the user asks for decides; ask back only when it is not clear whether they mean one room or all. Such a request is the yes: do it at once, say in one line what changed, and leave the face out of (or put it into) your answers from this one on.
 

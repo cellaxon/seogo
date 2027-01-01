@@ -1293,7 +1293,7 @@ pub(crate) fn import_path(ws: &Workspace, rc: &crate::config::ResourcesConfig, s
     };
     // a file inside the workspace: never from a protected path
     let cfg = ws.config()?;
-    if let Some(pp) = protected_on_disk(ws, &path, &protected_paths(ws, &cfg)) {
+    if let Some(pp) = protected_on_disk(ws, &path, &protected_paths(ws, &cfg)).filter(|_| !crate::newface::is_taken(&ws.root, &path)) {
         return Err(format!("{src} is inside protected path {pp}"));
     }
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{src}: {e}"))?;

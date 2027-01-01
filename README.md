@@ -287,7 +287,9 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   an export, and deleted for good when you ask. It isn't encrypted. [How](docs/config.md#private-memory).
 - **Pictures of your personas**: one portrait each, [expressions](docs/config.md#expressions) such as a smile for their answers, references for new pictures, and all other photos with a
   scene and a description. Ask your agent to sort the pictures; it asks one question at a time and picks up where you
-  left off. An agent that can write SVG can also draw the portrait of a made-up persona. seogo keeps the list, finds photos by persona or scene, and picks one at random. Your files aren't moved or deleted.
+  left off. seogo keeps the list, finds photos by persona or scene, and picks one at random. Your files aren't moved or deleted.
+- **Somebody new, with pictures**: say "make me somebody new". Your agent draws three candidates, you choose one and find a name together, and it adds the whole body, a few expressions and a scene, or takes pictures of your own. About five questions; stop and go on
+  whenever you like. Needs an agent that can run commands. [How](docs/config.md#somebody-new).
 - **Keep a photo or a video**: say "keep this photo" in a chat. seogo stores a smaller copy without the place it was taken,
   or a video as it is, with your description. The original stays where it is. Needs a place for new files in `seogo.toml`. [How](docs/config.md#keeping-a-photo).
 - **A new name, everywhere**: give a persona or a room another name, and it changes in the texts, folders, photos and memories

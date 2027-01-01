@@ -6,7 +6,7 @@
 
 use crate::config::Config;
 use crate::graph::Graph;
-use crate::{guide, persona, util};
+use crate::{convert, guide, persona, util};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -268,10 +268,15 @@ pub(crate) fn file(root: &Path, rel: &str) -> Option<PathBuf> {
 /// state folder of this PC. `face`: what of it is shown, when somebody chose that. None: there is none
 /// (no picture, broken, too large).
 pub(crate) fn small(root: &Path, rel: &str, face: Option<Square>) -> Option<PathBuf> {
+    small_in(root, rel, face, convert::SMALL_LIMIT)
+}
+
+/// The same with the time that it may take.
+pub(crate) fn small_in(root: &Path, rel: &str, face: Option<Square>, limit: Duration) -> Option<PathBuf> {
     let (p, now) = as_it_is(root, rel, face)?;
     let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
     let kept = dir.join(format!("{}.webp", named(rel, &now)));
-    made(&dir, kept, &p, || face)
+    made(&dir, kept, &p, limit, || face)
 }
 
 /// A picture and everything that makes its small one another one.
@@ -302,8 +307,8 @@ struct Want {
 }
 
 impl Want {
-    fn made(self, dir: &Path) -> Option<PathBuf> {
-        made(dir, self.kept, &self.source, || self.face.or_else(|| same_square(&self.source, self.plain.as_ref())))
+    fn made(self, dir: &Path, limit: Duration) -> Option<PathBuf> {
+        made(dir, self.kept, &self.source, limit, || self.face.or_else(|| same_square(&self.source, self.plain.as_ref())))
     }
 }
 
@@ -325,7 +330,7 @@ fn set(root: &Path, dir: &Path, rel: &str, face: Option<Square>, all: &[Expressi
 }
 
 /// The small picture of `p` at its place, made when it is not there.
-fn made(dir: &Path, kept: PathBuf, p: &Path, face: impl FnOnce() -> Option<Square>) -> Option<PathBuf> {
+fn made(dir: &Path, kept: PathBuf, p: &Path, limit: Duration, face: impl FnOnce() -> Option<Square>) -> Option<PathBuf> {
     let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Ok(m) = std::fs::metadata(&kept)
         && m.is_file()
@@ -343,7 +348,7 @@ fn made(dir: &Path, kept: PathBuf, p: &Path, face: impl FnOnce() -> Option<Squar
     }
     tidy(dir);
     let new = dir.join(format!("{}.new", util::ulid()));
-    let made = crate::convert::small(p, &new, SIDE, face(), MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
+    let made = convert::small(p, &new, SIDE, face(), MOST_FILE, limit).ok().and_then(|()| std::fs::read(&new).ok());
     let _ = std::fs::remove_file(&new);
     let b = made.unwrap_or_default();
     crate::txn::fault::run("faces_made");
@@ -481,6 +486,17 @@ impl Pictures {
     }
 }
 
+/// Make the small pictures of somebody new, before the first answer asks for them: one that is late there
+/// is left out for an hour ([`AGAIN`]).
+pub(crate) fn prepare(root: &Path, cfg: &Config, g: &Graph, n: &crate::graph::Node) {
+    let pictures = Pictures::new(root, cfg, g);
+    let (Some(rel), Ok(dir)) = (pictures.of(n), crate::txn::local_folder(root, &["faces"], true)) else { return };
+    let all = expressions(cfg, g).remove(&(n.ty.clone(), n.id.clone())).unwrap_or_default();
+    for (_, w) in set(root, &dir, &rel, pictures.square(&rel), &all).into_iter().flatten() {
+        let _ = w.made(&dir, convert::SMALL_PATIENT);
+    }
+}
+
 /// What the card says about the faces of the speakers. None: nobody of them has one.
 /// A picture that cannot be made is left out; it never fails the text.
 /// `brief`: the conversation has the room, and with it the longer words.
@@ -503,7 +519,7 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], bri
     while !wanted.is_empty() {
         let some: Vec<_> = wanted.drain(..wanted.len().min(AT_ONCE)).collect();
         let made: Vec<_> = std::thread::scope(|s| {
-            let all: Vec<_> = some.into_iter().map(|(i, name, w)| (i, name, s.spawn(|| w.made(&dir)))).collect();
+            let all: Vec<_> = some.into_iter().map(|(i, name, w)| (i, name, s.spawn(|| w.made(&dir, convert::SMALL_LIMIT)))).collect();
             all.into_iter().filter_map(|(i, name, t)| Some((i, name, t.join().ok().flatten()?))).collect()
         });
         for (i, expression, p) in made {

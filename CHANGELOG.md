@@ -4,6 +4,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+- **"Make me somebody new."** Say that in a chat, and your agent leads you there in about five questions: what they should look like, which of three drawings it should be, a name that fits the face, and one last yes to everything. It draws the whole body, three expressions and a scene as well, or takes pictures of your own. Skip what you don't want, ask for
+  changes at any point, and stop and go on another day. Nothing is in your folder before that last yes ([more](docs/config.md#somebody-new)).
 - **An agent can draw a persona.** One that can write SVG draws somebody whom you made up when you ask for it: seogo makes a webp of it, which chats and the panel show, and keeps the SVG beside it for later changes. The agent looks at the picture before you see it. A script, text, a picture or an address in an SVG is refused,
   with its place ([more](docs/config.md#pictures-from-an-svg)).
 - **A persona answers with a face that fits.** Somebody with a portrait can have expressions, such as smile, thinking and surprise. The room card names them, and whoever answers takes one when the mood is clear, otherwise the plain face. For a persona that an agent drew, only the eyes, brows and mouth change. They are on for whoever has some;

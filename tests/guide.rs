@@ -124,7 +124,7 @@ fn the_texts_name_commands_that_exist() {
         let o = common::seogo().args(args).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
     };
-    let code = regex::Regex::new("`seogo (pack [a-z]+|[a-z]+)([^`]*)`").unwrap();
+    let code = regex::Regex::new("`seogo ((?:pack|newface) [a-z]+|[a-z]+)([^`]*)`").unwrap();
     let option = regex::Regex::new("--[a-z][a-z-]*").unwrap();
     let mut seen = BTreeSet::new();
     for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
@@ -352,12 +352,16 @@ fn no_text_names_the_first_person() {
     }
 }
 
+/// This one is read again at each step, so it is short. It sets nothing up, asks for a last yes itself, and the
+/// commands it names write nothing into the folder before that.
+const STEPS_OF_ITS_OWN: &str = "newface";
+
 /// The rules that keep a setup in a chat safe are in every text.
 #[test]
 fn every_text_begins_with_the_rules() {
     let fx = common::fixture();
     for lang in guide::languages() {
-        for topic in guide::TOPICS.iter().map(|t| Some(*t)).chain([None]) {
+        for topic in guide::TOPICS.iter().filter(|t| **t != STEPS_OF_ITS_OWN).map(|t| Some(*t)).chain([None]) {
             let text = guide(&fx.ws, topic, Some(lang)).unwrap();
             for part in ["`seogo token`", "`seogo setup --apply --plan <", "`--yes`"] {
                 assert!(text.contains(part), "{lang} {topic:?} {part}: {text}");
@@ -664,7 +668,7 @@ fn pictures_of_real_people_and_minors() {
         let ws = with_pictures(&root, lang);
         let text = guide(&ws, Some("photos"), Some(lang)).unwrap();
         assert!(text.contains(real) && text.contains(minor), "{text}");
-        assert!(text.len() < 9500, "{lang}: {} bytes", text.len());
+        assert!(text.len() < 9600, "{lang}: {} bytes", text.len());
     }
 }
 
@@ -675,7 +679,7 @@ fn an_exact_request_is_not_a_yes_yet() {
     common::isolate_state();
     let fx = common::fixture();
     let (en, ko) = ("also when the request is exact", "\u{bd80}\u{d0c1}\u{c774} \u{ad6c}\u{ccb4}\u{c801}\u{c774}\u{c5b4}\u{b3c4}");
-    for topic in guide::TOPICS {
+    for topic in guide::TOPICS.iter().filter(|t| **t != STEPS_OF_ITS_OWN) {
         assert!(guide(&fx.ws, Some(topic), Some("en")).unwrap().contains(en) && guide(&fx.ws, Some(topic), Some("ko")).unwrap().contains(ko), "{topic}");
     }
     let world = guide(&fx.ws, Some("world"), Some("en")).unwrap();
