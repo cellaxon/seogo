@@ -120,9 +120,43 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
 `seogo setup --weekly on` makes an automation that says in the Home Chat what somebody should look at, Mondays at 9:00 (`--weekly-at "fri 18:00"` for another time). It has a precheck: in a week with nothing no agent is started.
 `--weekly off` removes it ([what it looks at](scheduling.md#once-a-week-what-somebody-should-look-at)).
 
+## Several computers
+
+**Recommended: your bot stays on one computer, with its folder and seogo, and can start work on the others.** You connect them with [Orca's remote connection](https://orca.dev/docs/remote-servers) (Remote Orca Servers).
+Computers that each have a folder of their own, with a repository of its own, are fine as they are.
+
+Why one computer:
+
+- **One server writes.** There is nothing to merge between computers, there are no conflicts between them, and nobody waits for the next sync.
+- **Everything is there.** [Private memories](../config.md#private-memory) are never in git, so a second copy of the folder doesn't have them.
+- **The bot stays whole.** Its chats, items and automations are kept by Orca, not in the repository, so they don't travel with it.
+
+How:
+
+1. Set up the bot and the folder on one computer, as in [Start in Orca](../../README.md#start-in-orca).
+2. All computers need the Orca desktop app and a private way to each other: [Tailscale](https://tailscale.com), which Orca recommends, or the same network.
+3. **So that the bot can hand out work:** make an access link in Orca on the other computer, and add it as a server on the computer with the bot ([the steps](https://orca.dev/docs/remote-servers#recommended-desktop-app--tailscale)).
+   Then ask the bot to start the work there ([how agents do that](https://orca.dev/docs/cli/orchestration#federated-workers-optional)).
+4. **If you also want to control the bot's computer from the other one**, connect the other way too: a second link, made on the computer with the bot and added on the other.
+
+An agent on the other computer needs the project it works on, as a clone of its own that is added to Orca there, and its agent program installed and signed in there.
+It needs neither the folder of the bot nor seogo nor a bot: the bot tells it what it has to know.
+
+What to know:
+
+- **An access link is like a password.** Whoever connects with it can use the files and terminals of the computer that made it; connected both ways, each computer can use those of the other.
+  Connect only computers of your own, and never open the port of Orca to the internet.
+- **The computer with the bot must be on, awake and online, with Orca running**, and so must the other one while an agent works there. On Windows, keep the Orca app open.
+- **Nothing to open for seogo.** Its server listens on 127.0.0.1 only, and the bot reaches it because it runs on the same computer. An agent on another computer doesn't reach the tools by that address.
+- **It is beta**, says Orca. Its docs don't say outright that you can go on with each chat of the bot from the other computer, so try that first.
+- **One computer is one copy.** Make [backups](../config.md#backups).
+
+**When no computer can stay on, or you must work offline**, give each computer a copy of the repository instead: `seogo sync` brings the copies together, and the server can
+[fetch what the others pushed](../config.md#receiving-from-other-pcs) by itself. Each computer then has a bot and chats of its own.
+
 ## Limits and fallbacks
 
-* The panel of personas needs Orca on the same computer; it isn't for a paired host.
+* The panel of personas needs Orca on the same computer as the folder and seogo; it isn't for a paired host. With [several computers](#several-computers), use it on the one with the bot.
 * No hook at the start of a chat: if it forgets to call `context_bundle`, it reads files the old way;
   the room rule makes the call the first step.
 * Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the
