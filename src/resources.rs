@@ -15,7 +15,7 @@ use crate::write::{self, Opts};
 use crate::{accept, bundle, catalog, media, parts, pictures};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -121,6 +121,45 @@ pub(crate) fn check_expression(kind: &ResourceKind, values: &Map<String, Value>)
     }
 }
 
+/// A card names so many expressions of one person, and no more come into use: one that is there would
+/// go out of it without a word. `new`: the places ([`ResourceKind::place`]) of those that come, `but`:
+/// files that leave theirs.
+fn room_for(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind, (ty, owner): (&str, &str), new: BTreeSet<String>, but: &[String]) -> Result<(), String> {
+    if kind.single || !kind.one_each() {
+        return Ok(());
+    }
+    let most = crate::faces::MOST_EXPRESSIONS;
+    let of = |n: &Node| n.get_str("status") == "active" && n.get_str("kind") == kind.name && n.get_str("owner") == owner && n.get_str("owner_type") == ty;
+    let (mut before, mut after) = (BTreeSet::new(), new);
+    for (_, n) in s.graph.of_type(&rc.node_type).filter(|(_, n)| of(n)) {
+        let Some(place) = kind.place(&n.fields) else { continue };
+        if !but.contains(&n.id) {
+            after.insert(place.clone());
+        }
+        before.insert(place);
+    }
+    if after.len() <= most || after.len() <= before.len() {
+        return Ok(());
+    }
+    let names = before.iter().cloned().collect::<Vec<_>>().join(", ");
+    Err(format!(
+        "{owner} has {} expressions, and answers use at most {most}: {names}. Take one out first (resource_delete), or use the name of one of them",
+        before.len()
+    ))
+}
+
+/// The same for one new file.
+pub(crate) fn room_for_one(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind, owner: &Node, fields: &Map<String, Value>) -> Result<(), String> {
+    room_for(s, rc, kind, (&owner.ty, &owner.id), kind.place(fields).into_iter().collect(), &[])
+}
+
+/// A value of `fields` as the registry has it: the name of an expression in one form, whatever
+/// computer it was typed on.
+pub(crate) fn as_kept(key: &str, v: &Value) -> Value {
+    let name = v.as_str().filter(|_| key == ResourceKind::EXPRESSION).and_then(|n| crate::faces::expression(n).ok());
+    name.map_or_else(|| v.clone(), Value::String)
+}
+
 /// A file that the owner has or had with this content, of a kind with one file at a time.
 pub(crate) fn same_content<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, owner: &Node, hash: &str) -> Option<&'s Node> {
     let of = |n: &&Node| {
@@ -159,7 +198,7 @@ pub(crate) fn register_event(
 ) -> String {
     let mut ev = json!({"date": date, "recorded": recorded, "op": "register", "id": id, "owner": owner, "owner_type": owner_type, "kind": kind.name, "path": file.rel, "sha256": file.hash, "bytes": file.bytes, "mime": write::mime(file.rel), "description": description, "mode": kind.mode});
     for (k, v) in fields {
-        ev[k] = v.clone();
+        ev[k] = as_kept(k, v);
     }
     for (k, v) in more {
         ev[k] = (*v).clone();
@@ -237,7 +276,7 @@ pub(crate) fn to_change<'s>(s: &'s Snapshot, rc: &ResourcesConfig, c: &Change) -
         return Err(format!("status {other:?}: only \"active\" can be set (it brings an archived file back); resource_delete archives"));
     }
     let mut seen = HashSet::new();
-    let mut one = HashSet::new();
+    let mut one: BTreeMap<_, BTreeSet<String>> = BTreeMap::new();
     let mut out = Vec::new();
     for id in c.ids.iter().filter(|id| seen.insert(id.as_str())) {
         let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
@@ -255,12 +294,17 @@ pub(crate) fn to_change<'s>(s: &'s Snapshot, rc: &ResourcesConfig, c: &Change) -
             }
             // (only those that are in use afterwards)
             if let Some(place) = place_after(k, n, c)
-                && !one.insert((k.name.clone(), n.get_str("owner_type"), n.get_str("owner"), place))
+                && !one.entry((k.name.clone(), n.get_str("owner_type"), n.get_str("owner"))).or_default().insert(place)
             {
                 return Err(format!("{}: an owner has one of them{}, so choose one id", k.name, if k.single { "" } else { " for each expression" }));
             }
         }
         out.push(n);
+    }
+    for ((kind, ty, owner), new) in one {
+        if let Some(k) = rc.kinds.iter().find(|k| k.name == kind) {
+            room_for(s, rc, k, (&ty, &owner), new, c.ids)?;
+        }
     }
     Ok(out)
 }

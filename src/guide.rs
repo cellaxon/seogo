@@ -731,8 +731,10 @@ fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
                 marks.iter().any(|m| text.contains(m)).then(|| say(l, &format!("faces.{what}{}", if on { "on" } else { "off" }), &[]))
             };
             let faces = about([crate::faces::MARK, crate::faces::OFF], crate::faces::wanted("", &text), "");
+            // (without faces there are none, whatever is said of them)
+            let none = text.contains(crate::faces::OFF);
             let expressions = about([crate::faces::EXPRESSIONS, crate::faces::NO_EXPRESSIONS], crate::faces::expressions_wanted("", &text), "expressions-");
-            let says: Vec<String> = faces.into_iter().chain(expressions).collect();
+            let says: Vec<String> = faces.into_iter().chain(expressions.filter(|_| !none)).collect();
             (!says.is_empty()).then(|| format!("{}: {}", persona::names(g, &[i]), says.join(", ")))
         })
         .collect();
@@ -740,10 +742,11 @@ fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
     let has = |n: &crate::graph::Node| pictures.of(n).is_some_and(|rel| crate::faces::file(&ws.root, &rel).is_some());
     let with = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && has(n)).count();
     let of_all = crate::faces::expressions(cfg, g);
-    let some = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && of_all.contains_key(&(n.ty.clone(), n.id.clone()))).count();
+    let some = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && has(n) && of_all.contains_key(&(n.ty.clone(), n.id.clone()))).count();
     let expressions = match with_mark(crate::faces::NO_EXPRESSIONS) {
         Some(id) => say(l, "faces.expressions-rule", &[("name", id)]),
-        None => say(l, "faces.expressions-on", &[]),
+        None if on => say(l, "faces.expressions-on", &[]),
+        None => say(l, "faces.expressions-where", &[]),
     };
     let tool = cfg.write.enabled && cfg.write.docs.get(&room.name).is_some_and(|d| !d.is_empty());
     let of_room = if tool {

@@ -1,6 +1,6 @@
 //! In-memory graph built from workspace files according to the config.
 
-use crate::config::{CheckDef, Config, EventsDef, IdRule, RelationDef, SourceDef, TableRelation, TypeDef};
+use crate::config::{CheckDef, Config, EventsDef, IdRule, RelationDef, ResourceKind, SourceDef, TableRelation, TypeDef};
 use crate::filter::Filter;
 use crate::inputs::read_page;
 use crate::memory::MemoryItem;
@@ -429,6 +429,7 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
     lines.sort_by(|a, b| (later(&a.3), &a.0, &a.1, a.2).cmp(&(later(&b.3), &b.0, &b.1, b.2)));
     // when each became active, for the kinds an owner has one of
     let mut active: HashMap<String, (String, String)> = HashMap::new();
+    let of_expressions = |kind: &str| r.kinds.iter().any(|k| k.name == kind && !k.single && k.one_each());
     for (date, recorded, n, mut o) in lines {
         o.remove("recorded");
         let o = &o;
@@ -455,7 +456,11 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
                 map.insert(id, f);
             }
             "update" | "archive" | "purge" => {
-                if o.get("status").and_then(Value::as_str) == Some("active") {
+                // (another name for an expression is a choice too)
+                let named = || {
+                    o.contains_key(ResourceKind::EXPRESSION) && map.get(&id).is_some_and(|f| of_expressions(&f.get("kind").map(value_str).unwrap_or_default()))
+                };
+                if o.get("status").and_then(Value::as_str) == Some("active") || (op == "update" && named()) {
                     active.insert(id.clone(), (date, recorded));
                 }
                 let Some(f) = map.get_mut(&id) else { lost!(format!("{}:{}: unknown resource {id}", r.registry, n + 1)) };
@@ -519,6 +524,13 @@ fn one_of_each(r: &crate::config::ResourcesConfig, map: &mut HashMap<String, Map
             ));
         }
         expressions |= !kind.single && of.values().any(|ids| ids.len() > 1);
+        // (each place of an owner; registering keeps to it, two computers or an older seogo may not)
+        let mut places: std::collections::BTreeMap<&str, usize> = Default::default();
+        of.keys().for_each(|(_, owner, _)| *places.entry(owner).or_default() += 1);
+        for (owner, n) in places.into_iter().filter(|(_, n)| *n > crate::faces::MOST_EXPRESSIONS) {
+            let most = crate::faces::MOST_EXPRESSIONS;
+            g.warnings.push(format!("{}: {owner} has {n} expressions, and answers use the first {most} by name. `resource_delete` takes one out", r.registry));
+        }
         for mut ids in of.into_values().filter(|ids| ids.len() > 1) {
             ids.sort_by_key(|id| (active.get(id), id.clone()));
             let last = ids.pop().unwrap_or_default();
