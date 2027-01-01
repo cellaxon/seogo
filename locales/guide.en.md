@@ -83,7 +83,7 @@ Nothing is missing. Ask what the user wants to do.
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
-- `other-pc`: use the workspace on another computer
+- `other-pc`: use another computer too, for work there or with a copy of this folder
 - `pack`: take in or give away a world with its people, and make a backup or bring one back (`seogo pack`, `seogo backup`, `seogo restore`)
 <!-- check -->
 ## Correct errors
@@ -298,7 +298,18 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 - Private memories: `seogo restore <file of the private ones>` in the folder. Never say what is in them.
 - When it says that this computer did not make the backup, tell the user before anything else: it has rules and settings, and those of a stranger should not be used.
 <!-- other-pc -->
-## Use the workspace on another computer
+## Use another computer too
+
+When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there?
+
+**For work there, with a bot in Orca, recommend this first:** the bot, this folder and seogo stay on this computer. The other one is connected with Orca's remote connection, and the bot starts work there. Nothing has to be merged. The steps: https://github.com/cellaxon/seogo/blob/main/docs/clients/orca.md#several-computers
+
+- Say the limits in one sentence: this computer has to be on and awake, the access link is like a password, and only computers of the user's own should be connected.
+- Connect nothing yourself: the user makes the link and adds it.
+
+A folder of its own on the other computer, with a repository of its own, is fine too.
+
+**A copy of this folder there** is for a user of another program than Orca, when no computer can stay on, when work must go on offline, or when the user wants a copy:
 
 1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
 2. On the other computer the user installs seogo, clones the repository and runs `seogo init <folder>` in a terminal: it checks the folder and sets up that computer.

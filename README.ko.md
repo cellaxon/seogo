@@ -297,7 +297,7 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
   백업은 나만 보관합니다. [꾸러미](docs/config.md#a-pack-of-somebody-else), [백업](docs/config.md#backups).
 - **얼굴을 눌러 부르기**: Orca에서는 폴더의 인물들을 오른쪽 옆 패널에 둘 수 있습니다. 얼굴을 누르면 고른 방의 채팅에서
   그 인물을 부릅니다. [방법](docs/clients/orca.md#the-people-beside-the-chats).
-- **여러 PC에서 쓰기**: 봇은 폴더, seogo와 함께 PC 한 대에 두고, 다른 PC의 일은 봇이 Orca의 원격 연결로 시키게 하세요.
+- **여러 PC에서 쓰기**: 봇은 폴더, seogo와 함께 PC 한 대에만 두고, 다른 PC는 Orca의 원격 연결로 이어 봇이 그곳에 일을 시키게 하세요.
   그러면 합칠 것이 없습니다. [방법](docs/clients/orca.md#several-computers). 늘 켜 둘 PC가 없거나 오프라인에서 일해야 하면 PC마다 저장소 사본을
   둘 수 있습니다. `seogo sync`로 합치거나, [직접 켜 두면](docs/config.md#receiving-from-other-pcs) 다른 PC가 올린 것을 서버가 받아 옵니다.
 - **검색과 관계**: 전문 검색, 별칭, `node_related` 탐색, 구조화된 필터.
