@@ -8,7 +8,7 @@ use crate::config::{CaseDef, Config, RelationDef, ResourceKind, SourceDef, TypeD
 use crate::graph::Graph;
 use crate::places::{self, Place};
 use crate::store::Workspace;
-use crate::{persona, resources, setup, tools, util};
+use crate::{connect, persona, resources, setup, tools, util};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -41,6 +41,9 @@ pub const TOPICS: &[&str] = &[
     "other-pc",
 ];
 
+/// Steps of `other-pc`, which names them when they are needed. They are no topics of their own in any list.
+pub const STEPS: &[&str] = &["other-pc-look", "other-pc-connect", "other-pc-work", "other-pc-copy"];
+
 /// Longest text of the workspace (an error) shown, in characters.
 const MAX_CHARS: usize = 300;
 
@@ -64,7 +67,12 @@ fn name(line: &str) -> Option<&str> {
 
 /// One part with its values filled in.
 fn say(language: &str, part: &str, values: &[(&str, &str)]) -> String {
-    let lines: Vec<&str> = text(language).lines().skip_while(|l| name(l) != Some(part)).skip(1).take_while(|l| name(l).is_none()).collect();
+    fill(text(language), part, values)
+}
+
+/// The same from any text with parts.
+fn fill(text: &str, part: &str, values: &[(&str, &str)]) -> String {
+    let lines: Vec<&str> = text.lines().skip_while(|l| name(l) != Some(part)).skip(1).take_while(|l| name(l).is_none()).collect();
     util::render_template(lines.join("\n").trim(), |k| values.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 }
 
@@ -77,7 +85,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     let Some(topic) = topic else {
         return Ok(format!("{start}\n\n{}\n\n{}\n", overview(ws, l)?, say(l, "topics", &[])));
     };
-    if !TOPICS.contains(&topic) {
+    if !TOPICS.contains(&topic) && !STEPS.contains(&topic) {
         return Err(format!("unknown topic {topic:?}; there are {}", TOPICS.join(", ")));
     }
     let body = match topic {
@@ -104,11 +112,44 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "keeper" => keeper(ws, l)?,
         "photos" => photos(ws, l)?,
         "faces" => faces(ws, l)?,
+        "other-pc" => other_pc(ws, l),
+        "other-pc-look" | "other-pc-connect" | "other-pc-work" => {
+            let all = connect::adapters();
+            let a = connected(ws, &all).or(all.first()).ok_or("no program reaches other computers")?;
+            on_computers(a, l, topic.trim_start_matches("other-pc-"))
+        }
         "care" => say(l, "care", &[("version", crate::util::version())]),
         t => say(l, t, &[]),
     };
     let room = if with_room(&*ws.config()?, topic) { format!("\n\n{}", say(l, "with-room", &[])) } else { String::new() };
     Ok(format!("{start}\n\n{body}{room}\n"))
+}
+
+/// The program of this computer that a bot of this folder runs in, as `seogo setup` wrote it down.
+fn connected<'a>(ws: &Workspace, all: &'a [connect::Adapter]) -> Option<&'a connect::Adapter> {
+    let connections = connect::record(&ws.root).ok()??.connections;
+    all.iter().find(|a| connections.iter().any(|c| c.client == a.client))
+}
+
+/// A part of what that program says about work on other computers.
+fn on_computers(a: &connect::Adapter, l: &str, part: &str) -> String {
+    let (text, command) = a.computers(l);
+    let rules = fill(text, "rules", &[]);
+    fill(text, part, &[("command", command), ("rules", &rules)])
+}
+
+/// Another computer. Which ones are connected only the agent can look up: the server starts no
+/// programs, and the answer has addresses. So seogo gives the way to look, and each step on its own.
+fn other_pc(ws: &Workspace, l: &str) -> String {
+    let all = connect::adapters();
+    let (work, copy) = match connected(ws, &all) {
+        Some(a) => (on_computers(a, l, "look"), say(l, "other-pc.copy", &[])),
+        None => {
+            let clients = all.iter().map(|a| a.title.as_str()).collect::<Vec<_>>().join(", ");
+            (say(l, "other-pc.none", &[("clients", &clients)]), say(l, "other-pc-copy", &[]))
+        }
+    };
+    say(l, "other-pc", &[("work", &work), ("copy", &copy)])
 }
 
 /// What a shell takes for `seogo` while it does not find that name: the PATH of an installation is
@@ -579,6 +620,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     } else {
         String::new()
     };
+    let computers = connected(ws, &connect::adapters()).map(|a| format!(" {}", on_computers(a, l, "offer"))).unwrap_or_default();
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };
@@ -600,6 +642,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         ("steps", &steps),
         ("samples", &samples(l)?),
         ("pictures", &pictures),
+        ("computers", &computers),
     ];
     Ok(say(l, "interview", &values))
 }

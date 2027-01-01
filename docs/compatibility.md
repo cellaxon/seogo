@@ -153,6 +153,8 @@ Added in 0.6.3: nothing. No setting, no command and no format is new, and 0.6.2 
 Added in 0.6.4: `--compact-hook` for `seogo setup`, the command `seogo hook claude`, `have=[]` for `context_bundle`, and `<folder>-<hash>.compact-hook-off.txt` beside the record of the connections (per computer, outside the workspace; 0.6.3 passes over it).
 No setting and no format is new, and 0.6.3 reads every folder.
 
+Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
