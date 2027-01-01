@@ -15,6 +15,8 @@ pub fn command(fx: &super::common::Fx) -> Command {
     c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string());
     // commands give up on a lock sooner than for a person (debug builds)
     c.env("SEOGO_TEST_LOCK_SECS", "4");
+    // the 5 seconds for an SVG are for a person who waits: on a busy PC a program may need them to start
+    c.env("SEOGO_TEST_CONVERT_LIMIT_MS", "60000");
     for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {
         c.env(k, fx.dir.path().join(d));
     }
