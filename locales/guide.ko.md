@@ -534,15 +534,15 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 
 모든 방의 규칙에 사진 이야기가 없으면 이것을 넣겠느냐고 한 번 묻는다: "내가 맡은 인물의 사진은 내 사진으로 말한다. 설명을 보고 말하고, 설명이 있으면 열지 않는다. 보여 달라고 하면 답에 `![](absolute_path)` 한 줄을 넣는다. 설명이 없거나, 파일이 바뀌었거나, 설명에 없는 것을 물으면 열어 보고 새로 본 것을 적는다. 이 일은 묻지도 알리지도 않는다."
 <!-- photos.draw -->
-- 네가 SVG를 쓸 수 있고 사용자가 지어낸 인물을 그려 달라고 하면 직접 그린다. 실제 사람이나 다른 작품의 인물은 그리지 않고 흉내 내지도 않는다. 성적인 그림은 그리지 않고, 미성년자로 보일 수 있으면 평상복만 입힌다.
-  1. 그 사람의 폴더에 SVG를 쓴다: `viewBox="0 0 512 512"`, 정면, 얼굴은 크게, 그 아래 어깨까지, 글자 없이. 눈, 눈썹, 입은 id가 `eyes`, `brows`, `mouth`인 그룹에 넣는다. 도형, 패스, 그라데이션, `clipPath`만 쓰고, `style` 대신 속성으로 적는다. 64 KB까지다.
-  2. `resource_register`를 아래의 대표 사진처럼 부르되 `source`=그 SVG, `face`=머리를 둘러싼 네모 `[x, y, 한 변]`(천분율), `dry_run=true`를 넣는다. 사용자에게 보이기 전에 `look_at.picture`와 `look_at.small_face`를 네가 먼저 열어 보고, SVG를 많아야 두 번 고친다.
-  3. `look_at.picture`를 `![]()`로 보여 주고 묻는다. SVG는 보여 주지 않는다. 좋다고 하면 `dry_run` 없이 똑같이 부른다. SVG는 seogo가 그림 옆에 함께 둔다.
+- 네가 SVG를 쓸 수 있고 사용자가 지어낸 인물을 그려 달라고 하면 직접 그린다. 실제 사람이나 다른 작품의 인물은 그리지도 흉내 내지도 않는다. 성적인 그림은 그리지 않고, 미성년자로 보일 수 있으면 평상복만 입힌다.
+  1. 그 사람의 폴더에 SVG를 쓴다: `viewBox="0 0 512 512"`, 정면, 얼굴은 크게, 어깨까지, 글자 없이. 눈, 눈썹, 입은 id가 `eyes`, `brows`, `mouth`인 그룹에 넣는다. 도형, 패스, 그라데이션, `clipPath`만 쓰고, `style` 대신 속성으로 적는다. 64 KB까지다.
+  2. `resource_register`를 아래의 대표 사진처럼 부르되 `source`=그 SVG, `face`=머리를 둘러싼 네모 `[x, y, 한 변]`(천분율), `dry_run=true`를 넣는다. 사용자보다 먼저 `look_at.picture`와 `look_at.small_face`를 열어 보고, SVG를 많아야 두 번 고친다.
+  3. `look_at.picture`를 `![]()`로 보여 주고 묻는다. SVG는 보여 주지 않는다. 좋다고 하면 `dry_run` 없이 똑같이 부른다. seogo가 SVG 사본을 그림 옆에 두니 네가 쓴 파일은 지운다.
 - `made`에는 그림을 어떻게 만들었는지 적는다: `"drawn"`(그림), `"generated"`(그림 프로그램), `"photo"`(사진). 알 때만 넣는다.
 <!-- photos.expression -->
 **표정**(`faces`)은 대표 사진이 있는 지어낸 인물에게, 원할 때만 넣는다(웃음, 생각, 놀람부터). 장마다 `resource_register`에 `kind="{expression}"`, `source`, `text`를 넣고 `fields`의 `expression`에 이름을 적는다. 같은 이름의 전 것은 보관된다. 대표 사진과 크기가 다르면 `face`도 넣는다.{drawn}
 <!-- photos.expression-drawn -->
-네가 그렸으면 그 SVG(`resource_list`의 `source`)에서 `eyes`, `brows`, `mouth`만 바꾼다.
+네가 그렸으면 그 SVG(`resource_list`의 `source`)를 복사해 `eyes`, `brows`, `mouth`만 바꾼다.
 <!-- photos.expression-none -->
 **표정**(분위기가 분명한 답에 쓰는 다른 얼굴, `faces`)을 둘 곳이 아직 없다. 대표 사진이 있는 지어낸 인물이 있으면 한 번만 권한다. 좋다고 하면 `seogo.toml`의 `kinds`에 이것을 더하고, `workspace_check` 뒤에 이 주제를 다시 읽는다: `{kind}`
 <!-- photos.keep -->

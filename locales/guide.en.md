@@ -537,12 +537,12 @@ When the rules that every room gets say nothing of pictures, offer one time to a
 - You can write SVG, and the user wants you to draw somebody made up: draw them yourself. Nobody real and nobody out of another work, also not "in the style of"; nothing sexual, and everyday clothes for whoever may look like a minor.
   1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB.
   2. `resource_register` as for the portrait below, with `source` = the SVG, `face` = the square around the head as `[x, y, side]` in thousandths, and `dry_run=true`. Open `look_at.picture` and `look_at.small_face` before the user sees anything, and correct the SVG, twice at most.
-  3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps the SVG beside the picture.
+  3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps its own copy of the SVG beside the picture, so delete the file you wrote, also that of an expression.
 - `made` says how a picture was made: `"drawn"`, `"generated"` by a picture program, or `"photo"`. Give it when you know it.
 <!-- photos.expression -->
 **Expressions**, other faces for answers (`faces`), are for somebody made up with a portrait, and only when the user wants them; begin with smile, thinking and surprise. For each one `resource_register` with `kind="{expression}"`, `source`, `text`, and its name as `expression` in `fields` (the user's language; letters, digits, `-`, up to 24). A new one of the same name archives the old one. One of another size than the portrait needs its own `face`.{drawn}
 <!-- photos.expression-drawn -->
-When you drew them, copy the SVG (`source` in `resource_list`), change only `eyes`, `brows` and `mouth`, and look first with `dry_run=true`.
+When you drew them, copy the SVG (`source` in `resource_list`; that file itself stays as it is), change only `eyes`, `brows` and `mouth`, and look first with `dry_run=true`.
 <!-- photos.expression-none -->
 **Expressions**, other faces for answers with a clear mood (`faces`), have no place here yet. Offer them once when somebody made up has a portrait. After a yes add this to `kinds` in `seogo.toml`, then `workspace_check` and this topic again: `{kind}`
 <!-- photos.keep -->

@@ -406,7 +406,6 @@ mod tests {
         assert!(refused(&long(MOST_BYTES + 1)).contains("65537 bytes, and at most 65536"));
     }
 
-    /// What points to itself has no end in a program that follows it.
     #[test]
     fn the_same_svg_gives_the_same_pixels() {
         let text = svg("<path d=\"M3 60C9 1 50 2 61 59Z\" fill=\"#a97c55\" stroke=\"#333\" stroke-width=\"1.3\" opacity=\".7\"/>");
