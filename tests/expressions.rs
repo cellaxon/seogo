@@ -236,6 +236,12 @@ fn the_card_names_them_and_their_files_are_there() {
         assert_eq!(names, ["surprise", "thinking", SMILE]);
         assert!(names.iter().all(|n| of(&plain, n).is_file()));
     }
+    // a portrait that cannot be read: nobody makes the small ones of the expressions then
+    let small = || std::fs::read_dir(ws.root.join(".seogo/local/faces")).unwrap().flatten().filter(|f| f.metadata().unwrap().len() > 0).count();
+    let (was, face) = (small(), std::fs::read_dir(ws.root.join("people/0001-guide/portrait")).unwrap().flatten().map(|f| f.path()));
+    let face = face.into_iter().find(|p| p.extension().is_some_and(|e| e == "webp")).unwrap();
+    std::fs::write(face, b"RIFF\0\0\0\0WEBPbroken").unwrap();
+    assert!(!card(&ws).contains("![") && small() == was);
     // without a portrait there is nothing to choose from
     let all = std::fs::read_dir(ws.root.join("people/0001-guide/portrait")).unwrap().flatten().map(|f| f.path());
     all.for_each(|p| std::fs::remove_file(p).unwrap());
@@ -294,14 +300,60 @@ fn two_of_one_name_by_an_older_seogo() {
     let told = tools::check(&ws).unwrap();
     assert_eq!(told["ok"], true, "{told}");
     let all = told.to_string();
-    for v in [&a, &c] {
-        assert!(all.contains(v["id"].as_str().unwrap()), "{told}");
-    }
-    assert!(!all.contains(b["id"].as_str().unwrap()) || all.contains("was chosen later"), "{told}");
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    assert!(all.contains(&format!("{} (expression; {} was chosen later)", id(&a), id(&b))), "{told}");
+    assert!(!all.contains(&format!("{} (expression", id(&b))) && all.contains(&id(&c)), "{told}");
     // a new one takes the place of both
     let v = add(&ws, "smile", "#345678");
     let gone: std::collections::BTreeSet<&str> = v["archived"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert_eq!(gone, [&a, &b].iter().map(|v| v["id"].as_str().unwrap()).collect());
+}
+
+/// Two computers: one gives an older picture the name of one that the other registered meanwhile.
+#[test]
+fn a_new_name_counts_from_when_it_was_given() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(d.path());
+    portrait(&ws, None);
+    let a = add(&ws, "joy", "#00ff00");
+    let b = add(&ws, "smile", "#00ffff");
+    change(&ws, &a["id"], json!({"expression": "smile"}), None).unwrap();
+    // (the line that only the first one could write, had it known)
+    let log = ws.root.join("resources.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let merged: String = text.lines().filter(|l| !l.contains("\"op\": \"archive\"")).map(|l| format!("{l}\n")).collect();
+    assert_ne!(merged, text);
+    std::fs::write(&log, merged).unwrap();
+    let told = tools::check(&Workspace::open(d.path(), None).unwrap()).unwrap().to_string();
+    let want = format!("{} (expression; {} was chosen later)", b["id"].as_str().unwrap(), a["id"].as_str().unwrap());
+    assert!(told.contains(&want), "{told}");
+}
+
+/// The card names twelve, so no thirteenth puts one of them out without a word.
+#[test]
+fn twelve_of_one_person() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(d.path());
+    let all: Vec<Value> = (10..22).map(|i| add(&ws, &format!("m{i}"), &format!("#0000{i}"))).collect();
+    let source = file(&ws, "more.svg", svg("#123456", 512));
+    let more = |name: &str| register(&ws, "expression", &source, json!({"expression": name}), None);
+    let e = more("angry").unwrap_err();
+    assert!(e.contains("12 expressions") && e.contains("resource_delete"), "{e}");
+    // another picture of one that is there is no new one
+    assert_eq!(more("M10").unwrap()["archived"], json!([all[0]["id"]]));
+    // nor does one come back as a thirteenth; in the place of another one it does
+    let e = change(&ws, &all[0]["id"], json!({"expression": "angry"}), Some("active")).unwrap_err();
+    assert!(e.contains("12 expressions"), "{e}");
+    change(&ws, &all[0]["id"], json!({"expression": "m11"}), Some("active")).unwrap();
+    change(&ws, &all[0]["id"], json!({"expression": "angry"}), None).unwrap();
+    let e = change(&ws, &all[1]["id"], json!({}), Some("active"));
+    assert!(e.is_err(), "angry has the place of m11: {e:?}");
+    // two computers can have more together: that is told
+    let log = ws.root.join("resources.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, text.lines().filter(|l| !l.contains("\"op\": \"archive\"")).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let told = tools::check(&Workspace::open(d.path(), None).unwrap()).unwrap();
+    assert!(told["ok"] == true && told.to_string().contains("0001 has 13 expressions, and answers use the first 12"), "{told}");
 }
 
 #[test]
@@ -331,6 +383,9 @@ fn off_and_on() {
     // without faces there are none, whatever is said of them
     write_text(&ws, "room", "01", "ROOM.md", |t| format!("{t}\n{YES}\n<!-- seogo:no-faces -->\n"));
     assert!(!card(&ws).contains("![") && !card(&ws).contains(".webp"), "{}", card(&ws));
+    assert!(text().contains("(01): without faces\n"), "{}", text());
+    write_text(&ws, "rule", "common", "RULE.md", |t| t.replace("<!-- seogo:faces -->", "<!-- seogo:no-faces -->"));
+    assert!(text().contains("- Expressions: with expressions, where there are faces"), "{}", text());
 }
 
 /// A picture that is deleted for good leaves no small one.
@@ -413,6 +468,15 @@ fn the_same_picture_under_another_name() {
     assert!(again("joy").contains(r#"status = "active" and fields = {"expression":"joy"} brings it back"#));
     change(&ws, &first["id"], json!({"expression": "joy"}), Some("active")).unwrap();
     assert_eq!(faces(&card(&ws)).1, ["joy", "smile"]);
+    // written in parts it is the same name, and it is kept whole
+    change(&ws, &first["id"], json!({"expression": SMILE_IN_PARTS}), None).unwrap();
+    assert!(again(SMILE).ends_with("is the expression of 0001 already"), "{}", again(SMILE));
+    let other = add(&ws, SMILE_IN_PARTS, "#aaaaaa");
+    let text = std::fs::read_to_string(ws.root.join("resources.jsonl")).unwrap();
+    assert!(text.contains(SMILE) && !text.contains(SMILE_IN_PARTS) && other["archived"] == json!([first["id"]]), "{other}");
+    // one that an older seogo took without a name
+    std::fs::write(ws.root.join("resources.jsonl"), text.replace("\"expression\": \"smile\"", "\"x\": 1")).unwrap();
+    assert!(again("joy").contains(r#"fields = {"expression":"joy"} brings it back"#), "{}", again("joy"));
 }
 
 #[test]
@@ -466,6 +530,24 @@ fn undo_rename_rest_and_backup() {
     pc.check("village");
 }
 
+/// One person out of a backup: what is missing comes back, but not in the place of a newer one.
+#[test]
+fn back_for_one_person() {
+    let pc = village();
+    assert_eq!(pc.run(&["--workspace", "village", "backup", "--to", "../b.zip"]).unwrap()["ok"], true);
+    let text = pc.text("resources.jsonl");
+    let without: String = text.lines().filter(|l| !l.contains("\"expression\": ")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(pc.at("w/village/resources.jsonl"), without).unwrap();
+    std::fs::write(pc.at("w/village/x.svg"), svg("#aaaaaa", 512)).unwrap();
+    let args = json!({"id": "0002", "kind": "expression", "source": "x.svg", "text": "Sora thinks", "fields": {"expression": "Thinking"}});
+    let new = home(&pc, "village", "resource_register", args)["id"].clone();
+    let v = done(&pc, "village", &["restore", "../b.zip", "--people", "Sora"]);
+    assert!(v.to_string().contains("1 registered file(s) of 0002 stay out"), "{v}");
+    assert_eq!(named(&pc, "village", "0002"), ["Thinking", SMILE]);
+    assert!(pc.text("resources.jsonl").contains(new.as_str().unwrap()));
+    pc.check("village");
+}
+
 #[test]
 fn out_in_a_pack_and_in_again() {
     let pc = village();
@@ -497,4 +579,19 @@ fn out_in_a_pack_and_in_again() {
         let file = format!("people/sora/expression-{n}.png");
         assert_eq!(told.contains(&format!("\"{file}\"")), out, "{file}: {told}");
     }
+
+    // what is refused stays so when it is left out for another reason too
+    let told = |p: Pack| {
+        std::fs::write(pc.at("hand.zip"), p.zip()).unwrap();
+        pc.run(&["pack", "check", "../hand.zip"]).unwrap()
+    };
+    let v = told(Pack::good().list(&entry(1, "")).with("people/sora/expression-1.png", b"MZ no picture".to_vec()));
+    assert!(v["ok"] == false && v.to_string().contains("other_content"), "{v}");
+    let twice = Pack::good().list(&entry(1, "expression = \"smile\"\n"));
+    let v = told(twice.with("people/sora/expression-1.png", px.clone()).with("people/sora/expression-1.webp", px.clone()));
+    assert!(v["ok"] == false && v.to_string().contains("key_twice"), "{v}");
+    // a damaged one does not put out the good one of the same name
+    let both = Pack::good().list(&[entry(1, "expression = \"smile\"\n"), entry(2, "expression = \"smile\"\n")].concat());
+    let v = told(both.with("people/sora/expression-1.png", px[..40].to_vec()).with("people/sora/expression-2.png", px.clone())).to_string();
+    assert!(v.contains("\"people/sora/expression-1.png\"") && !v.contains("\"people/sora/expression-2.png\""), "{v}");
 }

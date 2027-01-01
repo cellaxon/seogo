@@ -565,7 +565,7 @@ What the user asks for decides; ask back only when it is not clear whether they 
 - **"Not in this room"**: put this line into the document of the room, or change the one about faces: `- Faces: none in this room {nomark}`. {room}
 - **"Only in this room"**: when all rooms are off and only this one should have them, put this into its document: `- Faces: on in this room {mark}`.
 - **"Put them back"**: in the same place `{mark}` instead of `{nomark}`. When only this room was off, take its line out.
-- **"Only the plain face", "no expressions"**: the faces stay. Put this line into the rule for every room, or into the document of the one room: `- Expressions: none, always the plain face {noexpr}`. **Back**: take that line out. Only this room should have them: `- Expressions: on in this room {expr}` in its document.
+- **"Only the plain face", "no expressions"**: the faces stay. Put this line into the rule for every room, or into the document of the one room: `- Expressions: none, always the plain face {noexpr}`. **Back**: take that line out. Only this room should have them: `- Expressions: on in this room {expr}` in its document. A line of the same room that says the opposite goes, and when it is for every room, so do those of the rooms above.
 - **A folder that never had them** has no such line. When the user wants them, add it to the rule for every room: `- Faces: where your own instructions say that the chat shows pictures, the picture line that the room card has for the one who speaks stands directly above the name label. When the user does not want the faces, or wants them back: workspace_guide(topic="faces") {mark}`. A rule or a room that says that an answer begins with the name label wins: show that line to the user and offer to add "only a face from the room card stands above it".
 
 Send the whole text with only that line changed. Then prepare the room again: the card has the lines, or has none any more. When it has them and this chat shows pictures, but your instructions do not say so, the bot was connected before seogo had faces: `seogo setup` shows the new text for it (topic `connect`).
@@ -575,6 +575,8 @@ with faces
 without faces
 <!-- faces.expressions-on -->
 with expressions
+<!-- faces.expressions-where -->
+with expressions, where there are faces
 <!-- faces.expressions-off -->
 without expressions
 <!-- faces.expressions-rule -->
