@@ -283,10 +283,31 @@ impl ResourceKind {
     /// Values of `use`.
     pub const USES: &[&str] = &["portrait", "reference", "photo"];
 
-    /// Whether the kind can do this: an owner has one portrait, and the other
-    /// photos stay where they are.
+    /// The name of the kind for expressions, and of its field. (No value of `use`: a seogo before 0.7.0
+    /// could not read the settings with it.)
+    pub const EXPRESSION: &str = "expression";
+
+    /// Whether the kind can do this: an owner has one portrait, the other
+    /// photos stay where they are, and an expression says which it is.
     fn fits(&self, what: &str) -> bool {
-        self.single == (what == "portrait") && (what != "photo" || self.mode == "link")
+        self.single == (what == "portrait")
+            && (what != "photo" || self.mode == "link")
+            && (what != Self::EXPRESSION || (self.mode == "copy" && self.fields.iter().any(|f| f == Self::EXPRESSION)))
+    }
+
+    /// Whether an owner has one file at a time, or one for each expression.
+    pub(crate) fn one_each(&self) -> bool {
+        self.single || self.is_for(Self::EXPRESSION)
+    }
+
+    /// Which of these a file with these values is: there is one active file for each. None: there may
+    /// be any number.
+    pub(crate) fn place(&self, values: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        if self.single {
+            return Some(String::new());
+        }
+        let name = values.get(Self::EXPRESSION).filter(|_| self.is_for(Self::EXPRESSION))?;
+        Some(crate::faces::expression(name.as_str()?).ok()?.to_lowercase())
     }
 
     /// Whether this is the kind for `what`, by its `use` or else its name.

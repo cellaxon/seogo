@@ -41,6 +41,7 @@ tidewater-lane/
   people/sora/NOTES.md             what is read only when it is needed (may be missing)
   people/sora/portrait.webp        the face of the persona (may be missing)
   people/sora/reference-1.webp     how the persona looks, to draw them again: from 1 to 5
+  people/sora/expression-1.webp    another face of the persona, such as a smile: from 1 to 12
   people/sora/picture-1.webp       any other picture of the persona: from 1 to 20
   README.md, LICENSE               for whoever looks at the pack; they never get into a seogo folder
   checksums.json                   made by seogo; a pack made by hand has none
@@ -48,7 +49,7 @@ tidewater-lane/
 
 - Only `pack.toml` has to be there. Capitals count: `PROFILE.md`, not `profile.md`.
 - `sora` in `people/sora/` is the `key` of the persona in `pack.toml`.
-- Pictures are `.webp`, `.png`, `.jpg` or `.jpeg`. One portrait for each persona. The numbers may have gaps; a picture with a number outside 1 to 5, or 1 to 20, is left out.
+- Pictures are `.webp`, `.png`, `.jpg` or `.jpeg`. One portrait for each persona. The numbers may have gaps; a picture with a number outside 1 to 5, 1 to 12, or 1 to 20, is left out.
   Two files that differ only in the ending (`portrait.png` and `portrait.webp`) are refused.
 - `LICENSE` may also be `LICENSE.md` or `LICENSE.txt`.
 - **Any other file is left out**, and seogo names it. (Some are [refused](#what-is-refused).)
@@ -157,6 +158,7 @@ One for each picture in the pack, up to 500: whose it is, and what it shows.
 | key | | |
 |---|---|---|
 | `file` | must be there | its path in the pack: `"people/sora/portrait.webp"` |
+| `expression` | | of an `expression-<number>` only, and there it is needed: which one it is, such as `"smile"`. Up to 24 letters of any language, digits and `-`, with a letter or a digit first; each once for a persona. Without it the picture is left out. seogo before 0.7.0 leaves out all of them and reads the rest |
 | `description` | | what can be seen, up to 1000 |
 | `made` | | `"drawn"`, `"generated"` (by a program) or `"photo"` |
 | `by` | | who made it, up to 80 |

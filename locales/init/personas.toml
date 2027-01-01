@@ -191,6 +191,8 @@ kinds = [
   { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true, local_only = false },
   # what new pictures are made after: the face, the whole body
   { name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["person"], local_only = false },
+  # the faces of an answer: smile, thinking, surprise, or other names; a new one of a name archives the one before
+  { name = "expression", mode = "copy", store = "{_path}/expression/{file}", owner_types = ["person"], fields = ["expression"], local_only = false },
   # all others. `local_only` says whether they go into git: `seogo guide photos` asks for it
   { name = "photo", mode = "link", store = "photos/{_name}/{file}", owner_types = ["person"], fields = ["scene"] },
 ]

@@ -6,6 +6,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - **An agent can draw a persona.** One that can write SVG draws somebody whom you made up when you ask for it: seogo makes a webp of it, which chats and the panel show, and keeps the SVG beside it for later changes. The agent looks at the picture before you see it. A script, text, a picture or an address in an SVG is refused,
   with its place ([more](docs/config.md#pictures-from-an-svg)).
+- **A persona answers with a face that fits.** Somebody with a portrait can have expressions, such as smile, thinking and surprise. The room card names them, and whoever answers takes one when the mood is clear, otherwise the plain face. For a persona that an agent drew, only the eyes, brows and mouth change. They are on for whoever has some;
+  "leave out the expressions" turns them off for a room or everywhere, and the faces stay ([more](docs/config.md#expressions)). New folders have a place for them; in yours the bot offers it. Nothing changes before you register one.
 - **The small face shows the face.** With `face` you or your agent choose the part of a portrait that chats and the panel show small. Without it nothing changes ([more](docs/config.md#face-and-made)).
 - **How a picture was made** is kept with it (`made`: `drawn`, `generated` or `photo`), and `seogo pack export` does not ask for it again.
 - **Going back to 0.6.4** needs no step before ([more](docs/compatibility.md#going-back-from-070-to-064)). `resource_update` and `resource_register` have the new arguments `face` and `made`; an SVG given as `source` for a portrait or a reference becomes a webp now, where it was copied as it is.

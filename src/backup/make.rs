@@ -312,7 +312,7 @@ impl Taken {
             for (_, x) in g.of_type(&rc.node_type).filter(|(_, x)| owned(x)) {
                 resources.insert(x.id.clone());
                 let kind = rc.kinds.iter().find(|k| k.name == x.get_str("kind"));
-                let looks = kind.is_some_and(|k| k.is_for("portrait") || k.is_for("reference"));
+                let looks = kind.is_some_and(|k| ["portrait", "reference", crate::config::ResourceKind::EXPRESSION].iter().any(|what| k.is_for(what)));
                 for p in crate::parts::paths_of(x).into_iter().filter(|p| !p.is_empty()) {
                     let l = registered.entry(p.replace('\\', "/")).or_default();
                     *l = *l || looks;
