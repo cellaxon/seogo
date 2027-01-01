@@ -27,7 +27,7 @@ pub struct Texts {
     /// What the weekly job does.
     pub weekly: &'static str,
     /// How a target has work done on another computer: parts of the topic `other-pc` of the guide
-    /// (`src/guide.rs`), between `<!-- name -->` lines.
+    /// (`src/guide.rs`), between `<!-- name -->` lines. Empty when it reaches none.
     pub computers: &'static str,
 }
 

@@ -114,7 +114,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "faces" => faces(ws, l)?,
         "other-pc" => other_pc(ws, l),
         "other-pc-look" | "other-pc-connect" | "other-pc-work" => {
-            let all = connect::adapters();
+            let all = reaching();
             let a = connected(ws, &all).or(all.first()).ok_or("no program reaches other computers")?;
             on_computers(a, l, topic.trim_start_matches("other-pc-"))
         }
@@ -125,7 +125,12 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     Ok(format!("{start}\n\n{body}{room}\n"))
 }
 
-/// The program of this computer that a bot of this folder runs in, as `seogo setup` wrote it down.
+/// The programs that reach other computers.
+fn reaching() -> Vec<connect::Adapter> {
+    connect::adapters().into_iter().filter(|a| !a.computers("en").0.is_empty()).collect()
+}
+
+/// The one of them on this computer that a bot of this folder runs in, as `seogo setup` wrote it down.
 fn connected<'a>(ws: &Workspace, all: &'a [connect::Adapter]) -> Option<&'a connect::Adapter> {
     let connections = connect::record(&ws.root).ok()??.connections;
     all.iter().find(|a| connections.iter().any(|c| c.client == a.client))
@@ -141,7 +146,7 @@ fn on_computers(a: &connect::Adapter, l: &str, part: &str) -> String {
 /// Another computer. Which ones are connected only the agent can look up: the server starts no
 /// programs, and the answer has addresses. So seogo gives the way to look, and each step on its own.
 fn other_pc(ws: &Workspace, l: &str) -> String {
-    let all = connect::adapters();
+    let all = reaching();
     let (work, copy) = match connected(ws, &all) {
         Some(a) => (on_computers(a, l, "look"), say(l, "other-pc.copy", &[])),
         None => {
@@ -620,7 +625,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     } else {
         String::new()
     };
-    let computers = connected(ws, &connect::adapters()).map(|a| format!(" {}", on_computers(a, l, "offer"))).unwrap_or_default();
+    let computers = connected(ws, &reaching()).map(|a| format!(" {}", on_computers(a, l, "offer"))).unwrap_or_default();
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };

@@ -38,7 +38,7 @@ fn every_language_has_the_same_parts() {
     assert_eq!(placeholders(include_str!("../locales/guide.en.md")), placeholders(include_str!("../locales/guide.ko.md")));
     // whatever else stands in braces would be taken out of the text without a word
     let odd = regex::Regex::new(r"\{[^a-z}][^}]*\}|\{[a-z]*[^a-z}][^}]*\}").unwrap();
-    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
+    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md"), computers("en"), computers("ko")] {
         assert!(odd.find(text).is_none(), "{:?}", odd.find(text));
     }
 }
@@ -757,14 +757,18 @@ fn another_computer_step_by_step() {
             assert!(t.contains(part), "{l} {part}: {t}");
         }
         assert!(look[..2].iter().all(|p| look_alone.contains(p)), "{look_alone}");
+        // what is remembered is looked at before the steps, and a second computer stays possible
+        assert!(t.find("`memory_list`") < t.find("`other-pc-work`") && t.contains("`memory_list`"), "{t}");
         // the steps are not in it, and each has only its own
         assert!(copy.iter().all(|c| !t.contains(c)) && !t.contains("worker-start") && !t.contains("Add server"), "{t}");
         let (connect, work) = (text("other-pc-connect", l), text("other-pc-work", l));
         assert!(connect.contains("/docs/remote-servers") && connect.contains("Add server") && !connect.contains("worker-start"), "{connect}");
         assert!(connect.contains("`incompatible_runtime`") && connect.contains("Tailscale"), "{connect}");
-        assert!(work.contains("worker-start --on <id> --worktree id:<") && work.contains("Only read.") && work.contains("`memory`"), "{work}");
+        assert!(work.contains("worker-start --on <id> --worktree \"id:<") && work.contains("Only read.") && work.contains("`memory`"), "{work}");
         assert!(copy.iter().all(|c| text("other-pc-copy", l).contains(c)));
-        for t in [&t, &connect, &work] {
+        // the home folder can be in the list of a computer, and is no project
+        assert!(work.contains("`kind`") && work.contains("`git`") && work.contains("`~`"), "{work}");
+        for t in [&t, &look_alone, &connect, &work] {
             // what to do with a link that comes into the chat is in every one of them
             assert!(t.contains("`Revoke`") && !t.contains('{') && !t.contains("<!--"), "{t}");
             // an agent gets all of it each time. (Start and rules are in it, too)
@@ -775,6 +779,28 @@ fn another_computer_step_by_step() {
     }
     // the list of topics has the topic and not its steps
     assert!(!en(&fx, None).contains("other-pc-"));
+    // a record that says "no program", or cannot be read, is no bot
+    for record in ["schema_version = 1\nnone = true\n", "schema_version = ["] {
+        std::fs::write(seogo::connect::record_path(&fx.ws.root), record).unwrap();
+        assert!(!en(&fx, Some("other-pc")).contains(" environment list"), "{record}");
+    }
+}
+
+/// The command takes the steps too, and neither its help nor its error lists them.
+#[test]
+fn the_command_takes_the_steps() {
+    let fx = common::fixture();
+    let run = |args: &[&str]| common::seogo().arg("--workspace").arg(fx.root()).arg("guide").args(args).output().unwrap();
+    for step in guide::STEPS {
+        let o = run(&[step]);
+        assert!(o.status.success(), "{step}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (help, wrong) = (run(&["--help"]), run(&["bogus"]));
+    assert!(help.status.success() && !wrong.status.success());
+    for text in [help.stdout, wrong.stderr] {
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("other-pc") && !text.contains("other-pc-"), "{text}");
+    }
 }
 
 /// Neither an address nor a link that opens a computer stands in a text, and reading writes nothing.
