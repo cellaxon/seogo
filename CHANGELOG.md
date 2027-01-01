@@ -10,6 +10,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **How a picture was made** is kept with it (`made`: `drawn`, `generated` or `photo`), and `seogo pack export` does not ask for it again.
 - **Going back to 0.6.4** needs no step before ([more](docs/compatibility.md#going-back-from-070-to-064)). `resource_update` and `resource_register` have the new arguments `face` and `made`; an SVG given as `source` for a portrait or a reference becomes a webp now, where it was copied as it is.
 - **Several computers:** the docs, and agents that ask `workspace_guide(topic="other-pc")`, now recommend one computer with the bot, the folder and seogo, from which the bot starts work on the others through Orca's remote connection ([more](docs/clients/orca.md#several-computers)). One repository on several computers stays supported.
+- **The bot leads you there.** Say "I want to use my other computer, too" in the chat: the bot looks for itself which computers are connected and what is missing, and gives one step at a time, from the connection to a small first job there that only reads.
+  You can stop and go on another day. The access link goes into Orca's settings and never into the chat. At the end of the first interview a bot in Orca says once that this is possible.
+  The steps are parts of the topic `other-pc` of `workspace_guide` and `seogo guide`; no setting and no format is new.
 
 ## 0.6.4 (2026-12-30)
 

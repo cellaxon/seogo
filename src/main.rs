@@ -277,7 +277,7 @@ enum Cmd {
     /// How to set the workspace up, step by step, as an agent reads it (tool
     /// `workspace_guide`): without a topic what comes next. Only reads.
     Guide {
-        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(guide_topics()))]
         topic: Option<String>,
         /// Language of the text (default: $SEOGO_LANG, else en).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
@@ -865,6 +865,13 @@ fn main() {
     let command = std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(work).expect("a thread for the command");
     // (101: what a panic of the main thread exits with; its message is printed already)
     std::process::exit(command.join().unwrap_or(101));
+}
+
+/// What `seogo guide` takes. The help lists the topics; their steps are named where they are needed.
+fn guide_topics() -> Vec<clap::builder::PossibleValue> {
+    use clap::builder::PossibleValue;
+    let steps = seogo::guide::STEPS.iter().map(|t| PossibleValue::new(*t).hide(true));
+    seogo::guide::TOPICS.iter().map(|t| PossibleValue::new(*t)).chain(steps).collect()
 }
 
 fn root_of(cli_ws: &Option<PathBuf>) -> PathBuf {

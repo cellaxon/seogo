@@ -77,6 +77,12 @@ pub struct Adapter {
 }
 
 impl Adapter {
+    /// What it says about work on other computers, and the name of its command.
+    pub fn computers(&self, lang: &str) -> (&'static str, &str) {
+        let texts = self.texts.iter().find(|t| t.lang == lang).unwrap_or(&self.texts[0]);
+        (texts.computers, &self.targets.command[0])
+    }
+
     /// The files of its panel; the one the program reads first is the last.
     pub(crate) fn panel_files(&self) -> &'static [(&'static str, &'static str)] {
         self.files

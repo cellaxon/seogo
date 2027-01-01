@@ -297,7 +297,7 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 - **Call by face**: in Orca, the personas of your folder can be in the right sidebar. A click on a face calls that persona in the
   chat of the room you chose. [How](docs/clients/orca.md#the-people-beside-the-chats).
 - **Several computers**: your bot stays on one computer, with its folder and seogo, and can start work on the others through Orca's remote connection.
-  Its chats can be continued there, too, and there is nothing to merge. [How](docs/clients/orca.md#several-computers). When no computer can stay on,
+  Its chats can be continued there, too, and there is nothing to merge. Say "I want to use my other computer, too", or [read how](docs/clients/orca.md#several-computers). When no computer can stay on,
   or you must work offline, each can have a copy of the repository: `seogo sync` brings them together, or the server fetches what the others pushed [once you turn that on](docs/config.md#receiving-from-other-pcs).
 - **Search and relations**: full-text search, aliases, `node_related` traversal, structured filters.
 - **Safe writes**: read-only unless the configuration allows more; dry runs with diffs, allow-lists, atomic multi-file
