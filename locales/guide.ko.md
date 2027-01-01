@@ -370,7 +370,7 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 <!-- newface.later -->
 뺀 것: {what}. 나중에 넣을 수 있다고 한 번만 말한다. 그때 같은 번호로 `add`하고 `register`한다.
 <!-- newface.spare -->
-같은 답에서, 고르지 않은 그림 {count}개({size})를 지워도 되는지 묻는다. 좋다고 하면 `seogo newface remove {n}`, 그리고 거기서 준 코드로 한 번 더. {name}의 것은 그대로 남는다.
+같은 답에서, 고르지 않은 그림 {count}개({size})를 지워도 되는지 묻는다. 좋다고 하면 `seogo newface remove {n}`, 그리고 거기서 준 코드로 한 번 더. {name}의 것은 그대로 남지만, 이 대화에 보여 준 그림은 안 보이게 된다고 함께 말한다.
 <!-- newface.is.face -->
 얼굴
 <!-- newface.is.body -->

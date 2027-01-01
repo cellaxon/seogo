@@ -514,13 +514,23 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
     let (t, places) = places(&cfg)?;
     let looks = a.looks.as_deref().map(looks).transpose()?;
     let from = a.from.as_deref().map(way).transpose()?;
-    let person = a.person.as_deref().map(|p| person(ws, t, n, p)).transpose()?;
+    let not_there = |s: &State| {
+        if s.begun || s.done.contains_key("person") {
+            return Err(format!("{} is in the workspace already; change it there (workspace_guide(topic=\"person\"))", s.name()));
+        }
+        Ok(())
+    };
+    let person = match a.person.as_deref() {
+        // (first: the name is taken by this very person)
+        Some(p) => load(&ws.root, n).and_then(|s| not_there(&s)).and_then(|()| person(ws, t, n, p)).map(Some)?,
+        None => None,
+    };
     if looks.is_none() && from.is_none() && person.is_none() {
         return Err("give --person, --looks or --from".into());
     }
     let (s, ()) = change(&ws.root, n, |s| {
-        if person.is_some() && (s.begun || s.done.contains_key("person")) {
-            return Err(format!("{} is in the workspace already; change it there (workspace_guide(topic=\"person\"))", s.name()));
+        if person.is_some() {
+            not_there(s)?;
         }
         s.looks = looks.unwrap_or(std::mem::take(&mut s.looks));
         s.from = from.unwrap_or(std::mem::take(&mut s.from));

@@ -370,7 +370,7 @@ They are in no room yet, so do not ask for a room with them. Ask in which rooms 
 <!-- newface.later -->
 Left out: {what}. Say once that this can come later; then `add` and `register` with the same number.
 <!-- newface.spare -->
-In the same answer ask whether the {count} pictures that were not chosen ({size}) may go. After a yes `seogo newface remove {n}`, and the same with the code that it gives. What {name} has stays.
+In the same answer ask whether the {count} pictures that were not chosen ({size}) may go. After a yes `seogo newface remove {n}`, and the same with the code that it gives. Say with it that what {name} has stays, but that the pictures shown in this conversation disappear.
 <!-- newface.is.face -->
 face
 <!-- newface.is.body -->
