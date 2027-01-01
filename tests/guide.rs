@@ -570,7 +570,7 @@ fn pictures_are_the_same_before_and_after_they_are_saved() {
     std::fs::write(&cfg, kept_out).unwrap();
     git(d.path(), &["init", "-q"]);
     std::fs::create_dir_all(d.path().join("inbox")).unwrap();
-    std::fs::write(d.path().join("inbox/mira.svg"), "<svg/>\n").unwrap();
+    std::fs::write(d.path().join("inbox/mira.txt"), "a text waits to be saved\n").unwrap();
     let ws = std::sync::Arc::new(seogo::store::Workspace::open(d.path(), None).unwrap());
     let long = std::time::Duration::from_secs(3600);
     let saver = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
@@ -590,7 +590,7 @@ fn pictures_are_the_same_before_and_after_they_are_saved() {
     assert!(text.contains("- Extra photos: 1, of 1 people\n") && text.contains("`photos/mira`: 13 files"), "{text}");
     assert!(errors.is_empty() && warnings.len() == 1 && warnings[0].contains("path = \\\"photos/**"), "{errors:?} {warnings:?}");
 
-    add("portrait", Some("inbox/mira.svg"), None);
+    add("portrait", Some("inbox/mira.txt"), None);
     let files = vec![FileOp::Put { path: "photos/mira/about.md".into(), before: None, after: "# About\n".into() }];
     let w =
         Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({"ok": true}), ..Default::default() };
@@ -655,7 +655,7 @@ fn pictures_of_real_people_and_minors() {
         let ws = with_pictures(&root, lang);
         let text = guide(&ws, Some("photos"), Some(lang)).unwrap();
         assert!(text.contains(real) && text.contains(minor), "{text}");
-        assert!(text.len() < 8000, "{lang}: {} bytes", text.len());
+        assert!(text.len() < 9500, "{lang}: {} bytes", text.len());
     }
 }
 

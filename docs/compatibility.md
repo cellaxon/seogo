@@ -153,6 +153,16 @@ Added in 0.6.3: nothing. No setting, no command and no format is new, and 0.6.2 
 Added in 0.6.4: `--compact-hook` for `seogo setup`, the command `seogo hook claude`, `have=[]` for `context_bundle`, and `<folder>-<hash>.compact-hook-off.txt` beside the record of the connections (per computer, outside the workspace; 0.6.3 passes over it).
 No setting and no format is new, and 0.6.3 reads every folder.
 
+Added in 0.7.0. No setting is new, and 0.6.4 reads every folder.
+
+| setting or argument | where | shared |
+|---|---|---|
+| `face` and `made` in `resource_register` (also in `pictures`) and `resource_update` | MCP tool arguments | n/a |
+| `_face`, `_made` and `source` in `_parts` in a line of the registry, and the `.svg` beside a webp ([what for](config.md#pictures-from-an-svg)) | files of the workspace | yes; 0.6.4 passes over the first two and takes the source along, see [going back](#going-back-from-070-to-064) |
+| `.seogo/local/drafts/` | the state of this computer | no |
+
+An SVG given as `source` for a portrait, a reference or a kept photo becomes a webp from 0.7.0 on. 0.6.4 copies it as it is, and refuses it for a kept photo.
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
@@ -178,6 +188,14 @@ answers `invalid_argument` (unknown field).
 - **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
+
+### Going back from 0.7.0 to 0.6.4
+
+`seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
+
+- A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`.
+- The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
+- `seogo pack export` asks again how a picture was made.
 
 ### Going back from 0.6.4 to 0.6.3
 

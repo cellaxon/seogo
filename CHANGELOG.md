@@ -4,6 +4,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+- **An agent can draw a persona.** One that can write SVG draws somebody whom you made up when you ask for it: seogo makes a webp of it, which chats and the panel show, and keeps the SVG beside it for later changes. The agent looks at the picture before you see it. A script, text, a picture or an address in an SVG is refused,
+  with its place ([more](docs/config.md#pictures-from-an-svg)).
+- **The small face shows the face.** With `face` you or your agent choose the part of a portrait that chats and the panel show small. Without it nothing changes ([more](docs/config.md#face-and-made)).
+- **How a picture was made** is kept with it (`made`: `drawn`, `generated` or `photo`), and `seogo pack export` does not ask for it again.
+- **Going back to 0.6.4** needs no step before ([more](docs/compatibility.md#going-back-from-070-to-064)). `resource_update` and `resource_register` have the new arguments `face` and `made`; an SVG given as `source` for a portrait or a reference becomes a webp now, where it was copied as it is.
 - **Several computers:** the docs, and agents that ask `workspace_guide(topic="other-pc")`, now recommend one computer with the bot, the folder and seogo, from which the bot starts work on the others through Orca's remote connection ([more](docs/clients/orca.md#several-computers)). One repository on several computers stays supported.
 
 ## 0.6.4 (2026-12-30)

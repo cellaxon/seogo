@@ -1,9 +1,10 @@
 //! What belongs to a registered file and is no file of its own in the lists: its
-//! `preview`, a small picture of it, e.g. of a video. Others make it, seogo only
-//! keeps where it is.
+//! `preview`, a small picture of it, e.g. of a video, and its `source`, the SVG that
+//! a picture was drawn from. Others make a preview, seogo only keeps where it is; the
+//! source is a copy that seogo put there itself.
 //!
-//! Whoever asks for the paths of registered files asks [`paths_of`]: a preview goes
-//! where its file goes, and stays out of git with it.
+//! Whoever asks for the paths of registered files asks [`paths_of`]: what belongs to a
+//! file goes where its file goes, and stays out of git with it.
 
 use crate::config::ResourcesConfig;
 use crate::graph::Node;
@@ -17,11 +18,20 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::time::SystemTime;
 
-/// The files of a registered one, by their use (only [`PREVIEW`] so far): `path`,
+/// The files of a registered one, by their use ([`PREVIEW`], [`SOURCE`]): `path`,
 /// `sha256`, `bytes`, and `of` which file it is, its hash and `of_bytes`.
 pub(crate) const PARTS: &str = "_parts";
 
 pub(crate) const PREVIEW: &str = "preview";
+
+/// The SVG of a drawn picture. It is never shown: the picture is.
+pub(crate) const SOURCE: &str = "source";
+
+/// Where the source of a picture lies: next to it, with its name.
+pub(crate) fn source_path(rel: &str) -> String {
+    let (dir, file) = rel.rsplit_once('/').map_or(("", rel), |(d, f)| (&rel[..d.len() + 1], f));
+    format!("{dir}{}.svg", file.rsplit_once('.').map_or(file, |(stem, _)| stem))
+}
 
 /// The parts by their use and path, as far as they have one.
 fn parts(n: &Node) -> impl Iterator<Item = (&str, &Map<String, Value>, &str)> {
@@ -52,9 +62,20 @@ pub(crate) fn previews(n: &Node) -> impl Iterator<Item = String> + '_ {
     parts(n).map(|(_, _, path)| path.to_string())
 }
 
+/// What belongs to it for this use: path and hash.
+pub(crate) fn part_of<'n>(n: &'n Node, what: &str) -> Option<(&'n str, String)> {
+    parts(n).find(|(k, ..)| *k == what).map(|(_, p, path)| (path, p.get("sha256").map(value_str).unwrap_or_default()))
+}
+
 /// Its preview: path and hash.
 pub(crate) fn preview_of(n: &Node) -> Option<(&str, String)> {
-    parts(n).find(|(k, ..)| *k == PREVIEW).map(|(_, p, path)| (path, p.get("sha256").map(value_str).unwrap_or_default()))
+    part_of(n, PREVIEW)
+}
+
+/// The paths of all sources: whatever is in them, they stay as they were drawn from.
+pub(crate) fn sources(s: &Snapshot) -> std::collections::HashSet<String> {
+    let Some(rc) = &s.cfg.resources else { return Default::default() };
+    s.graph.of_type(&rc.node_type).filter_map(|(_, n)| Some(part_of(n, SOURCE)?.0.replace('\\', "/"))).collect()
 }
 
 /// What a call that keeps a file says of its preview when the file is registered already.
@@ -149,14 +170,26 @@ fn part((path, hash, bytes): (&str, &str, u64), of: &Of) -> Value {
     json!({"path": path, "sha256": hash, "bytes": bytes, "of": of.0, "of_bytes": of.1})
 }
 
-/// `_parts` of a new file.
-pub(crate) fn new(file: (&str, &str, u64), of: &Of) -> Value {
-    json!({PREVIEW: part(file, of)})
+/// `_parts` of a new file: what belongs to it, by its use. None: nothing.
+pub(crate) fn new<'a>(files: impl IntoIterator<Item = (&'a str, (&'a str, &'a str, u64))>, of: &Of) -> Option<Value> {
+    let all: Map<String, Value> = files.into_iter().map(|(what, file)| (what.to_string(), part(file, of))).collect();
+    (!all.is_empty()).then(|| all.into())
+}
+
+/// `_parts` of a registered file that is another one from now on: with this source, or without one.
+pub(crate) fn with_source(n: &Node, file: Option<(&str, &str, u64)>, of: &Of) -> Value {
+    let mut all = n.fields.get(PARTS).and_then(Value::as_object).cloned().unwrap_or_default();
+    all.remove(SOURCE);
+    if let Some(file) = file {
+        all.insert(SOURCE.into(), part(file, of));
+    }
+    if all.is_empty() { Value::Null } else { Value::Object(all) }
 }
 
 impl Seen {
-    pub fn new_parts(&self, of: &Of) -> Value {
-        new((&self.rel, &self.hash, self.bytes), of)
+    /// For [`new`].
+    pub fn entry(&self) -> (&'static str, (&str, &str, u64)) {
+        (PREVIEW, (&self.rel, &self.hash, self.bytes))
     }
 
     /// `_parts` of a file that is registered. None: it is that already.
@@ -255,19 +288,29 @@ pub(crate) fn tell(ws: &Workspace, n: &Node, v: &mut Value) {
     if let Some(m) = media_now(ws, n).filter(|_| free(v, "media")) {
         v["media"] = m.iter().filter(|(k, _)| SHOWN.contains(&k.as_str())).map(|(k, x)| (k.clone(), x.clone())).collect::<Map<_, _>>().into();
     }
-    if let Some((_, p, path)) = parts(n).find(|(k, ..)| *k == PREVIEW).filter(|_| free(v, PREVIEW)) {
+    for (k, p, path) in parts(n).filter(|(k, ..)| [PREVIEW, SOURCE].contains(k)) {
+        if !free(v, k) {
+            continue;
+        }
         let mut one = json!({"absolute_path": util::slash_path(&ws.root.join(path)), "exists": ws.is_file(path)});
         if old(ws, n, p) {
             one["old"] = json!(true);
         }
-        v[PREVIEW] = one;
+        v[k] = one;
+    }
+    if let Some(made) = crate::pictures::made_of(n).filter(|_| free(v, "made")) {
+        v["made"] = json!(made);
+    }
+    if let Some(face) = crate::faces::square_of(n).filter(|_| free(v, "face")) {
+        v["face"] = json!(face);
     }
 }
 
-/// The registered file whose preview this is.
-pub(crate) fn owner_of<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, rel: &str) -> Option<&'s Node> {
+/// The registered file that this one belongs to, and as what.
+pub(crate) fn owner_of<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, rel: &str) -> Option<(&'s Node, &'s str)> {
     let rel = util::nfc(rel);
-    s.graph.of_type(&rc.node_type).map(|(_, n)| n).find(|n| n.get_str("status") == "active" && previews(n).any(|p| util::nfc(&p) == rel))
+    let active = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
+    active.flat_map(|n| parts(n).map(move |(what, _, path)| (n, what, path))).find(|(_, _, path)| util::nfc(path) == rel).map(|(n, what, _)| (n, what))
 }
 
 /// Copy a file into seogo's own folder without having it in memory. What it is

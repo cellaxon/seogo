@@ -574,6 +574,9 @@ enum Cmd {
         /// A small picture with at most this many pixels on a side.
         #[arg(long)]
         side: Option<u32>,
+        /// Of that one: the square with the face, in thousandths (x,y,side).
+        #[arg(long, value_delimiter = ',', num_args = 1)]
+        face: Vec<u32>,
     },
     /// What the panel of personas beside the chats asks and does (`seogo setup --panel`). Prints JSON.
     Panel {
@@ -1798,8 +1801,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             let r = seogo::backup::people::Req { from, people, back: back.map(|b| b == "yes"), take, confirm };
             restore_here(&workspace()?, &r)
         }
-        Cmd::ConvertPicture { source, out, side: Some(side), most, .. } => {
-            seogo::convert::small_work(&source, &out, side, most)?;
+        Cmd::ConvertPicture { source, out, side: Some(side), face, most, .. } => {
+            let face = (!face.is_empty()).then(|| seogo::faces::square(&face, None)).transpose()?;
+            seogo::convert::small_work(&source, &out, side, face, most)?;
             Ok(0)
         }
         Cmd::ConvertPicture { source, out, clean: true, most, .. } => {

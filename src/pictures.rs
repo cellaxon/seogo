@@ -21,6 +21,33 @@ use std::collections::{HashMap, HashSet};
 /// that the description is of that file.
 pub(crate) const CHECKED: &str = "_checked";
 
+/// How the picture was made (`how`, a word of [`crate::pack::manifest::MADE`]), and `of` which file
+/// that is said: an older seogo replaces a file and leaves the note. What a program for pictures
+/// writes into its files to say that they are generated is gone once seogo converted them.
+pub(crate) const MADE: &str = "_made";
+
+/// How a picture was made, when somebody said it of the file that is registered now, or the pack did
+/// that it came with.
+pub(crate) fn made_of(n: &Node) -> Option<String> {
+    let of_pack = || n.fields.get(crate::keep::FROM)?.get("made");
+    resources::of_now(n, MADE).and_then(|m| m.get("how")).or_else(of_pack).map(value_str).filter(|m| !m.is_empty())
+}
+
+/// The note for the registry. `svg`: it was drawn from one, and nobody needs to say so.
+pub(crate) fn made(given: Option<&str>, svg: bool) -> Result<Option<&str>, String> {
+    let words = crate::pack::manifest::MADE;
+    match given {
+        Some(m) if !words.contains(&m) => Err(format!("made {m:?}: use one of {}", words.join(", "))),
+        Some("photo") if svg => Err("made \"photo\": an SVG is no photo; leave made out, or say \"drawn\" or \"generated\"".into()),
+        None if svg => Ok(Some("drawn")),
+        m => Ok(m),
+    }
+}
+
+pub(crate) fn note_of_made(how: &str, sha256: &str) -> Value {
+    json!({"how": how, "of": sha256})
+}
+
 /// How it is shown, and how conditions name it.
 pub(crate) const SHOWN: [&str; 2] = ["checked", "checked_by"];
 

@@ -302,17 +302,17 @@ fn mime(b: &[u8]) -> Option<&'static str> {
 
 /// The picture of a file as the panel gets it: as it is, or a small one ([`faces`]).
 /// None: there is none that can be shown.
-fn face(root: &Path, rel: &str) -> Option<(&'static str, Vec<u8>)> {
+fn face(root: &Path, rel: &str, square: Option<faces::Square>) -> Option<(&'static str, Vec<u8>)> {
     let p = faces::file(root, rel)?;
     let about = std::fs::metadata(&p).ok()?;
     let as_it_is = |most: u64| {
         let b = (about.len() <= most).then(|| std::fs::read(&p).ok()).flatten()?;
         Some((mime(&b)?, b))
     };
-    if about.len() <= AS_IT_IS {
+    if about.len() <= AS_IT_IS && square.is_none() {
         return as_it_is(AS_IT_IS);
     }
-    let small = faces::small(root, rel).and_then(|p| std::fs::read(p).ok());
+    let small = faces::small(root, rel, square).and_then(|p| std::fs::read(p).ok());
     small.map(|b| ("image/webp", b)).or_else(|| as_it_is(MOST_BYTES as u64))
 }
 
@@ -322,6 +322,7 @@ pub fn faces(ws: &Workspace, ids: &[String]) -> Result<Value, String> {
     let chosen = install::chosen(&ws.root)?;
     let (v, _) = ask(ws, &chosen.want())?;
     let files: BTreeMap<&str, &str> = v["people"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?, p["file"].as_str()?))).collect();
+    let squares = ws.snapshot().map(|s| faces::squares(&s.cfg, &s.graph)).unwrap_or_default();
     let mut faces = Map::new();
     let mut left = Vec::new();
     let mut room = MOST_BYTES;
@@ -330,7 +331,7 @@ pub fn faces(ws: &Workspace, ids: &[String]) -> Result<Value, String> {
             left.push(id);
             continue;
         }
-        let Some((kind, b)) = files.get(id.as_str()).and_then(|f| face(&ws.root, f)) else { continue };
+        let Some((kind, b)) = files.get(id.as_str()).and_then(|f| face(&ws.root, f, squares.get(*f).copied())) else { continue };
         if b.len() > room {
             left.push(id);
             continue;

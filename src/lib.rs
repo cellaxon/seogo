@@ -79,6 +79,7 @@ pub mod speaker;
 pub mod starter;
 pub mod store;
 pub mod summary;
+mod svg;
 pub mod swap;
 pub mod sync;
 pub mod tools;

@@ -3,6 +3,7 @@
 use crate::accept;
 use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
+use crate::convert;
 use crate::fail::{Fail, Kind};
 use crate::graph::Node;
 use crate::media;
@@ -1230,7 +1231,7 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
 
 /// The file of a source with its size. None: an answered write changes it, so its text
 /// is in memory ([`waiting_import`]), or it may not be read, which [`read_import`] says.
-fn import_file(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<(std::path::PathBuf, u64)>, String> {
+pub(crate) fn import_file(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<(std::path::PathBuf, u64)>, String> {
     if waiting_import(ws, rc, src)?.is_some() {
         return Ok(None);
     }
@@ -1293,7 +1294,7 @@ pub(crate) fn import_path(ws: &Workspace, rc: &crate::config::ResourcesConfig, s
 
 /// The text of a source an answered write changes: its file may not say it yet.
 /// None: it is read from there.
-fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<Vec<u8>>, String> {
     let p = Path::new(src);
     let rel = if p.is_absolute() { p.strip_prefix(&ws.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default() } else { src.into() };
     let rel = rel.replace('\\', "/");
@@ -1347,6 +1348,10 @@ pub struct Also<'a> {
     pub checked: bool,
     /// Where the preview of the file is ([`parts`]).
     pub preview: Option<&'a str>,
+    /// How the picture was made ([`pictures::MADE`]).
+    pub made: Option<&'a str>,
+    /// The square that shows the face ([`crate::faces::Square`]).
+    pub face: Option<&'a [u32]>,
 }
 
 /// [`resource_register`] with all there is to say.
@@ -1354,18 +1359,30 @@ pub fn resource_register_as(ws: &Workspace, a: &RegisterArgs, also: &Also, o: &O
     if also.checked && a.description.trim().is_empty() {
         return Err(crate::keep::NO_TEXT.into());
     }
-    if also.checked && !matches!(crate::files::media(a.path.or(a.source).unwrap_or_default()), Some("image" | "video")) {
+    pictures::made(also.made, false)?;
+    let first = accept::reading(resources::READING, |_| read_first(ws, a, also))?;
+    pictures::made(also.made, first.drawn.is_some())?;
+    let media = if first.drawn.is_some() { Some("image") } else { crate::files::media(a.path.or(a.source).unwrap_or_default()) };
+    if also.checked && !matches!(media, Some("image" | "video")) {
         return Err("this is no picture and no video; checked is for those".into());
     }
-    let first = accept::reading(resources::READING, |_| read_first(ws, a, also))?;
+    if also.made.is_some() && !matches!(media, Some("image" | "video")) {
+        return Err("this is no picture and no video; made is for those".into());
+    }
     // without the lock, because git may be busy, and before the write: a request
     // that is repeated gets the same answer
     let place = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a, &first)).flatten();
     let git = place.and_then(|rel| {
-        let files: Vec<&str> = std::iter::once(rel.as_str()).chain(first.preview.as_ref().map(parts::Seen::rel)).collect();
+        let source = first.drawn.as_ref().map(|_| parts::source_path(&rel));
+        let files: Vec<&str> = [rel.as_str()].into_iter().chain(first.preview.as_ref().map(parts::Seen::rel)).chain(source.as_deref()).collect();
         crate::ingit::note(ws, a.kind, &files)
     });
-    accept::op_on_all(ws, || register(ws, a, also, &first, git.as_deref(), o))
+    let mut v = accept::op_on_all(ws, || register(ws, a, also, &first, git.as_deref(), o))?;
+    if first.drawn.is_some() || first.face.is_some() {
+        let there = v["path"].as_str().filter(|p| ws.is_file(p)).or(a.path).or(a.source).unwrap_or_default().to_string();
+        crate::faces::look_at(ws, &mut v, &there, first.drawn.as_ref().map(|d| &d.webp[..]), first.face);
+    }
+    Ok(v)
 }
 
 /// A file that is copied goes from memory into its place up to this size. A bigger
@@ -1380,6 +1397,9 @@ struct First {
     preview: Option<parts::Seen>,
     /// The copy, its hash and size.
     copy: Option<(parts::Incoming, String, u64)>,
+    /// What is kept in the place of an SVG.
+    drawn: Option<crate::keep::Drawn>,
+    face: Option<crate::faces::Square>,
 }
 
 /// Read the files before the write: a big one takes longer than a write may. The
@@ -1413,6 +1433,17 @@ fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, St
     }
     if kind.mode == "copy"
         && let Some(source) = a.source
+        && crate::keep::draws(&s.cfg, kind)
+    {
+        first.drawn = crate::keep::drawn(ws, rc, source)?;
+    }
+    if let Some(d) = first.drawn.as_ref().filter(|_| also.preview.is_some()) {
+        let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?];
+        rel = Some(copied_to(kind, owner, &d.name, || Ok(d.made.sha256.clone()))?);
+    }
+    if kind.mode == "copy"
+        && first.drawn.is_none()
+        && let Some(source) = a.source
         // (one that an answered write changes is a text)
         && let Some((p, len)) = import_file(ws, rc, source)?
     {
@@ -1432,6 +1463,15 @@ fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, St
     if let (Some(preview), Some(rel)) = (also.preview.filter(|p| !p.is_empty()), rel) {
         first.preview = Some(parts::look(ws, rc, (&waiting, &protected), preview, &rel)?);
     }
+    if let Some(face) = also.face {
+        let shape = match (&first.drawn, a.path, a.source) {
+            (Some(d), ..) => convert::shape(&d.webp),
+            (None, Some(path), _) => resources::allowed(ws, &waiting, &resources::settled(ws, path), &protected).ok().and_then(|p| crate::faces::shape(&p)),
+            (None, None, Some(source)) => import_path(ws, rc, source).ok().and_then(|p| crate::faces::shape(&p)),
+            _ => None,
+        };
+        first.face = Some(crate::faces::square(face, Some(shape.ok_or(crate::faces::NO_SMALL)?))?);
+    }
     Ok(first)
 }
 
@@ -1444,6 +1484,9 @@ fn place_of(ws: &Workspace, a: &RegisterArgs, first: &First) -> Option<String> {
         return Some(resources::settled(ws, a.path?));
     }
     let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types).ok()?];
+    if let Some(d) = &first.drawn {
+        return copied_to(kind, owner, &d.name, || Ok(d.made.sha256.clone())).ok();
+    }
     let read = || Ok(txn::sha256(&read_import(ws, rc, a.source.unwrap_or_default())?));
     copied_to(kind, owner, a.source?, || first.copy.as_ref().map_or_else(read, |(_, hash, _)| Ok(hash.clone()))).ok()
 }
@@ -1492,6 +1535,20 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
         }
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
+            if let Some(d) = &first.drawn {
+                let rel = copied_to(kind, owner, &d.name, || Ok(d.made.sha256.clone()))?;
+                if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != d.webp) {
+                    return Err(format!("{rel} already exists"));
+                }
+                // (the SVG may have been drawn right here)
+                let source = parts::source_path(&rel);
+                if accept::read(ws, &source)?.is_some_and(|there| there != d.source) {
+                    return Err(format!("{source}, where the SVG belongs, is there already and is another file; give yours another name"));
+                }
+                plan.put(ws, &rel, Some(d.webp.clone()))?;
+                plan.put(ws, &source, Some(d.source.clone()))?;
+                return Ok((rel, d.made.sha256.clone(), d.made.bytes));
+            }
             if let Some((copy, hash, bytes)) = &first.copy {
                 let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
                 let there = txn::safe_path(&ws.root, &rel)?;
@@ -1529,10 +1586,15 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     if s.graph.of_type(&rc.node_type).any(|(_, n)| same_path(n) && n.get_str("status") == "active") {
         return Err(format!("{rel} is already registered"));
     }
-    if let Some(n) = parts::owner_of(&s, rc, &rel) {
-        return Err(format!("{rel} is the preview of {}, so it is no file of its own", n.id));
+    if let Some((n, what)) = parts::owner_of(&s, rc, &rel) {
+        return Err(format!("{rel} is the {what} of {}, so it is no file of its own", n.id));
     }
-    let preview = first.preview.as_ref().map(|p| p.still(ws).then(|| p.new_parts(&(hash.clone(), bytes))).ok_or(resources::CHANGED)).transpose()?;
+    let preview = first.preview.as_ref().map(|p| p.still(ws).then(|| p.entry()).ok_or(resources::CHANGED)).transpose()?;
+    let (beside, made) = (parts::source_path(&rel), pictures::made(also.made, first.drawn.is_some())?);
+    let source = first.drawn.as_ref().map(|d| (parts::SOURCE, (beside.as_str(), d.made.from.as_str(), d.source.len() as u64)));
+    let belongs = parts::new(preview.into_iter().chain(source), &(hash.clone(), bytes));
+    let made = made.map(|m| pictures::note_of_made(m, &hash));
+    let face = first.face.map(|f| crate::faces::note_of(f, &hash));
     let id = format!("r-{}", util::ulid());
     let before = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&id));
     let (date, recorded) = resources::after(&s, &before);
@@ -1541,7 +1603,13 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     let file = resources::File { rel: &rel, hash: &hash, bytes };
     let look = json!({"on": today(cfg), "by": o.caller.actor, "sha256": hash, "bytes": bytes});
     let of_this = |m: &&Value| m["of"] == hash.as_str();
-    let seen = [(pictures::CHECKED, checked.then_some(&look)), (media::MEDIA, first.media.as_ref().filter(of_this)), (parts::PARTS, preview.as_ref())];
+    let seen = [
+        (pictures::CHECKED, checked.then_some(&look)),
+        (media::MEDIA, first.media.as_ref().filter(of_this)),
+        (parts::PARTS, belongs.as_ref()),
+        (pictures::MADE, made.as_ref()),
+        (crate::faces::FACE, face.as_ref()),
+    ];
     let seen: Vec<(&str, &Value)> = seen.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
     let ev = resources::register_event(kind, (&owner.ty, &owner.id), &file, a.description, (fields, &seen), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
@@ -1551,7 +1619,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     }
     plan.says.insert("id".into(), json!(id));
     plan.says.insert("owner".into(), bundle::target_json(owner));
-    if !fields.is_empty() || kind.single || kind.local_only.is_some() {
+    if !fields.is_empty() || kind.single || kind.local_only.is_some() || first.drawn.is_some() {
         plan.says.insert("path".into(), json!(rel));
     }
     if !before.is_empty() {
@@ -1559,6 +1627,9 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     }
     if let Some(note) = git {
         plan.says.insert("git".into(), json!(note));
+    }
+    if kind.mode == "link" && convert::is_svg_file(&ws.root.join(&rel)) {
+        plan.says.insert("note".into(), json!("this is an SVG, and it is registered as it is: chats and the panel do not show it. Given as source, in a kind that keeps pictures, it becomes a webp"));
     }
     if crate::files::media(&rel) == Some("video") {
         plan.says.extend(pictures::of_new_video(seen.iter().find(|(k, _)| *k == media::MEDIA).map(|(_, m)| *m), preview.is_some(), a.description));
@@ -1591,8 +1662,53 @@ pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Resul
     {
         return Ok(v);
     }
-    let (seen, first) = accept::reading(resources::READING, |stop| Ok::<_, String>((pictures::seen(ws, c)?, look_at_previews(ws, c, stop)?)))?;
-    accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), &first, o))
+    let (seen, mut first) = accept::reading(resources::READING, |stop| Ok::<_, String>((pictures::seen(ws, c)?, look_at_previews(ws, c, stop)?)))?;
+    first.drawn = accept::reading(resources::READING, |_| look_at_picture(ws, c))?;
+    let mut v = accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), &first, o))?;
+    let face = c.face.and_then(|f| crate::faces::square(f, None).ok());
+    if let ([id], true) = (c.ids, face.is_some() || first.drawn.is_some()) {
+        let s = ws.snapshot()?;
+        let path = s.cfg.resources.as_ref().and_then(|rc| s.graph.node(&rc.node_type, id)).map(|i| s.graph.nodes[i].get_str("path")).unwrap_or_default();
+        crate::faces::look_at(ws, &mut v, &path, first.drawn.as_ref().map(|d| &d.webp[..]), face);
+    }
+    Ok(v)
+}
+
+/// What takes the place of a file when that is an SVG; and whether the square of a face fits into
+/// each picture that it is for.
+fn look_at_picture(ws: &Workspace, c: &resources::Change) -> Result<Option<crate::keep::Drawn>, String> {
+    pictures::made(c.made.filter(|m| !m.is_empty()), false)?;
+    let face = c.face.filter(|f| !f.is_empty());
+    if c.replace_with.is_none() && face.is_none() {
+        return Ok(None);
+    }
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let nodes = resources::to_change(&s, rc, c)?;
+    let fits = |shape: Option<(usize, usize)>| match face {
+        Some(f) => crate::faces::square(f, Some(shape.ok_or(crate::faces::NO_SMALL)?)).map(|_| ()),
+        None => Ok(()),
+    };
+    if let (Some(source), [n]) = (c.replace_with, &nodes[..]) {
+        let draws = rc.kinds.iter().any(|k| k.name == n.get_str("kind") && crate::keep::draws(&s.cfg, k));
+        let drawn = if draws { crate::keep::drawn(ws, rc, source)? } else { None };
+        fits(match &drawn {
+            Some(d) => convert::shape(&d.webp),
+            None if face.is_some() => crate::faces::shape(&import_path(ws, rc, source)?),
+            None => None,
+        })?;
+        return Ok(drawn);
+    }
+    for n in &nodes {
+        // (one that is not here is cut later, where it is: what goes over the edge is moved into it)
+        let p = ws.root.join(n.get_str("path"));
+        if p.is_file() {
+            fits(crate::faces::shape(&p)).map_err(|e| if nodes.len() == 1 { e } else { format!("{}: {e}", n.id) })?;
+        } else {
+            face.map(|f| crate::faces::square(f, None)).transpose()?;
+        }
+    }
+    Ok(None)
 }
 
 /// What a change found out before the write.
@@ -1605,6 +1721,8 @@ struct Previews {
     /// There was no time for these.
     left: usize,
     git: Option<String>,
+    /// What is kept in the place of an SVG that replaces a file.
+    drawn: Option<crate::keep::Drawn>,
 }
 
 fn look_at_previews(ws: &Workspace, c: &resources::Change, stop: Option<std::time::Instant>) -> Result<Previews, String> {
@@ -1682,15 +1800,48 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         if n.get_str("mode") != "copy" {
             return Err("only copied resources can be replaced, and photos and videos of a kind with a `store`; other linked files belong to their owner. Register the new file, then take this one out (resource_delete)".into());
         }
-        let from = import_file(ws, rc, src)?;
+        let path = n.get_str("path");
+        let drawn = previews.drawn.as_ref();
+        if drawn.is_some() && !path.to_lowercase().ends_with(".webp") {
+            return Err(format!("an SVG becomes a webp, and {path} is none; register it as a new one instead (resource_register with source)"));
+        }
+        let from = if drawn.is_some() { None } else { import_file(ws, rc, src)? };
         if from.as_ref().is_some_and(|(_, len)| *len > MOST_REPLACED) {
             return Err(format!(
                 "replace_with takes files of up to {}. Register the new one instead (resource_register with source), then take the old one out (resource_delete)",
                 util::size_text(MOST_REPLACED)
             ));
         }
-        let data = read_import(ws, rc, src)?;
-        plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
+        let data = match drawn {
+            Some(d) => d.webp.clone(),
+            None => read_import(ws, rc, src)?,
+        };
+        plan.put(ws, &path, Some(data.clone()))?;
+        // the SVG that the one before was drawn from goes with it
+        let of = (txn::sha256(&data), data.len() as u64);
+        let before = parts::part_of(n, parts::SOURCE).map(|(p, _)| p.to_string());
+        if let Some(d) = drawn {
+            let beside = before.unwrap_or_else(|| parts::source_path(&path));
+            if parts::part_of(n, parts::SOURCE).is_none() && accept::read(ws, &beside)?.is_some_and(|there| there != d.source) {
+                return Err(format!("{beside}, where the SVG belongs, is there already and is another file"));
+            }
+            plan.put(ws, &beside, Some(d.source.clone()))?;
+            ev[parts::PARTS] = parts::with_source(n, Some((&beside, &d.made.from, d.source.len() as u64)), &of);
+        } else if let Some(beside) = before {
+            if ws.is_file(&beside) {
+                plan.put(ws, &beside, None)?;
+            }
+            ev[parts::PARTS] = parts::with_source(n, None, &of);
+        }
+        // what was said of the one before
+        for k in [pictures::MADE, crate::faces::FACE] {
+            if n.fields.contains_key(k) {
+                ev[k] = Value::Null;
+            }
+        }
+        if let Some(made) = pictures::made(c.made.filter(|m| !m.is_empty()), drawn.is_some())? {
+            ev[pictures::MADE] = pictures::note_of_made(made, &of.0);
+        }
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
         let head = from.and_then(|(p, _)| media::note(&p, &value_str(&ev["sha256"])));
@@ -1710,7 +1861,13 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     {
         ev[media::MEDIA] = head.unwrap_or(Value::Null);
     }
-    let only_preview = c.preview.is_some() && about.is_empty() && c.fields.is_empty() && c.status.is_none();
+    let notes = c.preview.is_some() || c.made.is_some() || c.face.is_some();
+    let only_notes = notes && about.is_empty() && c.fields.is_empty() && c.status.is_none() && c.replace_with.is_none();
+    if (c.made.is_some() || c.face.is_some())
+        && let Some(n) = nodes.iter().find(|n| !matches!(crate::files::media(&n.get_str("path")), Some("image" | "video")))
+    {
+        return Err(format!("{} is no picture; made and face are for those", n.id));
+    }
     let mut events: Vec<Value> = Vec::new();
     for n in &nodes {
         let old = others(n);
@@ -1724,7 +1881,25 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         };
         if let Some(parts) = parts {
             own[parts::PARTS] = parts;
-        } else if only_preview {
+        }
+        let other = |k: &str, v: &Value| n.fields.get(k).unwrap_or(&Value::Null) != v;
+        let hash = own.get("sha256").map_or_else(|| n.get_str("sha256"), value_str);
+        match c.made {
+            None => {}
+            Some(m) => {
+                let note = if m.is_empty() { Value::Null } else { pictures::note_of_made(m, &hash) };
+                if other(pictures::MADE, &note) {
+                    own[pictures::MADE] = note;
+                }
+            }
+        }
+        if let Some(f) = c.face {
+            let note = if f.is_empty() { Value::Null } else { crate::faces::note_of(crate::faces::square(f, None)?, &hash) };
+            if other(crate::faces::FACE, &note) {
+                own[crate::faces::FACE] = note;
+            }
+        }
+        if only_notes && own == ev {
             continue;
         }
         events.push(own);
@@ -1796,6 +1971,16 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
                 ));
             }
             plan.put(ws, &path, None)?;
+            // (another one may have been drawn from it too)
+            if let Some((source, _)) = parts::part_of(n, parts::SOURCE)
+                && ws.is_file(source)
+                && !s
+                    .graph
+                    .of_type(&rc.node_type)
+                    .any(|(_, m)| m.id != n.id && m.get_str("status") != "purged" && parts::paths_of(m).iter().any(|p| p == source))
+            {
+                plan.put(ws, source, None)?;
+            }
         }
     }
     // without this one, those that only count as archived would be back
@@ -1816,7 +2001,7 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     let mut r = finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)?;
     if let Some(other) = shared.filter(|_| purge) {
         r["note"] = json!(format!("the file {} stays, because {other} uses it too; {id} is archived", n.get_str("path")));
-    } else if let Some(preview) = parts::previews(n).next().filter(|p| purge && ws.is_file(p)) {
+    } else if let Some((preview, _)) = parts::preview_of(n).filter(|(p, _)| purge && ws.is_file(p)) {
         r["note"] = json!(format!("its preview {preview} stays: seogo did not make it"));
     }
     Ok(r)

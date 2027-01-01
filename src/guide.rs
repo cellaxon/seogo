@@ -893,10 +893,13 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         };
         say(l, "photos.keep-off", &[("photo", &photo.name), ("store", &store)])
     };
+    // (where an SVG would stay one, nobody is told to draw)
+    let draw = if crate::keep::draws(cfg, portrait) { format!("{}\n", say(l, "photos.draw", &[])) } else { String::new() };
     let values = [
         ("now", now.join("\n")),
         ("next", next),
         ("keep", keep),
+        ("draw", draw),
         ("place", place),
         ("face", face),
         ("portrait", portrait.name.clone()),

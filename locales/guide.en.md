@@ -508,7 +508,7 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 - Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
-
+{draw}
 **Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portraitarg}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.{face}
 
 **References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.
@@ -532,6 +532,12 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 - Never go through all pictures beforehand, only those you speak of now.
 
 When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
+<!-- photos.draw -->
+- You can write SVG, and the user wants you to draw somebody made up: draw them yourself. Nobody real and nobody out of another work, also not "in the style of"; nothing sexual, and everyday clothes for whoever may look like a minor.
+  1. Write an SVG into the person's folder: `viewBox="0 0 512 512"`, seen from the front, the face large, the shoulders below it, no text. Put eyes, brows and mouth into groups with the ids `eyes`, `brows` and `mouth`: other expressions are made from them later. Shapes, paths, gradients and `clipPath`, with attributes and no `style`; up to 64 KB.
+  2. `resource_register` as for the portrait below, with `source` = the SVG, `face` = the square around the head as `[x, y, side]` in thousandths, and `dry_run=true`. Open `look_at.picture` and `look_at.small_face` before the user sees anything, and correct the SVG, twice at most.
+  3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps the SVG beside the picture.
+- `made` says how a picture was made: `"drawn"`, `"generated"` by a picture program, or `"photo"`. Give it when you know it.
 <!-- photos.keep -->
 **"Keep this photo"**, also one from the chat: look at it once, then one call of `resource_register` with the person's `id`, `kind="{photo}"`, `source` = the file, `text` = what it shows, `checked=true`, and `fields` for the scene. seogo makes a smaller copy, gives it a name and a folder and registers it. Ask only when you do not know who it is. Several at once go into `pictures`, up to 20. The original stays where it is; do not say that it can be deleted. When the answer has `removed_before`, tell the reason and ask before you bring it back.
 <!-- photos.keep-off -->

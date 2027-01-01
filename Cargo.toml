@@ -25,6 +25,8 @@ notify = "9.0.1"
 notify-debouncer-full = "0.8.0"
 png = "0.18.1"
 regex = "1.13.2"
+# draws an SVG for the webp that is shown (src/svg.rs): without fonts, decoders of pictures and styles from files
+resvg = { version = "0.51.0", default-features = false }
 rmcp = { version = "3.16.0", features = ["server", "transport-io", "macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 schemars = "1.2.3"
@@ -79,6 +81,10 @@ opt-level = 3
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.resvg]
+opt-level = 3
+[profile.dev.package.tiny-skia]
 opt-level = 3
 
 [profile.release]

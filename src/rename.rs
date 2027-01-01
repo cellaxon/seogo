@@ -1077,6 +1077,8 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     // (from, to, text before, text after)
     let mut puts: Vec<(String, String, String, String)> = Vec::new();
     let mut moved: Vec<Move> = Vec::new();
+    // (an SVG that a picture was drawn from is no text of the folder: it stays as it is registered)
+    let sources = crate::parts::sources(s);
     for (path, (of, to, doc)) in &jobs {
         let goes = path != to;
         let mut stay = |why: &'static str, kept: &mut Kept| {
@@ -1088,11 +1090,12 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
         if closed.contains(path.as_str()) || cfg.wiki.as_ref().is_some_and(|w| w.log.as_ref() == Some(path)) {
             continue;
         }
-        let text = if crate::files::media(path).is_some() { None } else { small_text(root, path).or_else(|e| if goes { Err(e) } else { Ok(None) })? };
+        let picture = crate::files::media(path).is_some() || sources.contains(path);
+        let text = if picture { None } else { small_text(root, path).or_else(|e| if goes { Err(e) } else { Ok(None) })? };
         let Some(text) = text else {
             if goes {
                 moved.push(Move { from: path.clone(), to: to.clone() });
-            } else if crate::files::media(path).is_none() && root.join(path).is_file() {
+            } else if !picture && root.join(path).is_file() {
                 kept.add(NO_TEXT, path.clone());
             }
             continue;
