@@ -83,7 +83,7 @@ Nothing is missing. Ask what the user wants to do.
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
-- `other-pc`: use another computer too, for work there or with a copy of this folder
+- `other-pc`: use another computer too: work there, see how something looks there, or a copy of this folder
 - `pack`: take in or give away a world with its people, and make a backup or bring one back (`seogo pack`, `seogo backup`, `seogo restore`)
 <!-- check -->
 ## Correct errors

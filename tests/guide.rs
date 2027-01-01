@@ -31,7 +31,10 @@ fn every_language_has_the_same_parts() {
         assert!(en.contains(t), "no text for {t}");
     }
     let ends = |text: &str| text.lines().filter(|l| l.starts_with("<!-- ")).map(str::to_string).collect::<Vec<_>>();
-    assert_eq!(ends(computers("en")), ["<!-- offer -->", "<!-- look -->", "<!-- rules -->", "<!-- connect -->", "<!-- work -->"]);
+    assert_eq!(
+        ends(computers("en")),
+        ["<!-- offer -->", "<!-- look -->", "<!-- rules -->", "<!-- connect -->", "<!-- work -->", "<!-- see -->", "<!-- helper -->", "<!-- role -->"]
+    );
     assert_eq!(ends(computers("en")), ends(computers("ko")));
     assert_eq!(placeholders(computers("en")), placeholders(computers("ko")));
     assert_eq!(en, guide::parts("ko"));
@@ -741,7 +744,7 @@ fn another_computer_step_by_step() {
     let fx = common::fixture();
     let text = |topic: &str, l: &str| guide(&fx.ws, Some(topic), Some(l)).unwrap();
     let copy = ["`seogo init <", "`seogo sync`", "`seogo setup --receive 30`"];
-    let look = [" environment list --json`", " project setups --environment <id> --json`", "`other-pc-connect`", "`other-pc-work`"];
+    let look = [" environment list --json`", " project setups --environment <id> --json`", "`other-pc-connect`", "`other-pc-work`", "`other-pc-see`"];
     for l in guide::languages() {
         // no bot is connected: the copy is here, and the way to the rest
         let t = text("other-pc", l);
@@ -765,6 +768,7 @@ fn another_computer_step_by_step() {
         assert!(connect.contains("/docs/remote-servers") && connect.contains("Add server") && !connect.contains("worker-start"), "{connect}");
         assert!(connect.contains("`incompatible_runtime`") && connect.contains("Tailscale"), "{connect}");
         assert!(work.contains("worker-start --on <id> --worktree \"id:<") && work.contains("Only read.") && work.contains("`memory`"), "{work}");
+        assert!(["`other-pc-see`", "`other-pc-helper`"].iter().all(|s| work.matches(s).count() == 1), "{work}");
         assert!(copy.iter().all(|c| text("other-pc-copy", l).contains(c)));
         // the home folder can be in the list of a computer, and is no project
         assert!(work.contains("`kind`") && work.contains("`git`") && work.contains("`~`"), "{work}");
@@ -783,6 +787,45 @@ fn another_computer_step_by_step() {
     for record in ["schema_version = 1\nnone = true\n", "schema_version = ["] {
         std::fs::write(seogo::connect::record_path(&fx.ws.root), record).unwrap();
         assert!(!en(&fx, Some("other-pc")).contains(" environment list"), "{record}");
+    }
+}
+
+/// Something to see or to try on another computer, and the helper that can live there.
+#[test]
+fn a_helper_on_another_computer() {
+    let fx = common::fixture();
+    connect_a_bot(&fx.ws);
+    for l in guide::languages() {
+        let text = |topic: &str| guide(&fx.ws, Some(topic), Some(l)).unwrap();
+        let (see, helper, role) = (text("other-pc-see"), text("other-pc-helper"), text("other-pc-role"));
+        for part in [
+            " browser tab create --environment <id>",
+            " bot item add ",
+            "--type question",
+            "`remote_runtime_unavailable`",
+            "`other-pc-helper`",
+            "`other-pc-connect`",
+            "`other-pc-work`",
+            // a click that is asked for is no yes to taking the pointer
+            if l == "ko" { "\u{B9C8}\u{C6B0}\u{C2A4}\u{C640} \u{D0A4}\u{BCF4}\u{B4DC}: " } else { "Pointer and keyboard: " },
+        ] {
+            assert!(see.contains(part), "{l} {part}: {see}");
+        }
+        assert!(!see.contains("worker-start") && !see.contains("bot create"), "{see}");
+        for part in [" bot create --offer --on <id> ", "`other-pc-role`", "`other-pc-see`"] {
+            assert!(helper.contains(part), "{l} {part}: {helper}");
+        }
+        // only the Home Chat of a helper knows what it started
+        assert!(!helper.contains("--chat"), "{helper}");
+        // the role is sent on as it is: nothing stands around it
+        assert!(role.starts_with("# ") && !role.contains("seogo guide") && role.ends_with('\n'), "{role}");
+        assert_eq!(role.trim(), computers(l).replace("\r\n", "\n").split("<!-- role -->").nth(1).unwrap().trim());
+        for part in ["`running.md`", " --file <path>", "ApplicationFrameHost", "`delivery: foreground`"] {
+            assert!(role.contains(part), "{l} {part}: {role}");
+        }
+        for t in [&see, &helper, &role] {
+            assert!(!t.contains('{') && !t.contains("<!--") && t.len() < 6000, "{l}: {} bytes: {t}", t.len());
+        }
     }
 }
 
