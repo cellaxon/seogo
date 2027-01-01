@@ -52,8 +52,9 @@ zune-jpeg = "0.5.19"
 windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-# two files take each other's place in one step (txn::swap); std cannot
-rustix = { version = "1", features = ["fs"] }
+# two files take each other's place in one step (txn::swap), and a process gets a limit of memory
+# (child::at_most); std cannot
+rustix = { version = "1", features = ["fs", "process"] }
 
 [features]
 # Failure injection for seogo's own tests (`txn::fault`). Not part of the

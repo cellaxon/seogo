@@ -641,10 +641,13 @@ impl Draft {
                 }
                 let about = format!("picture:{}", x.id);
                 let from = x.fields.get(FROM).cloned().unwrap_or_default();
+                // another file may lie there by now: how that one was made nobody said
+                let sha256 = x.get_str("sha256");
+                let now = crate::faces::file(&ws.root, &path).and_then(|p| crate::txn::sha256_file(&p, MOST_SOURCE).ok());
+                let same = sha256.is_empty() || now.is_none_or(|(is, _)| is == sha256);
                 let value = |f: &str| {
                     let given = sets.get(&about, f);
-                    let own = if f == "made" { crate::pictures::made_of(x) } else { None };
-                    let known = own.or_else(|| Some(value_str(from.get(f).unwrap_or(&Value::Null))).filter(|v| !v.is_empty()));
+                    let known = if f == "made" { crate::pictures::made_of(x).filter(|_| same) } else { from.get(f).map(value_str).filter(|v| !v.is_empty()) };
                     given.or(known).or_else(|| usual.iter().find(|(u, _)| *u == f).and_then(|(_, v)| v.clone())).unwrap_or_default()
                 };
                 let mut p =
@@ -703,7 +706,7 @@ impl Draft {
                         "the picture of the folder says where it was taken. The copy in the pack does not",
                     ));
                 }
-                drawn += usize::from(crate::parts::part_of(x, crate::parts::SOURCE).is_some());
+                drawn += usize::from(same && crate::parts::part_of(x, crate::parts::SOURCE).is_some());
                 if p.made.is_empty() || p.by.is_empty() {
                     unsaid.push(json!({"id": x.id, "of": name, "file": path}));
                 }

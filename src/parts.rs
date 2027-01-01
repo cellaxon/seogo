@@ -72,6 +72,31 @@ pub(crate) fn preview_of(n: &Node) -> Option<(&str, String)> {
     part_of(n, PREVIEW)
 }
 
+/// A registered file, other than the one with this id, that this path belongs to. (Two PCs may have
+/// registered one path each.)
+pub(crate) fn of_another<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, id: &str, rel: &str) -> Option<&'s Node> {
+    let same = |p: &str| util::nfc(p).to_lowercase() == util::nfc(rel).to_lowercase();
+    s.graph.of_type(&rc.node_type).map(|(_, n)| n).find(|n| n.id != id && n.get_str("status") != "purged" && paths_of(n).iter().any(|p| same(p)))
+}
+
+/// The source of a picture that is deleted or gets another one. None: it has none. `Err`: why that
+/// file stays as it is.
+pub(crate) fn own_source(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, n: &Node) -> Result<Option<String>, String> {
+    let Some((path, hash)) = part_of(n, SOURCE) else { return Ok(None) };
+    if let Some(other) = of_another(s, rc, &n.id, path) {
+        return Err(format!("the SVG {path} stays: {} uses it too", other.id));
+    }
+    // (git may have written it with other line ends)
+    let is_it = |b: &[u8]| {
+        let text = String::from_utf8_lossy(b).replace("\r\n", "\n");
+        [b, text.as_bytes(), text.replace('\n', "\r\n").as_bytes()].into_iter().any(|b| txn::sha256(b) == hash)
+    };
+    match crate::accept::read(ws, path)? {
+        Some(b) if !is_it(&b) => Err(format!("the SVG {path} stays: somebody changed it")),
+        _ => Ok(Some(path.into())),
+    }
+}
+
 /// The paths of all sources: whatever is in them, they stay as they were drawn from.
 pub(crate) fn sources(s: &Snapshot) -> std::collections::HashSet<String> {
     let Some(rc) = &s.cfg.resources else { return Default::default() };

@@ -184,9 +184,10 @@ fn the_name_says_nothing() {
         let v = register(&fx, kind, "inbox/a.png", json!({}));
         let rel = v["path"].as_str().unwrap();
         assert!(rel.ends_with(".webp") && fx.root().join(rel.replace(".webp", ".svg")).is_file(), "{v}");
-        assert!(refused(&fx, kind, "inbox/c.svg", json!({})).contains("SVG") || kind == "photo");
+        for other in ["inbox/b.svg", "inbox/c.svg"] {
+            assert!(refused(&fx, kind, other, json!({})).contains("is called .svg, and is no SVG"));
+        }
     }
-    assert!(refused(&fx, "portrait", "inbox/b.svg", json!({})).contains("is called .svg, and is no SVG"));
     put(&fx, "inbox/logo.svg", svg("#00ff00"));
     let v = register(&fx, "paper", "inbox/logo.svg", json!({}));
     let l = line(&fx, &v);
@@ -381,6 +382,17 @@ fn another_picture_takes_its_place() {
     ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/a.svg", "face": [0, 0, 1000]}));
     let l = line(&fx, &v);
     assert!(beside.is_file() && l["_face"] == json!({"square": [0, 0, 1000], "of": l["sha256"]}), "{l}");
+    // the same file and the same square again: the square stays
+    ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/a.svg", "face": [0, 0, 1000], "made": ""}));
+    let l = line(&fx, &v);
+    assert!(l["_face"] == json!({"square": [0, 0, 1000], "of": l["sha256"]}) && l["_made"]["how"] == "drawn", "{l}");
+    // what is shown before the write is the new picture, and the same one has the same small face
+    let dry =
+        |source: &str| ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": source, "face": [0, 0, 500], "dry_run": true}))["look_at"].clone();
+    assert!(dry("inbox/c.webp")["picture"].as_str().unwrap().ends_with("inbox/c.webp"));
+    let first = dry("inbox/b.svg");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(dry("inbox/b.svg"), first);
     // a kept one: a new line, and the one before is put away
     let p = register(&fx, "photo", "inbox/a.svg", json!({"text": "Ada"}));
     let new = ok(&fx, "resource_update", json!({"id": p["id"], "replace_with": "inbox/b.svg"}));
@@ -435,6 +447,130 @@ fn ended_at_every_step() {
             assert_eq!(files(&dir).len(), if registered { 2 } else { 0 }, "{step} {kind}: {:?}", files(&dir));
             sound(&ws);
         }
+    }
+}
+
+/// Two pictures in one call: the one whose SVG has no place leaves nothing, and the other is kept.
+#[test]
+fn one_of_many_that_is_refused_leaves_nothing() {
+    let fx = fx();
+    put(&fx, "inbox/a.svg", svg("#ffffff"));
+    put(&fx, "inbox/b.svg", svg("#00ff00"));
+    let dry = register(&fx, "photo", "inbox/a.svg", json!({"dry_run": true}));
+    let beside = dry["path"].as_str().unwrap().replace(".webp", ".svg");
+    put(&fx, &beside, "mine");
+    let many = |all: Value| ok(&fx, "resource_register", json!({"id": "0001", "kind": "photo", "pictures": all}));
+    let v = many(json!([{"source": "inbox/a.svg"}, {"source": "inbox/b.svg"}]));
+    assert!(v["pictures"][0]["ok"] == false && v["pictures"][1]["ok"] == true, "{v}");
+    assert!(!fx.root().join(dry["path"].as_str().unwrap()).exists(), "{v}");
+    assert_eq!(files(&fx.root().join("photos/0001-ada")).len(), 3);
+    sound(&fx.ws);
+}
+
+/// In a folder for everybody two texts that look the same are not one source.
+#[test]
+fn two_sources_of_one_picture() {
+    let fx = fx();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("photos/{_name}/{file}", "photos/{file}", 1));
+    put(&fx, "inbox/1/a.svg", svg("#ffffff"));
+    put(&fx, "inbox/2/a.svg", svg("#ffffff").replace("0001-ada", "another remark"));
+    let both = |second: &str| {
+        let all = json!([{"id": "0001", "source": "inbox/1/a.svg"}, {"id": "0002", "source": second}]);
+        ok(&fx, "resource_register", json!({"kind": "photo", "pictures": all}))
+    };
+    let v = both("inbox/2/a.svg");
+    assert!(v["pictures"][0]["ok"] == true && v["pictures"][1]["ok"] == false, "{v}");
+    // the very same one is one file for both
+    let fx2 = self::fx();
+    fx2.write("seogo.toml", &fx2.read("seogo.toml").replacen("photos/{_name}/{file}", "photos/{file}", 1));
+    put(&fx2, "inbox/1/a.svg", svg("#ffffff"));
+    let all = json!([{"id": "0001", "source": "inbox/1/a.svg"}, {"id": "0002", "source": "inbox/1/a.svg"}]);
+    let v = ok(&fx2, "resource_register", json!({"kind": "photo", "pictures": all}));
+    assert_eq!((&v["kept"], files(&fx2.root().join("photos")).len()), (&json!(2), 2), "{v}");
+}
+
+/// The source goes only when nobody else has it and nobody changed it.
+#[test]
+fn a_source_that_is_not_only_ours_stays() {
+    let fx = fx();
+    put(&fx, "inbox/a.svg", svg("#ffffff"));
+    put(&fx, "inbox/b.svg", svg("#00ff00"));
+    put(&fx, "inbox/c.webp", bytes(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pack/people/sora/portrait.webp")));
+    let dry = register(&fx, "portrait", "inbox/a.svg", json!({"dry_run": true}));
+    let beside = dry["path"].as_str().unwrap().replace(".webp", ".svg");
+    // where the source belongs somebody has registered that very file
+    put(&fx, &beside, svg("#ffffff"));
+    let seen = ok(&fx, "resource_register", json!({"id": "0001", "kind": "seen", "path": beside}));
+    let e = refused(&fx, "portrait", "inbox/a.svg", json!({}));
+    assert!(e.contains(seen["id"].as_str().unwrap()), "{e}");
+    // or registered it while the picture was out of use
+    put(&fx, "inbox/f.svg", svg("#ffffff"));
+    let v = register(&fx, "portrait", "inbox/f.svg", json!({}));
+    let beside = v["path"].as_str().unwrap().replace(".webp", ".svg");
+    ok(&fx, "resource_delete", json!({"id": v["id"], "reason": "later"}));
+    let seen = ok(&fx, "resource_register", json!({"id": "0001", "kind": "seen", "path": beside}));
+    ok(&fx, "resource_update", json!({"id": v["id"], "status": "active"}));
+    let purge = |v: &Value| {
+        let mut args = json!({"id": v["id"], "reason": "a slip", "purge": true});
+        let asked = ok(&fx, "resource_delete", args.clone());
+        if asked["confirm"].is_null() {
+            return asked;
+        }
+        args["confirm"] = asked["confirm"].clone();
+        ok(&fx, "resource_delete", args)
+    };
+    let there = || fx.read(&beside);
+    assert!(no(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/b.svg"})).contains(seen["id"].as_str().unwrap()));
+    let r = ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/c.webp"}));
+    assert!(there() == svg("#ffffff") && r["note"].as_str().unwrap().contains("stays"), "{r}");
+    assert!(line(&fx, &v)["_parts"].is_null());
+    purge(&v);
+    assert_eq!(there(), svg("#ffffff"));
+
+    // one that somebody changed by hand
+    let hand = svg("#ffffff").replace("0001-ada", "by hand");
+    for (kind, owner) in [("replace", "0001"), ("purge", "0002")] {
+        put(&fx, "inbox/d.svg", svg("#0000ff"));
+        let v = ok(&fx, "resource_register", json!({"id": owner, "kind": "portrait", "source": "inbox/d.svg"}));
+        let beside = v["path"].as_str().unwrap().replace(".webp", ".svg");
+        put(&fx, &beside, &hand);
+        let r = if kind == "purge" {
+            purge(&v)
+        } else {
+            assert!(no(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/b.svg"})).contains("changed"));
+            ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/c.webp"}))
+        };
+        assert!(fx.read(&beside) == hand && r["note"].as_str().unwrap().contains("changed"), "{r}");
+    }
+
+    // git may have written it with other line ends, which is no change; and a corrected one may be given from its place
+    put(&fx, "inbox/e.svg", svg("#00ffff"));
+    let v = ok(&fx, "resource_register", json!({"id": "0001", "kind": "portrait", "source": "inbox/e.svg"}));
+    let beside = v["path"].as_str().unwrap().replace(".webp", ".svg");
+    put(&fx, &beside, svg("#00ffff").replace('\n', "\r\n"));
+    ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": "inbox/b.svg"}));
+    assert_eq!(fx.read(&beside), svg("#00ff00"));
+    put(&fx, &beside, &hand);
+    ok(&fx, "resource_update", json!({"id": v["id"], "replace_with": beside}));
+    assert_eq!(line(&fx, &v)["_parts"]["source"]["sha256"], seogo::txn::sha256(hand.as_bytes()).as_str());
+    sound(&fx.ws);
+}
+
+/// It runs in a process that may not have much memory.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn one_that_needs_too_much_memory_is_ended() {
+    let fx = fx();
+    put(&fx, "inbox/a.svg", svg("#ffffff"));
+    let file = fx.dir.path().join("args.json");
+    std::fs::write(&file, hr(&fx, with("portrait", "inbox/a.svg", json!({}))).to_string()).unwrap();
+    for (most, fine) in [(Some("4"), false), (None, true)] {
+        let mut c = command(&fx);
+        c.args(["call", "resource_register", "--json", "-"]).stdin(std::fs::File::open(&file).unwrap());
+        most.map(|m| c.env("SEOGO_TEST_CONVERT_MB", m));
+        let o = c.output().unwrap();
+        let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
+        assert!(o.status.success() == fine && said.contains("broke the program") != fine, "{said}");
     }
 }
 
@@ -641,4 +777,38 @@ fn a_photo_goes_into_no_pack_by_itself() {
     home(&pc, "village", "resource_register", json!({"id": "0002", "kind": "portrait", "source": "p.jpg", "made": "photo"}));
     let shown = pc.run(&[&["--workspace", "village"][..], &SAYS].concat()).unwrap_or_else(|e| panic!("{e}"));
     assert!(shown["pictures"].as_array().unwrap().is_empty() && shown["notes"].to_string().contains("one by one"), "{shown}");
+}
+
+/// Another file in the place of a picture: nobody said how that one was made.
+#[test]
+fn a_pack_asks_again_for_another_file() {
+    let (pc, v) = village(json!({}));
+    let other = bytes(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pack/people/sora/portrait.webp"));
+    std::fs::write(pc.at("w/village").join(v["path"].as_str().unwrap()), other).unwrap();
+    let shown = pc.run(&[&["--workspace", "village"][..], &SAYS].concat()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(shown["pictures"][0]["made"] == "" && shown["needs"].to_string().contains("pictures.made"), "{shown}");
+    assert!(!shown["notes"].to_string().contains("the SVG of"), "{shown}");
+}
+
+/// A pack says how its pictures were made, and that is known until another file takes their place.
+#[test]
+fn one_from_a_pack_says_how_it_was_made() {
+    let portrait = bytes(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pack/people/sora/portrait.webp"));
+    let list = "\n[[pictures]]\nfile = \"people/sora/portrait.webp\"\nmade = \"generated\"\nby = \"Little Lighthouse\"\n";
+    let pc = Pc::new(&bad_pack::Pack::good().list(list).with("people/sora/portrait.webp", portrait));
+    pc.done(&["--memory", "markdown", "--without", "room:home", "--set", "sora.emoji=x"]);
+    let list = ["--workspace", "village", "call", "resource_list", "--json", r#"{"id": "0004"}"#];
+    let get = || pc.run(&list).unwrap_or_else(|e| panic!("{e}"))["resources"][0].clone();
+    let one = get();
+    assert_eq!(one["made"], "generated", "{one}");
+    std::fs::write(pc.at("w/village/new.webp"), {
+        let fx = fx();
+        put(&fx, "inbox/a.svg", svg("#ffffff"));
+        let v = register(&fx, "portrait", "inbox/a.svg", json!({}));
+        bytes(fx.root().join(v["path"].as_str().unwrap()))
+    })
+    .unwrap();
+    home(&pc, "village", "resource_update", json!({"id": one["id"], "replace_with": "new.webp"}));
+    let one = get();
+    assert!(one["made"].is_null(), "{one}");
 }

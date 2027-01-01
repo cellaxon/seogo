@@ -74,13 +74,18 @@ pub(crate) struct Drawn {
     pub name: String,
 }
 
+/// `Err`: a file that is called .svg (`source`) and is none.
+fn called_svg(source: &str, svg: bool) -> Result<bool, String> {
+    let named = Path::new(source).extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if named && !svg { Err(format!("{source} is called .svg, and is no SVG")) } else { Ok(svg) }
+}
+
 /// Draw the picture of this source. None: it is no SVG, or cannot be read, which is said where
 /// it is registered.
 pub(crate) fn drawn(ws: &Workspace, rc: &ResourcesConfig, source: &str) -> Result<Option<Drawn>, String> {
-    let named = Path::new(source).extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
     let text = match write::import_file(ws, rc, source)? {
         Some((p, len)) => {
-            if !named && !convert::is_svg_file(&p) {
+            if !called_svg(source, convert::is_svg_file(&p))? {
                 return Ok(None);
             }
             crate::svg::small_enough(len).map_err(|e| format!("{source}: {e}"))?;
@@ -88,13 +93,10 @@ pub(crate) fn drawn(ws: &Workspace, rc: &ResourcesConfig, source: &str) -> Resul
         }
         // an answered write changes it: an agent may have written it just now
         None => match write::waiting_import(ws, rc, source)? {
-            Some(b) if named || convert::is_svg(&b) => b,
+            Some(b) if called_svg(source, convert::is_svg(&b))? => b,
             _ => return Ok(None),
         },
     };
-    if !convert::is_svg(&text) {
-        return Err(format!("{source} is called .svg, and is no SVG"));
-    }
     let (from, out) = (Incoming::new(ws)?, Incoming::new(ws)?);
     let io = |e: std::io::Error| e.to_string();
     util::write_new_file(&from.abs, &text).map_err(io)?;
@@ -121,18 +123,30 @@ struct Copy {
 }
 
 impl Copy {
-    /// Give it its name. `Err`: another file has it.
-    fn put(&self, ws: &Workspace, plan: &mut txn::Plan) -> Result<Result<(), String>, String> {
+    /// Whether its name is free (true) or has this very file. `Err`: another file has it.
+    fn is_free(&self, ws: &Workspace) -> Result<Result<bool, String>, String> {
         let there = txn::safe_path(&ws.root, &self.to)?;
         if std::fs::symlink_metadata(&there).is_ok() {
             // left there by a registration that is gone: the same file, or it stays
             let same = resources::read(&there, u64::MAX).map(|(h, ..)| h).as_ref() == Ok(&self.made.sha256);
-            return Ok(if same { Ok(()) } else { Err(format!("{} is there already and is another file", self.to)) });
+            return Ok(if same { Ok(false) } else { Err(format!("{} is there already and is another file", self.to)) });
         }
         if !self.file.abs.is_file() {
             return Err(format!("the copy for {} is gone; call again", self.to));
         }
-        plan.place(&self.file.rel, &self.to, &self.made.sha256);
+        Ok(Ok(true))
+    }
+
+    /// Give them their names. `Err`: another file has one of these, and none is put there.
+    fn put(all: &[&Copy], ws: &Workspace, plan: &mut txn::Plan) -> Result<Result<(), String>, String> {
+        let mut free: Vec<&Copy> = Vec::new();
+        for c in all {
+            match c.is_free(ws)? {
+                Ok(is) => free.extend(is.then_some(c)),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        free.iter().for_each(|c| plan.place(&c.file.rel, &c.to, &c.made.sha256));
         Ok(Ok(()))
     }
 }
@@ -400,7 +414,7 @@ impl Work<'_> {
         }
         // before the work: whether there is a place for it at all
         self.may_go(owner, &name, "webp")?;
-        let svg = convert::is_svg_file(&source);
+        let svg = called_svg(p.source, convert::is_svg_file(&source))?;
         if svg {
             self.may_go(owner, &name, "svg")?;
         }
@@ -659,12 +673,13 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                     }
                     Some(n) if !is_gone(ws, n) => known_already(ws, n, p),
                     Some(_) if places.contains_key(&copy.to.to_lowercase()) => failed("the same picture is in this call twice"),
-                    Some(n) => match copy.put(ws, &mut plan)? {
+                    Some(n) => match Copy::put(&[&**copy], ws, &mut plan)? {
                         Err(why) => failed(&why),
                         Ok(()) => {
                             places.insert(copy.to.to_lowercase(), copy.made.sha256.clone());
                             back += 1;
-                            let back_too: Vec<&(&str, Copy)> = more.iter().filter(|(_, p)| p.put(ws, &mut plan).is_ok_and(|r| r.is_ok())).collect();
+                            let back_too: Vec<&(&str, Copy)> = more.iter().filter(|(_, p)| Copy::put(&[p], ws, &mut plan).is_ok_and(|r| r.is_ok())).collect();
+                            places.extend(back_too.iter().map(|(_, p)| (p.to.to_lowercase(), p.made.sha256.clone())));
                             let preview = back_too.iter().find(|(what, _)| *what == parts::PREVIEW).map(|(_, p)| p);
                             let mut v = json!({
                                 "source": p.source, "ok": true, "id": n.id, "path": copy.to, "absolute_path": util::slash_path(&ws.root.join(&copy.to)), "restored": true,
@@ -717,24 +732,18 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         }
         // two people in one picture, where the place says nothing of the owner: one file
         // for both, as when they come one after the other
-        match places.get(&to.to_lowercase()) {
-            Some(sha256) if *sha256 == made.sha256 && r.part(parts::PREVIEW).is_none() => {}
-            Some(_) => {
-                told.push(failed(&format!("another picture of this call goes to {to}; give one of them another name")));
-                continue;
-            }
-            None => {
-                let mut put = r.copy.put(ws, &mut plan)?;
-                for (_, c) in &r.parts {
-                    put = put.and(c.put(ws, &mut plan)?);
-                }
-                if let Err(why) = put {
-                    told.push(failed(&why));
-                    continue;
-                }
-                places.insert(to.to_lowercase(), made.sha256.clone());
-            }
+        let files = || std::iter::once(&r.copy).chain(r.parts.iter().map(|(_, c)| c));
+        let before = |c: &Copy| places.get(&c.to.to_lowercase());
+        if let Some(c) = files().find(|c| before(c).is_some_and(|sha256| *sha256 != c.made.sha256)) {
+            told.push(failed(&format!("another picture of this call goes to {}; give one of them another name", c.to)));
+            continue;
         }
+        let new: Vec<&Copy> = files().filter(|c| before(c).is_none()).collect();
+        if let Err(why) = Copy::put(&new, ws, &mut plan)? {
+            told.push(failed(&why));
+            continue;
+        }
+        places.extend(new.iter().map(|c| (c.to.to_lowercase(), c.made.sha256.clone())));
         let new = format!("r-{}", util::ulid());
         let mut old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
         if let Some(id) = p.instead {

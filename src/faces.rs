@@ -109,8 +109,10 @@ fn draft(root: &Path, webp: &[u8]) -> Option<String> {
             let _ = std::fs::remove_file(p);
         }
     }
-    // (its name says what is in it; written again, it is as old as this call)
-    util::replace_file(&dir.join(&name), webp).ok()?;
+    // (the same one stays: its small face goes by the time of the file)
+    if !std::fs::read(dir.join(&name)).is_ok_and(|b| b == webp) {
+        util::replace_file(&dir.join(&name), webp).ok()?;
+    }
     Some(format!(".seogo/local/{DRAFTS}/{name}"))
 }
 
