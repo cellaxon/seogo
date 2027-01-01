@@ -1,5 +1,5 @@
-//! A smaller copy of a photo: JPEG and PNG become webp, everything else that is a
-//! picture stays as it is. It runs in a process of its own ([`run`] starts it,
+//! A smaller copy of a photo: JPEG and PNG become webp, an SVG is drawn and becomes one
+//! too ([`crate::svg`]), everything else that is a picture stays as it is. It runs in a process of its own ([`run`] starts it,
 //! [`work`] is it), so a picture made to break a decoder breaks nothing else, and
 //! one that takes too long is ended.
 //!
@@ -11,6 +11,7 @@
 //! here. The webp of others is decoded in one place, for a small copy of it ([`small_work`]):
 //! nothing is kept there but the few pixels that come out.
 
+use crate::svg;
 use image_webp::ColorType;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -37,6 +38,13 @@ const LIMIT: Duration = Duration::from_secs(60);
 const MOST_PER_MILLION: f64 = 2.5;
 pub(crate) const LONGEST: Duration = Duration::from_secs(270);
 
+/// The same for an SVG, which is small: one that needs longer was made for that.
+const SVG_LIMIT: Duration = Duration::from_secs(5);
+
+/// How much memory an SVG may take, in MB. One of the usual kind needs less than a tenth of it, and a few
+/// letters in one (`stroke-dasharray`) can ask for all there is.
+const SVG_MEMORY: u64 = 512;
+
 /// The same for a small picture, which a person waits for.
 const SMALL_LIMIT: Duration = Duration::from_secs(3);
 
@@ -54,6 +62,7 @@ enum Format {
     Gif,
     /// HEIC and AVIF.
     Heif,
+    Svg,
 }
 
 impl Format {
@@ -71,6 +80,9 @@ impl Format {
         if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
             return Some(Format::Gif);
         }
+        if svg::is(b) {
+            return Some(Format::Svg);
+        }
         let brand = b.get(8..12).filter(|_| b.get(4..8) == Some(b"ftyp"))?;
         [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"].iter().any(|x| *x == brand).then_some(Format::Heif)
     }
@@ -83,6 +95,7 @@ impl Format {
             Format::Gif => "gif",
             Format::Heif if b.get(8..11) == Some(b"avi") => "avif",
             Format::Heif => "heic",
+            Format::Svg => "svg",
         }
     }
 }
@@ -260,6 +273,8 @@ fn beside(format: Format, b: &[u8]) -> Beside {
         // the text would be in blocks, and is short
         Format::Gif => parts.push((false, b.to_vec())),
         Format::Heif => unknown = true,
+        // (never kept in place of a picture: it is drawn)
+        Format::Svg => {}
     }
     let mut all = Exif::default();
     let mut place = named;
@@ -627,9 +642,34 @@ pub struct Made {
     pub kept_metadata: bool,
 }
 
+/// The webp of an SVG: never without one, for a chat shows no SVG.
+fn drawn(b: &[u8]) -> Result<(Made, Option<Vec<u8>>), String> {
+    let d = svg::draw(b)?;
+    let clear = d.data.as_chunks::<4>().0.iter().any(|c| c[3] != 255);
+    let data = if clear { d.data } else { d.data.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect() };
+    let p = Pixels { data, width: d.width, height: d.height, alpha: clear, icc: None };
+    let (small, exact) = (lossy(&p)?, lossless(&p)?);
+    let webp = if exact.len() <= small.len() { exact } else { small };
+    if !same(&webp, &p) {
+        return Err("the webp does not look like the SVG, so nothing is kept".into());
+    }
+    let made = Made {
+        from: crate::txn::sha256(b),
+        sha256: crate::txn::sha256(&webp),
+        bytes: webp.len() as u64,
+        ext: "webp".into(),
+        converted: true,
+        kept_metadata: false,
+    };
+    Ok((made, Some(webp)))
+}
+
 /// `open`: the file gets into git, so it may not say where it was taken.
 fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
-    let format = Format::of(b).ok_or("this is no picture (JPEG, PNG, webp, GIF, HEIC or AVIF); only pictures are kept this way")?;
+    let format = Format::of(b).ok_or("this is no picture (JPEG, PNG, webp, GIF, HEIC, AVIF or SVG); only pictures are kept this way")?;
+    if format == Format::Svg {
+        return drawn(b);
+    }
     let beside = beside(format, b);
     let pixels = match format {
         Format::Jpeg => jpeg(b)?,
@@ -698,6 +738,29 @@ pub(crate) fn still(b: &[u8]) -> Option<&'static str> {
         Format::Webp => Some("webp"),
         _ => None,
     }
+}
+
+/// Whether the beginning of a file is that of an SVG, whatever its name says.
+pub(crate) fn is_svg(b: &[u8]) -> bool {
+    Format::of(b) == Some(Format::Svg)
+}
+
+/// The same of a file.
+pub(crate) fn is_svg_file(p: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(p).and_then(|f| f.take(svg::MOST_BYTES as u64).read_to_end(&mut head)).is_ok() && is_svg(&head)
+}
+
+/// Width and height of a picture of which there can be a small one, as it is looked at.
+pub(crate) fn shape(b: &[u8]) -> Option<(usize, usize)> {
+    let format = Format::of(b)?;
+    let (w, h) = match format {
+        Format::Webp => webp_size(b)?,
+        Format::Jpeg | Format::Png => size(b)?,
+        _ => return None,
+    };
+    Some(if beside(format, b).exif.turned.is_some_and(|t| t >= 5) { (h, w) } else { (w, h) })
 }
 
 /// Whether it is a picture of any kind that is known here, or an SVG.
@@ -878,6 +941,18 @@ fn square(p: Pixels) -> Pixels {
     Pixels { data, width: side, height: side, ..p }
 }
 
+/// The square that somebody chose ([`crate::faces::Square`]). What would be outside of the
+/// picture is moved into it: a file may be another one than the square was chosen for.
+fn chosen(p: Pixels, [x, y, side]: crate::faces::Square) -> Pixels {
+    let of = |part: u32, whole: usize| (part as usize * whole + 500) / 1000;
+    let side = of(side, p.width).clamp(1, p.width.min(p.height));
+    let (left, top) = (of(x, p.width).min(p.width - side), of(y, p.height).min(p.height - side));
+    let step = p.step();
+    let lines = p.data.chunks_exact(p.width * step).skip(top).take(side);
+    let data = lines.flat_map(|l| &l[left * step..(left + side) * step]).copied().collect();
+    Pixels { data, width: side, height: side, ..p }
+}
+
 /// The pixels of any webp that does not move.
 fn webp(b: &[u8]) -> Result<Pixels, String> {
     let (width, height) = webp_size(b).ok_or(BROKEN)?;
@@ -891,8 +966,9 @@ fn webp(b: &[u8]) -> Result<Pixels, String> {
 }
 
 /// The command for a small picture: a square webp of at most `side` pixels, never larger than
-/// the picture is. A kind that seogo does not decode is refused.
-pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+/// the picture is. `face`: the square that shows the face, when somebody chose one.
+/// A kind that seogo does not decode is refused.
+pub fn small_work(source: &Path, out: &Path, side: u32, face: Option<crate::faces::Square>, most: u64) -> Result<(), String> {
     let len = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
     if len > most {
         return Err("the file is too large".into());
@@ -906,14 +982,21 @@ pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(),
     };
     let p = pixels.ok_or("not a picture that can be made smaller")?;
     let turned = beside(Format::of(&b).ok_or(BROKEN)?, &b).exif.turned;
-    let small = lossy(&square(shrunk(p, side as usize).upright(turned)))?;
+    let small = match face {
+        Some(face) => shrunk(chosen(p.upright(turned), face), side as usize),
+        None => square(shrunk(p, side as usize).upright(turned)),
+    };
+    let small = lossy(&small)?;
     crate::util::write_new_file(out, &small).map_err(|e| e.to_string())
 }
 
 /// Do that in a process of its own.
-pub(crate) fn small(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+pub(crate) fn small(source: &Path, out: &Path, side: u32, face: Option<crate::faces::Square>, most: u64) -> Result<(), String> {
     let mut c = std::process::Command::new(program()?);
     c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string()).arg("--side").arg(side.to_string());
+    if let Some(f) = face {
+        c.arg("--face").arg(f.map(|n| n.to_string()).join(","));
+    }
     let r = crate::child::run(c, SMALL_LIMIT, None).map_err(|e| e.to_string())?;
     if r.code == Some(0) { Ok(()) } else { Err("the picture could not be made smaller".into()) }
 }
@@ -929,6 +1012,9 @@ pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, 
         return Err(format!("the file is {len} bytes, over [resources] max_bytes = {most}"));
     }
     let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    if is_svg(&b) {
+        crate::child::at_most(crate::txn::fault::number("SEOGO_TEST_CONVERT_MB").unwrap_or(SVG_MEMORY) << 20);
+    }
     let (made, copy) = make(&b, open)?;
     crate::util::write_new_file(out, copy.as_deref().unwrap_or(&b)).map_err(|e| e.to_string())?;
     serde_json::to_string(&made).map_err(|e| e.to_string())
@@ -956,6 +1042,9 @@ fn limit(source: &Path) -> Duration {
     let mut head = Vec::new();
     // (a JPEG whose size comes later than this has the time of a small one)
     let read = std::fs::File::open(source).and_then(|f| f.take(4 << 20).read_to_end(&mut head));
+    if is_svg(&head) {
+        return SVG_LIMIT;
+    }
     let pixels = read.ok().and_then(|_| size(&head)).map_or(0, |(w, h)| w.saturating_mul(h));
     limit_of(pixels)
 }
@@ -1250,7 +1339,7 @@ mod tests {
             let (from, to) = (d.path().join("from"), d.path().join("to"));
             let _ = std::fs::remove_file(&to);
             std::fs::write(&from, b).unwrap();
-            small_work(&from, &to, 160, 1 << 20).map(|()| pixels(&std::fs::read(&to).unwrap()))
+            small_work(&from, &to, 160, None, 1 << 20).map(|()| pixels(&std::fs::read(&to).unwrap()))
         };
         let p = small(&whole).unwrap();
         assert_eq!((p.width, p.height, p.alpha), (160, 160, true));

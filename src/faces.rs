@@ -21,6 +21,120 @@ pub const OFF: &str = "<!-- seogo:no-faces -->";
 /// The side of a small picture. A chat shows it as large as it is.
 pub(crate) const SIDE: u32 = 160;
 
+/// The square of a picture that shows the face: its left and upper edge and its side, in
+/// thousandths. Left edge and side are of the width of the picture, the upper edge is of its height.
+pub type Square = [u32; 3];
+
+/// Smallest side of it.
+const LEAST: u32 = 50;
+
+/// What the registry notes: the square (`square`), and of which file it is (`of`), for an older
+/// seogo replaces a file and leaves the note.
+pub(crate) const FACE: &str = "_face";
+
+/// A square as it was given. `shape`: width and height of the picture, when they are known.
+pub fn square(given: &[u32], shape: Option<(usize, usize)>) -> Result<Square, String> {
+    let form = || {
+        format!(
+            "face {given:?}: give the square that shows the face as [x, y, side], in thousandths of the picture: where it begins from the left and from the top, and how wide it is"
+        )
+    };
+    let all: Square = given.try_into().map_err(|_| form())?;
+    let [x, y, side] = all;
+    if x >= 1000 || y >= 1000 || side > 1000 {
+        return Err(form());
+    }
+    if side < LEAST {
+        return Err(format!("face {given:?}: its side is at least {LEAST} thousandths of the width"));
+    }
+    if x + side > 1000 {
+        return Err(format!("face {given:?}: it goes over the right edge; x and side are {} together, and at most 1000", x + side));
+    }
+    // (a thousandth over the lower edge may come from rounding, and is moved into the picture)
+    if let Some((w, h)) = shape {
+        let high = side as f64 * w as f64 / h as f64;
+        if f64::from(y) + high > 1001.0 {
+            let most = (1000.0 - high).floor();
+            return Err(if most < 0.0 {
+                format!("face {given:?}: the picture is {w}x{h}, so a square has at most {} thousandths of its width", h * 1000 / w)
+            } else {
+                format!("face {given:?}: it goes over the lower edge; in this picture ({w}x{h}) y is at most {most} with this side")
+            });
+        }
+    }
+    Ok(all)
+}
+
+/// The note for the registry.
+pub(crate) fn note_of(square: Square, sha256: &str) -> serde_json::Value {
+    serde_json::json!({"square": square, "of": sha256})
+}
+
+/// The square of a registered picture, when somebody chose one for the file that is registered now.
+pub(crate) fn square_of(n: &crate::graph::Node) -> Option<Square> {
+    let all: Vec<u32> = crate::resources::of_now(n, FACE)?.get("square")?.as_array()?.iter().filter_map(|v| v.as_u64()?.try_into().ok()).collect();
+    square(&all, None).ok()
+}
+
+/// The squares of all pictures that are in use, by path.
+pub(crate) fn squares(cfg: &Config, g: &Graph) -> BTreeMap<String, Square> {
+    let Some(rc) = &cfg.resources else { return BTreeMap::new() };
+    let used = g.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
+    used.filter_map(|n| Some((n.get_str("path"), square_of(n)?))).collect()
+}
+
+/// Why there can be no square.
+pub(crate) const NO_SMALL: &str = "face: seogo can make no small picture of this file, so there is no square to choose (it can of WebP, JPEG, PNG and SVG)";
+
+/// Width and height of the picture in a file, as it is looked at.
+pub(crate) fn shape(p: &Path) -> Option<(usize, usize)> {
+    (std::fs::metadata(p).ok()?.len() <= MOST_FILE).then(|| std::fs::read(p).ok()).flatten().and_then(|b| crate::convert::shape(&b))
+}
+
+/// The folder, on this PC, of pictures that were drawn and are not registered: whoever drew one looks
+/// at it there. They go after a while, as chats may still show them.
+const DRAFTS: &str = "drafts";
+const DRAFT_FOR: Duration = Duration::from_secs(30 * 86_400);
+const MOST_DRAFTS: usize = 200;
+
+fn draft(root: &Path, webp: &[u8]) -> Option<String> {
+    let dir = crate::txn::local_folder(root, &[DRAFTS], true).ok()?;
+    let name = format!("{}.webp", &crate::txn::sha256(webp)[..16]);
+    let ours = |f: &std::fs::DirEntry| f.file_name().to_str().and_then(|n| n.strip_suffix(".webp")).is_some_and(|n| is_hash(n, 16));
+    let mut all: Vec<_> = std::fs::read_dir(&dir).ok()?.flatten().filter(ours).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+    all.sort();
+    let over = (all.len() + 1).saturating_sub(MOST_DRAFTS);
+    for (i, (at, p)) in all.iter().enumerate() {
+        if i < over || at.elapsed().is_ok_and(|t| t > DRAFT_FOR) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    // (the same one stays: its small face goes by the time of the file)
+    if !std::fs::read(dir.join(&name)).is_ok_and(|b| b == webp) {
+        util::replace_file(&dir.join(&name), webp).ok()?;
+    }
+    Some(format!(".seogo/local/{DRAFTS}/{name}"))
+}
+
+/// Say in an answer where the picture of this call and its small face are, to be looked at before
+/// anybody is shown them. `rel`: its file, when it has one. `drawn`: what an SVG became, which has no
+/// file yet in a dry run.
+pub(crate) fn look_at(ws: &crate::store::Workspace, v: &mut serde_json::Value, rel: &str, drawn: Option<&[u8]>, face: Option<Square>) {
+    let here = |b: &[u8]| {
+        std::fs::metadata(ws.root.join(rel)).is_ok_and(|m| m.is_file() && m.len() == b.len() as u64) && std::fs::read(ws.root.join(rel)).is_ok_and(|f| f == b)
+    };
+    let rel = match drawn {
+        Some(b) if rel.is_empty() || !here(b) => draft(&ws.root, b),
+        _ => Some(rel.to_string()),
+    };
+    let Some((rel, p)) = rel.and_then(|rel| Some((file(&ws.root, &rel)?, rel))).map(|(p, rel)| (rel, p)) else { return };
+    let mut look = serde_json::json!({"picture": util::slash_path(&p)});
+    if let Some(small) = small(&ws.root, &rel, face) {
+        look["small_face"] = serde_json::json!(util::slash_path(&small));
+    }
+    v["look_at"] = look;
+}
+
 /// Largest file that is made smaller.
 const MOST_FILE: u64 = 64 << 20;
 
@@ -72,8 +186,9 @@ pub(crate) fn file(root: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 /// The small picture of a file of the workspace: a square webp of at most [`SIDE`] pixels, kept in the
-/// state folder of this PC. None: there is none (no picture, broken, too large).
-pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
+/// state folder of this PC. `face`: what of it is shown, when somebody chose that. None: there is none
+/// (no picture, broken, too large).
+pub(crate) fn small(root: &Path, rel: &str, face: Option<Square>) -> Option<PathBuf> {
     let p = file(root, rel)?;
     let about = std::fs::metadata(&p).ok()?;
     if about.len() > MOST_FILE {
@@ -82,7 +197,8 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
     // a chat shows this name while it loads the picture, and reads it aloud
-    let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}", about.len()).as_bytes())[..TAIL];
+    let chosen = face.map(|f| format!(" face {f:?}")).unwrap_or_default();
+    let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}{chosen}", about.len()).as_bytes())[..TAIL];
     let kept = dir.join(format!("{}-{tail}.webp", whose(rel)));
     let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Ok(m) = std::fs::metadata(&kept)
@@ -101,7 +217,7 @@ pub(crate) fn small(root: &Path, rel: &str) -> Option<PathBuf> {
     }
     tidy(&dir);
     let new = dir.join(format!("{}.new", util::ulid()));
-    let made = crate::convert::small(&p, &new, SIDE, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
+    let made = crate::convert::small(&p, &new, SIDE, face, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
     let _ = std::fs::remove_file(&new);
     let b = made.unwrap_or_default();
     crate::txn::fault::run("faces_made");
@@ -205,13 +321,19 @@ pub(crate) fn line(name: &str, path: &Path) -> String {
 pub(crate) struct Pictures {
     template: Option<String>,
     registered: BTreeMap<(String, String), String>,
+    squares: BTreeMap<String, Square>,
 }
 
 impl Pictures {
     pub(crate) fn new(root: &Path, cfg: &Config, g: &Graph) -> Pictures {
         let template = crate::panel::picture_of(root);
         let registered = if template.is_none() { portraits(cfg, g) } else { BTreeMap::new() };
-        Pictures { template, registered }
+        Pictures { template, registered, squares: squares(cfg, g) }
+    }
+
+    /// The square that shows the face in the picture at this path.
+    pub(crate) fn square(&self, rel: &str) -> Option<Square> {
+        self.squares.get(rel).copied()
     }
 
     /// The path of somebody's picture in the workspace.
@@ -234,7 +356,15 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], bri
     let mut lines = Vec::new();
     for some in files.chunks(AT_ONCE) {
         let made: Vec<Option<PathBuf>> = std::thread::scope(|s| {
-            let all: Vec<_> = some.iter().map(|(_, rel)| s.spawn(move || small(root, rel))).collect();
+            let all: Vec<_> = some
+                .iter()
+                .map(|(_, rel)| {
+                    s.spawn({
+                        let face = pictures.square(rel);
+                        move || small(root, rel, face)
+                    })
+                })
+                .collect();
             all.into_iter().map(|t| t.join().ok().flatten()).collect()
         });
         for ((i, _), p) in some.iter().zip(made) {
@@ -276,13 +406,13 @@ mod tests {
         std::fs::write(d.path().join("people/0002-bori/avatar.webp"), "broken").unwrap();
         let dir = d.path().join(".seogo/local/faces");
         // (its name is known when it was made once)
-        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp"), None);
+        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp", None), None);
         let kept = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "webp")).unwrap();
         std::fs::remove_file(&kept).unwrap();
         FAILED.lock().unwrap().clear();
         let good = kept.clone();
         crate::txn::fault::on("faces_made", move || std::fs::write(&good, "good").unwrap());
-        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp"), Some(kept.clone()));
+        assert_eq!(small(d.path(), "people/0002-bori/avatar.webp", None), Some(kept.clone()));
         assert_eq!(std::fs::read(&kept).unwrap(), b"good");
     }
 

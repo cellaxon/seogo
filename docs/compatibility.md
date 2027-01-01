@@ -155,6 +155,16 @@ No setting and no format is new, and 0.6.3 reads every folder.
 
 Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
 
+Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
+
+| setting or argument | where | shared |
+|---|---|---|
+| `face` and `made` in `resource_register` (also in `pictures`) and `resource_update` | MCP tool arguments | n/a |
+| `_face`, `_made` and `source` in `_parts` in a line of the registry, and the `.svg` beside a webp ([what for](config.md#pictures-from-an-svg)) | files of the workspace | yes; 0.6.4 passes over the first two and takes the source along, see [going back](#going-back-from-070-to-064) |
+| `.seogo/local/drafts/` | the state of this computer | no |
+
+An SVG given as `source` for a portrait, a reference or a kept photo becomes a webp from 0.7.0 on. 0.6.4 copies it as it is, and refuses it for a kept photo.
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
@@ -180,6 +190,14 @@ answers `invalid_argument` (unknown field).
 - **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
 - It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
 - It needs free space in the state folder of this computer: all files that git has, plus 500 MB.
+
+### Going back from 0.7.0 to 0.6.4
+
+`seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
+
+- A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`. When the old name stands in the SVG, e.g. in a remark, `node_rename` of 0.6.4 writes the new one there; the picture stays as it is.
+- The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
+- `seogo pack export` asks again how a picture was made.
 
 ### Going back from 0.6.4 to 0.6.3
 

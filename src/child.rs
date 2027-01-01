@@ -140,6 +140,19 @@ pub(crate) fn keep_own_output() {
     os::keep_own_output();
 }
 
+/// From now on this process may have this much memory (Windows and Linux): it breaks when it asks for more.
+pub(crate) fn at_most(bytes: u64) {
+    #[cfg(windows)]
+    os::at_most(bytes);
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        let _ = setrlimit(Resource::Data, Rlimit { current: Some(bytes), maximum: Some(bytes) });
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = bytes;
+}
+
 /// Wait at most [`ENDING`] until `ended`.
 fn wait_until(mut ended: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
@@ -178,9 +191,9 @@ mod os {
     use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, NTSTATUS, SetHandleInformation};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
-        SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, GetCurrentProcess};
 
@@ -243,6 +256,20 @@ mod os {
     impl Drop for Starting {
         fn drop(&mut self) {
             Self::all_end_with_seogo(false);
+        }
+    }
+
+    /// See [`super::at_most`]. The handle stays open, and ends with the process.
+    pub(super) fn at_most(bytes: u64) {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = bytes as usize;
+        let size = std::mem::size_of_val(&info) as u32;
+        // SAFETY: plain Win32 calls with a buffer of the given size; without a handle they only fail
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const info).cast(), size);
+            AssignProcessToJobObject(h, GetCurrentProcess());
         }
     }
 

@@ -438,6 +438,7 @@ write_req! {
         #[serde(default)]
         pub fields: Map<String, Value>,
         /// A new file to keep a copy of (kinds with mode copy or `keeps`): workspace-relative, or absolute inside `[resources] import_roots`.
+        /// An SVG of a person becomes a webp and lies beside it; with dry_run `look_at` names the picture, to be looked at first.
         #[serde(default)]
         pub source: Option<String>,
         /// A short name for the file of a kept picture; else the name of the original.
@@ -449,7 +450,13 @@ write_req! {
         /// true: you opened the picture (of a video: looked at stills of all of it) and `text` is what it shows.
         #[serde(default)]
         pub checked: bool,
-        /// Up to 20 pictures to keep at once, instead of source; id and fields count for those without their own.
+        /// How the picture was made: "drawn", "generated" (by a program for pictures) or "photo".
+        #[serde(default)]
+        pub made: Option<String>,
+        /// The square that shows the face, [x, y, side] in thousandths of the picture, e.g. [200, 105, 605]: for the small picture in chats.
+        #[serde(default)]
+        pub face: Vec<u32>,
+        /// Up to 20 pictures to keep at once, instead of source; id, fields and made count for those without their own.
         #[serde(default)]
         pub pictures: Vec<PictureReq>,
     }
@@ -470,6 +477,10 @@ pub struct PictureReq {
     pub checked: bool,
     #[serde(default)]
     pub fields: Map<String, Value>,
+    #[serde(default)]
+    pub made: Option<String>,
+    #[serde(default)]
+    pub face: Vec<u32>,
 }
 
 write_req! {
@@ -489,6 +500,12 @@ write_req! {
         /// Path of a small picture of the file, as in resource_register; with `ids` a pattern. "" takes it away.
         #[serde(default)]
         pub preview: Option<String>,
+        /// "drawn", "generated" or "photo"; "" takes it away.
+        #[serde(default)]
+        pub made: Option<String>,
+        /// The square that shows the face, as in resource_register; [] takes it away.
+        #[serde(default)]
+        pub face: Option<Vec<u32>>,
         /// "active" brings an archived file back.
         #[serde(default)]
         pub status: Option<String>,

@@ -638,6 +638,9 @@ that persona (what the ledger says they are called, else the whole name: a surna
 - The small picture of a persona (`src/faces.rs`, `convert-picture --side 160`) is made in such a process too, of a JPEG, a PNG or a webp that does not move. It is a square of at most 160 pixels: the middle of a wide picture, nearly the top
   of a high one, and never larger than the picture is. It lies in `.seogo/local/faces/`, by path, size and time of the portrait, so a changed portrait gets a new one. What cannot be made smaller (it is broken) is noted
   with an empty file, or in memory where none can be written, and tried again after an hour; a file over 64 MiB is passed over each time. The panel and the room card use the same ones; a card is never late or refused because of one that fails.
+- An SVG (`src/svg.rs`, with `resvg` without its features: no fonts, no text, no decoders of pictures) is a program of somebody else and goes through that process too, with 5 seconds. It is read by a list of the elements and attributes that may be in it, so what
+  nobody thought of is refused and not ignored; the library itself is told to open nothing. The pixels go the way of a PNG. The SVG is kept because a later change, e.g. another expression, begins with it; it is never shown, and a change of a name does not write into it.
+- The square of a face is part of the name of the small picture, so another one makes a new file, and a picture without one has the name that it always had. The note keeps the numbers as they were given; what rounding puts over the edge is moved into the picture when it is cut.
 - The pictures of a pack go through the same process (`convert-picture --clean`), which keeps nothing beside the picture. Of a webp only the form is checked; it is not decoded there, so
   one that is damaged inside its picture data is not noticed.
 - What becomes of a pack in a folder is planned in one place (`pack/place.rs`, which writes nothing): numbers, lines, texts, pictures, and what the user has to say first. `pack/import.rs` puts that into a folder in use,
@@ -651,8 +654,9 @@ that persona (what the ledger says they are called, else the whole name: a surna
 - A pack from GitHub (`pack/github.rs`) is fetched with `curl` by the command, never by the server: the branches from the address that git itself asks, then the zip of one commit. No git is run, so no login of this computer is used.
 - A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
   file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
-- What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.
-  Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media` and `_parts` say with `of` which file they are about.
+- What belongs to a registered file (`_parts` in its line: `preview`, and `source`, the SVG of a drawn picture) is no resource of its own, or it would be in every list, number and pick.
+  Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media`, `_parts`, `_made` and `_face` say with `of` which file they are about: an older seogo that replaces the file leaves them in the line, and they do not count then.
+- A pack leaves the source of a picture out. Its format takes pictures and plain texts only, every import so far leaves an SVG out, and a comment or an id in an SVG may say what nobody meant to give away. A backup is for oneself and has it.
 - Registered resources whose file is not on this computer say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 

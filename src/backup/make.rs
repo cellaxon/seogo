@@ -320,13 +320,14 @@ impl Taken {
             }
         }
         let memory = memory_places(cfg);
+        let sources = crate::parts::sources(s);
         let pictures = t.list.pictures.clone();
         let mut left_by_choice = 0;
         let mut all: BTreeMap<String, bool> = known.into_iter().map(|rel| (rel, false)).collect();
         for (rel, looks) in &registered {
             let size = regular(&ws.root, rel).map(|m| m.len());
             // (a text that is registered is no picture: it belongs to the folder)
-            let text = files::media(rel).is_none();
+            let text = files::media(rel).is_none() && !sources.contains(rel);
             match size {
                 None => {
                     // (one that was taken out long ago may be gone for good)

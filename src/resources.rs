@@ -183,12 +183,28 @@ pub struct Change<'a> {
     pub expect_sha: Option<&'a str>,
     /// Where the preview of the file is ([`parts`]); "" takes it away.
     pub preview: Option<&'a str>,
+    /// How the picture was made ([`pictures::MADE`]); "" takes it away.
+    pub made: Option<&'a str>,
+    /// The square that shows the face ([`crate::faces::Square`]); an empty one takes it away.
+    pub face: Option<&'a [u32]>,
 }
 
 impl Default for Change<'_> {
     fn default() -> Self {
         static NONE: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
-        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None, add: None, checked: false, expect_sha: None, preview: None }
+        Change {
+            ids: &[],
+            description: None,
+            replace_with: None,
+            fields: &NONE,
+            status: None,
+            add: None,
+            checked: false,
+            expect_sha: None,
+            preview: None,
+            made: None,
+            face: None,
+        }
     }
 }
 
@@ -251,6 +267,8 @@ pub struct Which<'a> {
     pub media: Option<&'a str>,
     /// Where the preview of each file is ([`parts`]).
     pub preview: Option<&'a str>,
+    /// How all of them were made ([`pictures::MADE`]).
+    pub made: Option<&'a str>,
 }
 
 /// What a folder may be asked for.
@@ -517,6 +535,8 @@ fn find(
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum As {
     Archived,
+    /// Of a picture that was drawn.
+    Source,
     /// Of another file.
     Preview,
     Used,
@@ -533,7 +553,11 @@ fn known(s: &Snapshot, rc: &ResourcesConfig) -> HashMap<String, As> {
         };
         add(&n.get_str("path"), if used { As::Used } else { As::Archived });
         // (also of one that was archived: it did not become a photo by that)
-        parts::previews(n).for_each(|p| add(&p, As::Preview));
+        for (what, known) in [(parts::PREVIEW, As::Preview), (parts::SOURCE, As::Source)] {
+            if let Some((p, _)) = parts::part_of(n, what) {
+                add(p, known);
+            }
+        }
     }
     m
 }
@@ -543,6 +567,7 @@ fn not_known(known: &HashMap<String, As>, rel: &str, skipped: &mut Skipped) -> b
         None => return true,
         Some(As::Used) => skipped.add("already registered", rel),
         Some(As::Preview) => skipped.add("the preview of a registered file", rel),
+        Some(As::Source) => skipped.add("the source of a registered picture", rel),
         Some(As::Archived) => skipped.add("archived before (resource_update with status \"active\" brings one back)", rel),
     }
     false
@@ -615,6 +640,7 @@ pub fn register_some(ws: &Workspace, m: &Many, which: Which, o: &Opts, most: Dur
     if let Some(p) = which.preview {
         parts::for_many(p)?;
     }
+    let made = pictures::made(which.made, false)?;
     if let Some(c) = which.media.filter(|c| !CLASSES.contains(c)) {
         return Err(format!("media {c:?}: use one of {}", CLASSES.join(", ")));
     }
@@ -708,7 +734,7 @@ pub fn register_some(ws: &Workspace, m: &Many, which: Which, o: &Opts, most: Dur
     })?;
     let files: Vec<&str> = read.iter().flat_map(|r| std::iter::once(r.file.rel.as_str()).chain(r.preview.as_ref().map(parts::Seen::rel))).collect();
     said.git = crate::ingit::note(ws, m.kind, &files);
-    accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), &said, o))
+    accept::op_on_all(ws, || write_many(ws, m, (&read, made), left, skipped.clone(), &said, o))
 }
 
 /// What the answer of [`register_some`] says that is known before the write.
@@ -731,7 +757,15 @@ fn hashes(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind) -> HashSet<((
 
 /// The write of [`register_many`]: only whether the files are still the ones
 /// that were read, and not registered meanwhile, is looked at again.
-fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, said: &Told, o: &Opts) -> Result<Value, String> {
+fn write_many(
+    ws: &Workspace,
+    m: &Many,
+    (files, made): (&[Read], Option<&str>),
+    left: usize,
+    mut skipped: Skipped,
+    said: &Told,
+    o: &Opts,
+) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     write::writable(cfg)?;
@@ -761,8 +795,9 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let about = r.file.about.as_ref();
         let checked = about.and_then(|a| a.checked(&r.hash, r.bytes));
         // (one that changed since is left out alone)
-        let parts = r.preview.as_ref().filter(|p| p.still(ws)).map(|p| p.new_parts(&(r.hash.clone(), r.bytes)));
-        let more = [(pictures::CHECKED, &checked), (media::MEDIA, &r.media), (parts::PARTS, &parts)];
+        let parts = r.preview.as_ref().filter(|p| p.still(ws)).and_then(|p| parts::new([p.entry()], &(r.hash.clone(), r.bytes)));
+        let made = made.map(|m| pictures::note_of_made(m, &r.hash));
+        let more = [(pictures::CHECKED, &checked), (media::MEDIA, &r.media), (parts::PARTS, &parts), (pictures::MADE, &made)];
         let more: Vec<(&str, &Value)> = more.into_iter().filter_map(|(k, v)| Some((k, v.as_ref()?))).collect();
         let description = about.map_or(m.description, |a| &a.description);
         let line = |id: &str, recorded: &str| register_event(kind, (&owner.ty, &owner.id), &file, description, (&r.file.fields, &more), id, (&date, recorded));

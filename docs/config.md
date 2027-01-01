@@ -866,7 +866,7 @@ A persona can answer with their small picture above the name label. The room car
   first one in the rule `common`; a folder from before has none, so nothing changes there until somebody adds it.
 - In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every computer and every new chat follows them.
 - Only chats that show pictures get them: the text that `seogo setup --connect` writes for a bot says that its chats do. An agent without that sentence leaves the line out. A bot from before gets the sentence with the next `seogo setup --apply`.
-- seogo makes the picture (160 x 160, webp) on each computer in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Somebody without a portrait, or with one that cannot be read, has only the label. When this computer has chosen other pictures for its panel (`--panel-picture`), the card has those.
+- seogo makes the picture (160 x 160, webp) on each computer in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Which part of the portrait it shows can be [chosen](#face-and-made) (`face`). Somebody without a portrait, or with one that cannot be read, has only the label. When this computer has chosen other pictures for its panel (`--panel-picture`), the card has those.
 
 #### The keeper
 
@@ -1144,6 +1144,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 | the file | what is kept |
 |---|---|
 | JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
+| SVG | A webp of it, its longer side with 1024 pixels, and the SVG beside that as its source: [pictures from an SVG](#pictures-from-an-svg). |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
 | cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory, two minutes when the computer is busy; a picture gets a minute, a big one up to four and a half) | Nothing. |
 
@@ -1158,6 +1159,27 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - **Another file in the place of a photo or a video**: `resource_update` with its `id` and `replace_with`. The new one is kept like every other, with an id of its own, and has the description and fields of the one before
   unless you give others; that one is archived. Only one in use can be replaced: of an archived one the answer names the one that has its place. The file of the one before stays as it is, also when it is damaged. When the very same file is only missing, it goes back to its place.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
+
+<a id="pictures-from-an-svg"></a>**Pictures from an SVG.** An agent that can write SVG can draw a persona whom somebody made up; `seogo guide photos` says how. Chats and the panel show no SVG, so seogo makes a webp of it, registers that, and keeps the SVG beside
+it with the same name and the ending `.svg`. It does so for a kept photo and for copies (`mode = "copy"`) of the kinds `portrait`, `reference` and `photo`, by their name or their `use`. Every other kind, e.g. one for logos, and a file that is
+registered where it lies keep an SVG as it is. What is in the file counts, not its name.
+
+```json
+{"id": "0002", "kind": "portrait", "source": "inbox/mira.svg", "face": [240, 120, 520], "text": "Mira, with a red scarf", "dry_run": true}
+```
+
+- **Look first.** The answer has `look_at`, also with `dry_run`: `picture` and `small_face`, the paths of the webp and of the small picture that chats would show. What is not registered yet lies in `.seogo/local/drafts/` for 30 days, the last 200.
+- **What may be in it:** `svg`, `g`, `path`, `circle`, `ellipse`, `rect`, `line`, `polyline`, `polygon`, `defs`, `linearGradient`, `radialGradient`, `stop` and `clipPath`, with a `viewBox` (or `width` and `height`), colours and lines as attributes, and `url(#name)` of something in the same file.
+  Everything else is refused with its line and column: scripts, `style`, text, pictures, `use`, filters, animations, addresses, a DOCTYPE. So is more than 64 KB, 500 elements or 16 of them in each other, a side more than 8 times the other one, a `clip-path` on or inside a `clipPath`, and a picture that takes longer than 5 seconds or, on Windows and Linux, more than 512 MB of memory. Nothing is written then.
+- **The source goes with its picture**: into the archive and back, to a new name or another computer, into git or not, into a [backup](#backups), and away when the picture is deleted for good. `replace_with` a new SVG replaces both; with another picture the SVG goes. An SVG that somebody changed beside the picture, or that is registered elsewhere too, stays, and the answer says so. Answers name it in `source` (`absolute_path`, `exists`,
+  and `old` when the picture is another one than was made of it). It is no file of its own, and a [pack](#a-pack-for-others) has only the picture.
+
+<a id="face-and-made"></a>**The face, and how a picture was made.** Two things that `resource_register` and `resource_update` take for a picture:
+
+- `face`: the square that shows the face, `[x, y, side]` in thousandths: `x` and `side` of the width, `y` of the height. The side is at least 50. The small picture in [chats](#faces-above-the-answers) and in the panel is this square. Without it seogo takes the middle of a wide picture and nearly the top of a high one. `[]` takes it away.
+- `made`: `"drawn"`, `"generated"` (by a program for pictures) or `"photo"`. A picture from an SVG is `drawn` unless you say otherwise. `seogo pack export` uses it and does not ask again; a photo goes into a pack only when you name it. `""` takes it away.
+
+A file that is replaced loses both.
 
 <a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo
 does not play a video and makes no pictures of it.

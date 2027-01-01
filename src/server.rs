@@ -774,7 +774,13 @@ impl Seogo {
         let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm, &None);
         let many = |from| {
             let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
-            resources::register_some(&self.ws, &m, resources::Which { media: r.media.as_deref(), preview: r.preview.as_deref() }, &o, resources::READING)
+            resources::register_some(
+                &self.ws,
+                &m,
+                resources::Which { media: r.media.as_deref(), preview: r.preview.as_deref(), made: r.made.as_deref() },
+                &o,
+                resources::READING,
+            )
         };
         let keeps = || self.ws.config().is_ok_and(|c| c.resources.as_ref().is_some_and(|rc| rc.kinds.iter().any(|k| k.name == r.kind && k.mode == "link")));
         if r.checked && (r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
@@ -783,6 +789,10 @@ impl Seogo {
         if r.media.is_some() && !(r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
             return Err(fail("media is for a folder or a pattern as path".into()));
         }
+        if !r.face.is_empty() && (r.catalog.is_some() || !r.pictures.is_empty() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
+            return Err(fail("face is for one picture at a time; in `pictures` each has its own".into()));
+        }
+        let own = (!r.face.is_empty()).then_some(&r.face[..]);
         if r.preview.is_some() && !r.pictures.is_empty() {
             return Err(fail("preview is for one video at a time (source), not for pictures".into()));
         }
@@ -802,6 +812,8 @@ impl Seogo {
                         fields,
                         preview: None,
                         instead: None,
+                        made: p.made.as_deref().or(r.made.as_deref()),
+                        face: (!p.face.is_empty()).then_some(&p.face[..]),
                     })
                 };
                 let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
@@ -812,7 +824,18 @@ impl Seogo {
             _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
             (None, None, Some(source), Some(id)) if keeps() => {
                 let (name, preview) = (r.name.as_deref(), r.preview.as_deref());
-                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview, instead: None };
+                let p = keep::Picture {
+                    owner: id,
+                    source,
+                    name,
+                    description: &r.text,
+                    checked: r.checked,
+                    fields: &r.fields,
+                    preview,
+                    instead: None,
+                    made: r.made.as_deref(),
+                    face: own,
+                };
                 keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
             }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
@@ -821,7 +844,8 @@ impl Seogo {
             (None, _, _, None) => Err("give the owner as `id`".into()),
             (None, path, source, Some(id)) => {
                 let a = write::RegisterArgs { owner: id, kind: &r.kind, path: path.as_deref(), source: source.as_deref(), description: &r.text };
-                write::resource_register_as(&self.ws, &a, &write::Also { fields: Some(&r.fields), checked: r.checked, preview: r.preview.as_deref() }, &o)
+                let also = write::Also { fields: Some(&r.fields), checked: r.checked, preview: r.preview.as_deref(), made: r.made.as_deref(), face: own };
+                write::resource_register_as(&self.ws, &a, &also, &o)
             }
         };
         self.wrote(&c, "resource_register", r.diff, v)
@@ -845,6 +869,8 @@ impl Seogo {
             checked: r.checked,
             expect_sha: r.expect_sha.as_deref(),
             preview: r.preview.as_deref(),
+            made: r.made.as_deref(),
+            face: r.face.as_deref(),
         };
         self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
