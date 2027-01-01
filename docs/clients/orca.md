@@ -122,7 +122,7 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
 
 ## Several computers
 
-**Recommended: your bot stays on one computer, with its folder and seogo, and can start work on the others.** You connect them with [Orca's remote connection](https://orca.dev/docs/remote-servers) (Remote Orca Servers).
+**Recommended: your bot stays on one computer, with its folder and seogo, and can start work on the others.** Its chats can be continued there, too. You connect the computers with [Orca's remote connection](https://orca.dev/docs/remote-servers) (Remote Orca Servers).
 Computers that each have a folder of their own, with a repository of its own, are fine as they are.
 
 Why one computer:
@@ -138,6 +138,7 @@ How:
 3. **So that the bot can hand out work:** make an access link in Orca on the other computer, and add it as a server on the computer with the bot ([the steps](https://orca.dev/docs/remote-servers#recommended-desktop-app--tailscale)).
    Then ask the bot to start the work there ([how agents do that](https://orca.dev/docs/cli/orchestration#federated-workers-optional)).
 4. **If you also want to control the bot's computer from the other one**, connect the other way too: a second link, made on the computer with the bot and added on the other.
+   The bot then also shows in Orca on the other computer, and its chats can be continued there. (Tried with two Windows computers.)
 
 An agent on the other computer needs the project it works on, as a clone of its own that is added to Orca there, and its agent program installed and signed in there.
 It needs neither the folder of the bot nor seogo nor a bot: the bot tells it what it has to know.
@@ -148,7 +149,7 @@ What to know:
   Connect only computers of your own, and never open the port of Orca to the internet.
 - **The computer with the bot must be on, awake and online, with Orca running**, and so must the other one while an agent works there. On Windows, keep the Orca app open.
 - **Nothing to open for seogo.** Its server listens on 127.0.0.1 only, and the bot reaches it because it runs on the same computer. An agent on another computer doesn't reach the tools by that address.
-- **It is beta**, says Orca. Its docs don't say outright that you can go on with each chat of the bot from the other computer, so try that first.
+- **The connection is beta**, says Orca.
 - **One computer is one copy.** Make [backups](../config.md#backups).
 
 **When no computer can stay on, or you must work offline**, give each computer a copy of the repository instead: `seogo sync` brings the copies together, and the server can
