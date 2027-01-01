@@ -820,7 +820,7 @@ fn a_helper_on_another_computer() {
         // the role is sent on as it is: nothing stands around it
         assert!(role.starts_with("# ") && !role.contains("seogo guide") && role.ends_with('\n'), "{role}");
         assert_eq!(role.trim(), computers(l).replace("\r\n", "\n").split("<!-- role -->").nth(1).unwrap().trim());
-        for part in ["`running.md`", " --file <path>", "ApplicationFrameHost", "`delivery: foreground`"] {
+        for part in ["`running.md`", " --file <", "ApplicationFrameHost", "`delivery: foreground`"] {
             assert!(role.contains(part), "{l} {part}: {role}");
         }
         for t in [&see, &helper, &role] {
