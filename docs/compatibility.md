@@ -162,7 +162,7 @@ Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
 |---|---|---|
 | `face` and `made` in `resource_register` (also in `pictures`) and `resource_update` | MCP tool arguments | n/a |
 | `_face`, `_made` and `source` in `_parts` in a line of the registry, and the `.svg` beside a webp ([what for](config.md#pictures-from-an-svg)) | files of the workspace | yes; 0.6.4 passes over the first two and takes the source along, see [going back](#going-back-from-070-to-064) |
-| `.seogo/local/drafts/`, `.seogo/local/newface/` ([what for](config.md#somebody-new)) | the state of this computer | no; 0.6.4 leaves both alone |
+| `.seogo/local/drafts/`, `.seogo/local/picture-agent.json`, `.seogo/local/newface/` ([what for](config.md#somebody-new)) | the state of this computer | no; 0.6.4 leaves them alone |
 | `seogo newface` and the topic `newface` of `workspace_guide` and `seogo guide` | command, MCP tool argument | n/a |
 | the kind `expression` in new folders ([what for](config.md#the-kind-for-expressions)) | `seogo.toml`, the registry | yes; a kind like any other for 0.4.0 and later |
 | `<!-- seogo:no-expressions -->`, `<!-- seogo:expressions -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.6.4 |

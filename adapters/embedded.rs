@@ -29,6 +29,9 @@ pub struct Texts {
     /// How a target has work done on another computer: parts of the topic `other-pc` of the guide
     /// (`src/guide.rs`), between `<!-- name -->` lines. Empty when it reaches none.
     pub computers: &'static str,
+    /// How a target has pictures made by another agent, for the topic `newface` (`src/newface/agent.rs`):
+    /// the parts `find`, `hand-over` and `wait`. Empty without `[pictures]` in its `adapter.toml`.
+    pub pictures: &'static str,
 }
 
 /// An event of a client at which `seogo hook` says something (`src/hook.rs`).
@@ -66,6 +69,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             nightly: include_str!("orca/nightly.en.md"),
             weekly: include_str!("orca/weekly.en.md"),
             computers: include_str!("orca/computers.en.md"),
+            pictures: include_str!("orca/pictures.en.md"),
         },
         Texts {
             lang: "ko",
@@ -76,6 +80,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             nightly: include_str!("orca/nightly.ko.md"),
             weekly: include_str!("orca/weekly.ko.md"),
             computers: include_str!("orca/computers.ko.md"),
+            pictures: include_str!("orca/pictures.ko.md"),
         },
     ],
     panel: &[

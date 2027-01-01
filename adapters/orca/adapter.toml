@@ -107,6 +107,11 @@ now = "avatar"
 drawing = "mascot:"
 page = "orca://bot/{id}"
 
+# the agents that it can start and that make pictures, the first choice first. Both were tried. (Others that it
+# can start may be able to: nobody tried.) How they are found and asked is in pictures.<language>.md
+[pictures]
+agents = [{ id = "antigravity", title = "Antigravity" }, { id = "codex", title = "Codex" }]
+
 # what opens a link on each system. (Only the one of Windows was tried with Orca)
 [link]
 windows = ["cmd", "/c", "start", "", "{link}"]

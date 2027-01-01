@@ -10,18 +10,22 @@
 //! the tools, and a call whose answer got lost writes nothing twice.
 //!
 //! Where the pictures come from is one field ([`State::from`]), and the guide has one part for each way
-//! (`newface.way.<from>`).
+//! (`newface.way.<from>`). What a program for pictures makes has its rules in [`agent`].
 
 use crate::config::{Config, ResourceKind, ResourcesConfig, TypeDef};
 use crate::parts::Incoming;
 use crate::store::Workspace;
 use crate::util::{self, value_str};
-use crate::{convert, faces, guide, keep, persona, pictures, requests, txn, write};
+use crate::{connect, convert, faces, guide, keep, persona, pictures, requests, txn, write};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+mod agent;
+use agent::{Asked, Pause};
+pub use agent::{STYLES, WHYS, ask, take};
 
 const FOLDER: &str = "newface";
 const STATE: &str = "state.json";
@@ -53,8 +57,9 @@ const PERSON: &str = "person";
 /// How a picture of a real person was made.
 const PHOTO: &str = "photo";
 
-/// Where the pictures come from: the agent draws them, or the user puts them in.
-pub const WAYS: [&str; 2] = ["svg", "own"];
+/// Where the pictures come from: the agent draws them, the user puts them in, or a program for
+/// pictures makes them ([`agent`]).
+pub const WAYS: [&str; 3] = ["svg", "own", agent::WAY];
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct State {
@@ -86,6 +91,19 @@ struct State {
     /// The person was asked for, and nobody looked yet whether they are there ([`taken_up`]).
     #[serde(default)]
     begun: bool,
+    /// Who makes the pictures, where `from` is [`agent::WAY`] (or was, until it failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    /// One of [`STYLES`]; none: the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<Asked>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pause: Option<Pause>,
+    /// How often in a row nobody knew why nothing came.
+    #[serde(default, skip_serializing_if = "is_first")]
+    tries: u32,
     /// What a later seogo wrote.
     #[serde(flatten)]
     more: Map<String, Value>,
@@ -111,6 +129,9 @@ struct Picture {
     square: Option<faces::Square>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     made: Option<String>,
+    /// Who made it, when it is from a program for pictures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
     /// The face that was chosen when it came: with another face it does not count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     of: Option<u32>,
@@ -340,9 +361,9 @@ impl State {
         }
         let open = self.open(places);
         if self.person.is_none() {
-            return if open.iter().any(|w| w == BODY) { Step::Body } else { Step::Person };
+            return if open.iter().any(|w| w == BODY) && !self.body_later() { Step::Body } else { Step::Person };
         }
-        if !open.is_empty() {
+        if !open.is_empty() && self.paused().is_none() {
             return Step::Rest(open);
         }
         match (self.done.contains_key(PERSON), self.left(places).is_empty()) {
@@ -472,6 +493,9 @@ pub(crate) fn is_taken(root: &Path, path: &Path) -> bool {
 pub struct About {
     pub looks: Option<String>,
     pub from: Option<String>,
+    /// The program that makes the pictures: [`agent`].
+    pub agent: Option<String>,
+    pub style: Option<String>,
     pub lang: Option<String>,
     /// A JSON file with `fields` and `docs`.
     pub person: Option<PathBuf>,
@@ -509,7 +533,9 @@ pub fn start(ws: &Workspace, a: &About, room: Option<&str>) -> Result<Value, Str
     let (t, places) = places(&cfg)?;
     allowed(&cfg, t, room)?;
     let lang = crate::summary::text::language(a.lang.as_deref()).to_string();
-    let (looks, from) = (looks(a.looks.as_deref().unwrap_or_default())?, way(a.from.as_deref().unwrap_or(WAYS[0]))?);
+    let looks = looks(a.looks.as_deref().unwrap_or_default())?;
+    let style = a.style.as_deref().map(agent::style).transpose()?;
+    let (from, agent) = agent::who(ws, a.from.as_deref(), a.agent.as_deref())?.unwrap_or((WAYS[0].into(), None));
     let s = {
         let _lock = lock(&ws.root)?;
         let file = folder(&ws.root, true)?.join(NEXT);
@@ -532,6 +558,11 @@ pub fn start(ws: &Workspace, a: &About, room: Option<&str>) -> Result<Value, Str
             person: None,
             done: BTreeMap::new(),
             begun: false,
+            agent,
+            style,
+            asked: None,
+            pause: None,
+            tries: 0,
             more: Map::new(),
         };
         save(&ws.root, &s)?;
@@ -549,7 +580,8 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
     let cfg = ws.config()?;
     let (t, places) = places(&cfg)?;
     let looks = a.looks.as_deref().map(looks).transpose()?;
-    let from = a.from.as_deref().map(way).transpose()?;
+    let who = agent::who(ws, a.from.as_deref(), a.agent.as_deref())?;
+    let style = a.style.as_deref().map(agent::style).transpose()?;
     let not_there = |s: &State| {
         if s.done.contains_key(PERSON) {
             return Err(format!("{} is in the workspace already; change it there (workspace_guide(topic=\"person\"))", s.name()));
@@ -565,8 +597,8 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
         }
         None => None,
     };
-    if looks.is_none() && from.is_none() && person.is_none() {
-        return Err("give --person, --looks or --from".into());
+    if looks.is_none() && who.is_none() && style.is_none() && person.is_none() {
+        return Err("give --person, --looks, --style, --from or --agent".into());
     }
     let (s, ()) = change(&ws.root, n, |s| {
         if person.is_some() {
@@ -574,7 +606,13 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
             not_there(s)?;
         }
         s.looks = looks.unwrap_or(std::mem::take(&mut s.looks));
-        s.from = from.unwrap_or(std::mem::take(&mut s.from));
+        s.style = style.or(s.style.take());
+        if let Some((from, agent)) = who {
+            (s.from, s.agent, s.pause, s.tries) = (from, agent, None, 0);
+            if let Some(asked) = &mut s.asked {
+                asked.open = false;
+            }
+        }
         s.person = person.or(s.person.take());
         Ok(())
     })?;
@@ -652,6 +690,8 @@ struct New {
     text: String,
     square: Option<faces::Square>,
     made: Option<String>,
+    /// It lies where a program for pictures puts them down.
+    generated: bool,
 }
 
 /// One for all, or one for each.
@@ -674,7 +714,12 @@ fn read(ws: &Workspace, rc: &ResourcesConfig, n: u32, (what, file): &(String, St
     if svg {
         crate::svg::small_enough(data.len() as u64).map_err(|e| format!("{file}: {e}"))?;
     }
-    let made = pictures::made(made, svg)?.map(String::from);
+    // (that is where it is from, whatever somebody says: the mark of its maker in the file is gone below)
+    let generated = agent::is_from(ws, n, &source);
+    if generated && svg {
+        return Err(format!("{file}: an SVG is no picture of a program for pictures"));
+    }
+    let made = if generated { Some("generated".to_string()) } else { pictures::made(made, svg)?.map(String::from) };
     util::write_new_file(&from.abs, &data).map_err(io)?;
     convert::shown(&from.abs, &out.abs, rc.max_bytes).map_err(|e| format!("{file}: {e}"))?;
     let webp = std::fs::read(&out.abs).map_err(io)?;
@@ -684,7 +729,7 @@ fn read(ws: &Workspace, rc: &ResourcesConfig, n: u32, (what, file): &(String, St
             "{file}: say with --made whether it is drawn, generated or a photo of a real person: of a real person nothing is drawn. Ask the user when that is not clear"
         ));
     }
-    Ok(New { what, webp, svg: svg.then_some(data), text: String::new(), square, made })
+    Ok(New { what, webp, svg: svg.then_some(data), text: String::new(), square, made, generated })
 }
 
 /// What [`add`] is told about the pictures: each once for all of them, or once for each.
@@ -696,6 +741,63 @@ pub struct Take {
     /// The number of a picture that this one corrects, and that nobody saw yet. It keeps the number, for
     /// the user counts what they are shown. The files of the one before stay until [`remove`].
     pub instead: Option<u32>,
+    /// The user wants drawings beside the pictures of a program.
+    pub mixed: bool,
+}
+
+/// Put pictures that were read into the folder and the state. Returns their numbers.
+fn put(ws: &Workspace, s: &mut State, new: Vec<New>, instead: Option<u32>) -> Result<Vec<u32>, String> {
+    if s.pictures.len() + new.len() > MOST {
+        return Err(format!("{} has {} pictures, and {MOST} is the most", s.number, s.pictures.len()));
+    }
+    let dir = txn::local_folder(&ws.root, &[FOLDER, &s.number.to_string(), TAKEN], true)?;
+    let mut ids = Vec::new();
+    for p in new {
+        // (an expression keeps the way it was written first)
+        let what = s.pictures.iter().find(|q| same(&q.what, &p.what)).map_or(p.what, |q| q.what.clone());
+        let before = instead.map(|k| s.corrected(k, &what)).transpose()?;
+        let (id, tries) = before.as_ref().map_or((s.next, 0), |b| (b.n, b.tries + 1));
+        let plain = SLOTS.into_iter().find(|slot| *slot == what).unwrap_or(ResourceKind::EXPRESSION);
+        // (another name for another picture: a chat may keep the old one)
+        let again = if tries == 0 { String::new() } else { format!("-{}", tries + 1) };
+        let file = |ending: &str| format!("{id}-{plain}{again}.{ending}");
+        util::replace_file(&dir.join(file("webp")), &p.webp)?;
+        if let Some(svg) = &p.svg {
+            util::replace_file(&dir.join(file("svg")), svg)?;
+        }
+        s.skipped.retain(|k| !same(k, &what));
+        let of = s.face().map(|f| f.n).filter(|_| what != FACE);
+        if what != FACE {
+            s.chosen.retain(|k, _| !same(k, &what));
+        }
+        let new = Picture {
+            n: id,
+            tries,
+            what,
+            file: file("webp"),
+            sha256: txn::sha256(&p.webp),
+            svg: p.svg.as_ref().map(|_| file("svg")),
+            text: p.text,
+            square: p.square,
+            by: p.generated.then(|| s.agent.clone().unwrap_or_else(|| agent::SELF.into())),
+            made: p.made,
+            of,
+            more: Map::new(),
+        };
+        match s.pictures.iter_mut().find(|q| q.n == id) {
+            Some(q) => *q = new,
+            None => {
+                s.pictures.push(new);
+                s.next += 1;
+            }
+        }
+        ids.push(id);
+    }
+    let many = s.expressions().len();
+    if many > faces::MOST_EXPRESSIONS {
+        return Err(format!("that would be {many} expressions, and {} is the most", faces::MOST_EXPRESSIONS));
+    }
+    Ok(ids)
 }
 
 /// Take pictures in: `all` are (what it is for, file). Either all of them, or none.
@@ -720,55 +822,10 @@ pub fn add(ws: &Workspace, n: u32, all: &[(String, String)], a: &Take) -> Result
         new.push(p);
     }
     let (s, ids) = change(&ws.root, n, |s| {
-        if s.pictures.len() + new.len() > MOST {
-            return Err(format!("{n} has {} pictures, and {MOST} is the most", s.pictures.len()));
+        if s.would_mix() && !a.mixed && new.iter().any(|p| p.svg.is_some() && p.what != FACE) {
+            return Err(guide::say(&s.lang, "newface.mixed", &[("n", &n.to_string())]));
         }
-        let dir = txn::local_folder(&ws.root, &[FOLDER, &n.to_string(), TAKEN], true)?;
-        let mut ids = Vec::new();
-        for p in new {
-            // (an expression keeps the way it was written first)
-            let what = s.pictures.iter().find(|q| same(&q.what, &p.what)).map_or(p.what, |q| q.what.clone());
-            let before = a.instead.map(|k| s.corrected(k, &what)).transpose()?;
-            let (id, tries) = before.as_ref().map_or((s.next, 0), |b| (b.n, b.tries + 1));
-            let plain = SLOTS.into_iter().find(|slot| *slot == what).unwrap_or(ResourceKind::EXPRESSION);
-            // (another name for another picture: a chat may keep the old one)
-            let again = if tries == 0 { String::new() } else { format!("-{}", tries + 1) };
-            let file = |ending: &str| format!("{id}-{plain}{again}.{ending}");
-            util::replace_file(&dir.join(file("webp")), &p.webp)?;
-            if let Some(svg) = &p.svg {
-                util::replace_file(&dir.join(file("svg")), svg)?;
-            }
-            s.skipped.retain(|k| !same(k, &what));
-            let of = s.face().map(|f| f.n).filter(|_| what != FACE);
-            if what != FACE {
-                s.chosen.retain(|k, _| !same(k, &what));
-            }
-            let new = Picture {
-                n: id,
-                tries,
-                what,
-                file: file("webp"),
-                sha256: txn::sha256(&p.webp),
-                svg: p.svg.as_ref().map(|_| file("svg")),
-                text: p.text,
-                square: p.square,
-                made: p.made,
-                of,
-                more: Map::new(),
-            };
-            match s.pictures.iter_mut().find(|q| q.n == id) {
-                Some(q) => *q = new,
-                None => {
-                    s.pictures.push(new);
-                    s.next += 1;
-                }
-            }
-            ids.push(id);
-        }
-        let many = s.expressions().len();
-        if many > faces::MOST_EXPRESSIONS {
-            return Err(format!("that would be {many} expressions, and {} is the most", faces::MOST_EXPRESSIONS));
-        }
+        let ids = put(ws, s, new, a.instead)?;
         txn::fault::run("newface_add");
         Ok(ids)
     })?;
@@ -868,6 +925,9 @@ pub fn remove(ws: &Workspace, n: u32, code: Option<&str>) -> Result<Value, Strin
         }
         let note = match (&s, code) {
             (_, Some(_)) => "there is something else in it now: show this, and ask again",
+            (Some(s), _) if s.done.contains_key(PERSON) && agent::owed(ws, s) => {
+                "what is registered has copies of its own and stays; but pictures are still missing, and they can only be made from this record: say so, and delete nothing of it by hand"
+            }
             (Some(s), _) if s.done.contains_key(PERSON) => "what is registered has copies of its own and stays",
             _ => "nothing of it is registered: all of it would be gone",
         };
@@ -1198,9 +1258,18 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
     // (somebody may have given them another name since)
     let there = s.done.get(PERSON).and_then(|d| now_there(ws, &d.id)).map(|(now, i)| now.graph.nodes[i].get_str("name"));
     let name = there.filter(|n| !n.is_empty()).unwrap_or_else(|| s.name());
+    if s.by_agent()
+        && let Some(text) = agent::step_text(ws, s, step)?
+    {
+        return Ok(text);
+    }
+    let redraw = s.would_mix() && matches!(step, Step::Body | Step::Rest(_));
     let text = match step {
+        _ if redraw => {
+            say("newface.redraw", &[("face", &s.face().map(|f| util::slash_path(&ws.root.join(rel(s.number)).join(TAKEN).join(&f.file))).unwrap_or_default())])
+        }
         Step::Candidates => say("newface.candidates", &[("draw", &draw("candidates", &[]))]),
-        Step::Choose => say("newface.choose", &[("draw", &draw("again", &[]))]),
+        Step::Choose => say("newface.choose", &[("draw", &draw("again", &[("made", &agent::so_far(s))]))]),
         Step::Body => say("newface.body", &[("draw", &draw("body", &[])), ("person", &person()?)]),
         Step::Person => person()?,
         Step::Rest(_) => {
@@ -1229,11 +1298,28 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
             let placed = guide::rooms_of_a_person(ws).is_some_and(|r| s.person.as_ref().is_some_and(|p| in_one(p, &r.field)));
             let rooms = if placed { String::new() } else { format!(" {}", say("newface.done.rooms", &[])) };
             let later = if out.is_empty() { String::new() } else { format!(" {}", say("newface.later", &[("what", &out.join(", "))])) };
-            let spare = if spare == 0 { String::new() } else { format!(" {}", say("newface.spare", &[("count", &spare.to_string()), ("size", &size)])) };
+            let missing = agent::missing(ws, s, places, true);
+            // what is still to come needs the record and the chosen pictures of this number
+            let keep = missing.is_some() && !agent::refused(s);
+            let later = missing.map_or(later.clone(), |m| format!("{later}\n\n{m}\n\n"));
+            let spare = if keep && spare > 0 {
+                format!(" {}", say("newface.spare-later", &[("count", &spare.to_string())]))
+            } else if spare == 0 {
+                String::new()
+            } else {
+                format!(" {}", say("newface.spare", &[("count", &spare.to_string()), ("size", &size)]))
+            };
             say("newface.done", &[("name", &name), ("id", &s.done[PERSON].id), ("rooms", &rooms), ("later", &later), ("spare", &spare)])
         }
     };
     let draws = matches!(step, Step::Candidates | Step::Choose | Step::Body | Step::Rest(_));
+    let before = match step {
+        Step::Candidates => agent::fell(ws, s),
+        Step::Choose => agent::some_came(s),
+        Step::Person | Step::Confirm | Step::Left => agent::meanwhile(s).or_else(|| agent::missing(ws, s, places, false)),
+        _ => None,
+    };
+    let text = before.map_or(text.clone(), |b| format!("{b}\n\n{text}"));
     Ok(if draws && s.from != from { format!("{}\n\n{text}", say("newface.way.unknown", &[("from", &s.from)])) } else { text })
 }
 
@@ -1249,14 +1335,18 @@ pub(crate) fn topic(ws: &Workspace, l: &str, program: &str) -> Result<String, St
     for n in numbers(&ws.root) {
         match load(&ws.root, n) {
             Ok(s) if s.step(&places) != Step::Done => open.push(s),
-            Ok(_) => {}
+            Ok(s) => broken.extend(agent::missing(ws, &s, &places, true).map(|m| format!("- {n}: {}: {m}", s.called()))),
             Err(e) => broken.push(format!("- {n}: {e}")),
         }
     }
     let missing = places.missing(l);
     let missing = if missing.is_empty() { String::new() } else { format!("\n{}", guide::say(l, "newface.no-place", &[("what", &missing.join(", "))])) };
     let room = if guide::with_room(&cfg, "person") { format!(" {}", guide::say(l, "newface.room-name", &[])) } else { String::new() };
-    let looks = guide::say(l, "newface.looks", &[("lang", l), ("room", &room), ("missing", &missing), ("way", &guide::say(l, "newface.way", &[]))]);
+    let looks = guide::say(
+        l,
+        "newface.looks",
+        &[("lang", l), ("room", &room), ("missing", &missing), ("way", &guide::say(l, "newface.way", &[("agents", &agent::choices(ws, l))]))],
+    );
     let at = |s: &State| guide::say(l, &format!("newface.at.{}", s.step(&places).name()), &[]);
     let line = |s: &State| format!("- {}: {}: {}", s.number, s.called(), at(s));
     const NAMED: usize = 8;

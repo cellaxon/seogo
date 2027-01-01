@@ -99,6 +99,8 @@ HANGUL_OK_FILES = (
     "adapters/orca/weekly.ko.md",
     # the steps of the guide topic `other-pc`
     "adapters/orca/computers.ko.md",
+    # how another agent is asked for pictures, for the guide topic `newface`
+    "adapters/orca/pictures.ko.md",
     # what the hooks for a long conversation say
     "adapters/claude-code/compact.ko.md",
     "adapters/claude-code/compacted.ko.md",

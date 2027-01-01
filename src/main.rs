@@ -774,9 +774,16 @@ enum NewfaceCmd {
         /// What they look like, in one line.
         #[arg(long)]
         looks: String,
-        /// Where the pictures come from: the agent draws them (svg), or the user puts them in (own).
-        #[arg(long, default_value = "svg", value_parser = seogo::newface::WAYS)]
-        from: String,
+        /// Where the pictures come from: the agent draws them (svg, the default), the user puts them in (own), or
+        /// a program for pictures makes them (agent, with --agent).
+        #[arg(long, value_parser = seogo::newface::WAYS)]
+        from: Option<String>,
+        /// The agent that makes the pictures, by its id, or `self`: whoever runs this has a tool for it.
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
+        /// How pictures of a program look.
+        #[arg(long, value_parser = seogo::newface::STYLES)]
+        style: Option<String>,
         /// Language of the steps (default: $SEOGO_LANG, else en).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
@@ -791,6 +798,10 @@ enum NewfaceCmd {
         looks: Option<String>,
         #[arg(long, value_parser = seogo::newface::WAYS)]
         from: Option<String>,
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
+        #[arg(long, value_parser = seogo::newface::STYLES)]
+        style: Option<String>,
         /// A JSON file with `fields` and `docs`, as `node_create` takes them.
         #[arg(long, value_name = "FILE")]
         person: Option<PathBuf>,
@@ -813,6 +824,32 @@ enum NewfaceCmd {
         /// The number of a picture that this one corrects, before anybody was shown it: it keeps that number.
         #[arg(long, value_name = "PICTURE")]
         instead: Option<u32>,
+        /// The user said yes to drawings beside the pictures of a program.
+        #[arg(long)]
+        mixed: bool,
+    },
+    /// Write the request for the program that makes the pictures: three faces, or all that is missing. It is
+    /// handed over as `next` says; seogo starts nothing.
+    Ask {
+        number: u32,
+        /// Only these: face, body, scene, the name of an expression.
+        what: Vec<String>,
+        /// One face after this picture, instead of three new ones.
+        #[arg(long, value_name = "PICTURE")]
+        like: Option<u32>,
+        /// What should be different, in one line, and only about the looks.
+        #[arg(long)]
+        change: Option<String>,
+    },
+    /// Take in what came of the last request. What did not come needs --why.
+    Take {
+        number: u32,
+        /// limit, unavailable (not there, not signed in, not paid for), refused (for what it shows), slow or failed.
+        #[arg(long, value_parser = seogo::newface::WHYS)]
+        why: Option<String>,
+        /// How long the limit still lasts, e.g. 4h44m.
+        #[arg(long)]
+        wait: Option<String>,
     },
     /// Take this one of its kind: a candidate, or an earlier try.
     Choose {
@@ -1960,14 +1997,16 @@ fn newface(mut ws: Workspace, again: &dyn Fn() -> Result<Workspace, String>, cmd
     use seogo::newface::{self, About, Who};
     ws.hold_memory = false;
     let v = match cmd {
-        NewfaceCmd::Start { looks, from, lang, room } => {
+        NewfaceCmd::Start { looks, from, agent, style, lang, room } => {
             let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
-            newface::start(&ws, &About { looks: Some(looks), from: Some(from), lang, person: None }, room.as_deref())?
+            newface::start(&ws, &About { looks: Some(looks), from, agent, style, lang, person: None }, room.as_deref())?
         }
-        NewfaceCmd::Set { number, looks, from, person } => newface::set(&ws, number, &About { looks, from, lang: None, person })?,
-        NewfaceCmd::Add { number, pictures, text, face, made, instead } => {
+        NewfaceCmd::Set { number, looks, from, agent, style, person } => newface::set(&ws, number, &About { looks, from, agent, style, lang: None, person })?,
+        NewfaceCmd::Ask { number, what, like, change } => newface::ask(&ws, number, &what, like, change.as_deref())?,
+        NewfaceCmd::Take { number, why, wait } => newface::take(&ws, number, why.as_deref(), wait.as_deref())?,
+        NewfaceCmd::Add { number, pictures, text, face, made, instead, mixed } => {
             let face = face.into_iter().map(|f| f.0).collect();
-            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead })?
+            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead, mixed })?
         }
         NewfaceCmd::Choose { number, picture, text, face } => newface::choose(&ws, number, picture, text.as_deref(), face.as_ref().map(|f| &f.0[..]))?,
         NewfaceCmd::Skip { number, what } => newface::skip(&ws, number, &what)?,
