@@ -153,17 +153,23 @@ struct Fx {
 impl Fx {
     /// A new workspace with a first person and room, and bots with instructions.
     fn new(bots: &[&str]) -> Fx {
+        Fx::of("personas", bots)
+    }
+
+    /// The same of another kind of folder.
+    fn of(preset: &str, bots: &[&str]) -> Fx {
         common::isolate_state();
         let dir = tempfile::tempdir().unwrap();
         let (root, home) = (dir.path().join("ws"), dir.path().join("home"));
         std::fs::create_dir_all(&root).unwrap();
         let some = |s: &str| Some(s.to_string());
+        let people = preset == "personas";
         let o = server::InitOptions {
-            preset: some("personas"),
-            starter: some("one"),
+            preset: some(preset),
+            starter: people.then(|| "one".into()),
             lang: some("en"),
             access: some("full"),
-            personal: some("ask"),
+            personal: people.then(|| "ask".into()),
             port: some("47998"),
             ..Default::default()
         };
@@ -356,6 +362,23 @@ fn a_section_is_replaced_only_when_nobody_edited_it() {
     let s = fx.step(&v, "SOUL.md");
     assert!(status(&s) == "manual" && s["diff"].as_str().unwrap().contains("--mine"), "{v}");
     assert_eq!(fx.read("Helper"), edited);
+}
+
+/// Without this point a bot tries another computer in its own way. A seogo before version 7 of the
+/// section does not know it, and must see that the section is newer than its own.
+#[test]
+fn the_section_leads_to_the_guide_about_other_computers() {
+    // with people, and without
+    for fx in [Fx::new(&["Helper"]), Fx::of("notes", &["Helper"])] {
+        for lang in connect::languages() {
+            let v = fx.setup(Go::Apply, &Ask { lang: Some(lang.into()), ..fx.ask("Helper") }).unwrap();
+            assert_eq!(status(&fx.step(&v, "SOUL.md")), "done", "{v}");
+            let text = fx.read("Helper");
+            let doc = seogo::agents::Doc::parse(&text).unwrap();
+            let s = doc.sections().next().unwrap();
+            assert!(s.body.contains(r#"`workspace_guide(topic="other-pc")`"#) && s.v >= 7, "{lang} v={}: {text}", s.v);
+        }
+    }
 }
 
 /// What an earlier seogo wrote is replaced when nobody changed it, and an edited one
