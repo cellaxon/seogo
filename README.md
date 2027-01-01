@@ -285,7 +285,7 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
 - **Private memory**: what you say about health, money or family can stay on this computer: never in a commit, a push, a search or
   an export, and deleted for good when you ask. It isn't encrypted. [How](docs/config.md#private-memory).
-- **Pictures of your personas**: one portrait each, references for new pictures, and all other photos with a
+- **Pictures of your personas**: one portrait each, [expressions](docs/config.md#expressions) such as a smile for their answers, references for new pictures, and all other photos with a
   scene and a description. Ask your agent to sort the pictures; it asks one question at a time and picks up where you
   left off. An agent that can write SVG can also draw the portrait of a made-up persona. seogo keeps the list, finds photos by persona or scene, and picks one at random. Your files aren't moved or deleted.
 - **Keep a photo or a video**: say "keep this photo" in a chat. seogo stores a smaller copy without the place it was taken,

@@ -62,7 +62,7 @@ right; seogo never turns it on for you.
 - **Personas.** The list has those of the room; **Everybody** shows the others too. Somebody who isn't in the room is called in another one, after the panel has asked.
 - **Sent is not answered.** A chat that is still answering reads the message afterwards. When nobody knows whether a message arrived, the panel says so and doesn't send it again.
   The same persona clicked twice within 10 seconds gets one message.
-- **Pictures** are the registered portraits. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the persona in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
+- **Pictures** are the registered portraits, always the plain face; [expressions](../config.md#expressions) are only for answers in a chat. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the persona in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
 - **Groups** in the list of everybody are the first room of each persona, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
 - **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.

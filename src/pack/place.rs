@@ -555,6 +555,7 @@ fn picture(
         Shows::Portrait => ("portrait", "portrait".to_string()),
         Shows::Reference(n) => ("reference", format!("reference-{n}")),
         Shows::Other(n) => ("photo", format!("picture-{n}")),
+        Shows::Expression(n) => (ResourceKind::EXPRESSION, format!("expression-{n}")),
     };
     let fits = |k: &&ResourceKind| k.is_for(what) && k.owner_types.iter().any(|t| t == ty);
     let Some((rc, kind)) = cfg.resources.as_ref().and_then(|rc| Some((rc, rc.kinds.iter().find(fits)?))) else { return Ok(None) };
@@ -579,7 +580,11 @@ fn picture(
     }
     let text = said.map(|s| s.description.as_str()).filter(|d| !d.is_empty()).unwrap_or(name);
     let of = resources::File { rel: &path, hash: &sha256, bytes: pic.data.len() as u64 };
-    let line = |id: &str, recorded: &str| resources::register_event(kind, (ty, owner), &of, text, (&Map::new(), &[(FROM, &origin)]), id, (date, recorded));
+    let mut fields = Map::new();
+    if let (Shows::Expression(_), Some(s)) = (pic.shows, said) {
+        fields.insert(ResourceKind::EXPRESSION.into(), json!(s.expression));
+    }
+    let line = |id: &str, recorded: &str| resources::register_event(kind, (ty, owner), &of, text, (&fields, &[(FROM, &origin)]), id, (date, recorded));
     let (new, same) = (line(&format!("r-{}", util::ulid()), &util::now_rfc3339()), line("", ""));
     Ok(Some((path, new, same)))
 }

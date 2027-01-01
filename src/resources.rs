@@ -110,7 +110,18 @@ pub(crate) fn settled(ws: &Workspace, path: &str) -> String {
     rel
 }
 
-/// A file of a `single` kind that the owner has or had with this content.
+/// A kind of which an owner has one of each expression needs to know which one this is.
+pub(crate) fn check_expression(kind: &ResourceKind, values: &Map<String, Value>) -> Result<(), String> {
+    if kind.single || !kind.one_each() {
+        return Ok(());
+    }
+    match values.get(ResourceKind::EXPRESSION) {
+        Some(Value::String(name)) => crate::faces::expression(name).map(|_| ()),
+        _ => Err(format!("{}: say which one it is, as fields={{\"expression\": \"smile\"}}: {}", kind.name, crate::faces::EXPRESSION_FORM)),
+    }
+}
+
+/// A file that the owner has or had with this content, of a kind with one file at a time.
 pub(crate) fn same_content<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, owner: &Node, hash: &str) -> Option<&'s Node> {
     let of = |n: &&Node| {
         n.get_str("kind") == kind.name
@@ -120,7 +131,7 @@ pub(crate) fn same_content<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &
             && n.get_str("status") != "purged"
     };
     let same = || s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(of);
-    same().find(|n| n.get_str("status") == "active").or_else(|| same().next()).filter(|_| kind.single)
+    same().find(|n| n.get_str("status") == "active").or_else(|| same().next()).filter(|_| kind.one_each())
 }
 
 /// What the registry notes of a file under `key`, when that is of the file as it is
@@ -156,14 +167,16 @@ pub(crate) fn register_event(
     write::event_line(ev.as_object().unwrap())
 }
 
-/// The files of a `single` kind that give way to `new`: the active one, and
-/// those that only count as archived, which would be back without it.
-pub(crate) fn archive_others(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind, owner: &Node, new: &[String]) -> Vec<String> {
-    if !kind.single {
+/// The files that give way to `new`, which is the one at `place` ([`ResourceKind::place`]): the active
+/// one, and those that only count as archived, which would be back without it.
+pub(crate) fn archive_others(s: &Snapshot, rc: &ResourcesConfig, (kind, place): (&ResourceKind, Option<String>), owner: &Node, new: &[String]) -> Vec<String> {
+    if place.is_none() {
         return Vec::new();
     }
     let used = |n: &Node| n.get_str("status") == "active" || s.graph.set_aside.contains(&n.id);
-    let same = |n: &Node| used(n) && n.get_str("kind") == kind.name && n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty;
+    let same = |n: &Node| {
+        used(n) && kind.place(&n.fields) == place && n.get_str("kind") == kind.name && n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty
+    };
     s.graph.of_type(&rc.node_type).filter(|(_, n)| same(n) && !new.contains(&n.id)).map(|(_, n)| n.id.clone()).collect()
 }
 
@@ -208,6 +221,13 @@ impl Default for Change<'_> {
     }
 }
 
+/// Where a file is after the change ([`ResourceKind::place`]), when the change puts it there: it
+/// brings the file back, or gives another name to an expression in use.
+pub(crate) fn place_after(kind: &ResourceKind, n: &Node, c: &Change) -> Option<String> {
+    let named = c.fields.contains_key(ResourceKind::EXPRESSION) && n.get_str("status") == "active" && !kind.single;
+    (c.status.is_some() || named).then(|| kind.place(if c.fields.contains_key(ResourceKind::EXPRESSION) { c.fields } else { &n.fields })).flatten()
+}
+
 /// The files a change is about, once it is clear that all of them take it.
 pub(crate) fn to_change<'s>(s: &'s Snapshot, rc: &ResourcesConfig, c: &Change) -> Result<Vec<&'s Node>, String> {
     if c.ids.is_empty() || c.ids.len() > MOST {
@@ -226,14 +246,18 @@ pub(crate) fn to_change<'s>(s: &'s Snapshot, rc: &ResourcesConfig, c: &Change) -
         if !c.fields.is_empty() {
             check_fields(kind.ok_or_else(|| format!("{id}: its kind {} is not in the settings any more", n.get_str("kind")))?, c.fields)?;
         }
-        if c.status.is_some() {
-            if n.get_str("status") == "purged" {
-                return Err(format!("{id}: its file was deleted; register the file again"));
+        if c.status.is_some() && n.get_str("status") == "purged" {
+            return Err(format!("{id}: its file was deleted; register the file again"));
+        }
+        if let Some(k) = kind.filter(|k| k.one_each()) {
+            if c.fields.contains_key(ResourceKind::EXPRESSION) {
+                check_expression(k, c.fields)?;
             }
-            if let Some(k) = kind.filter(|k| k.single)
-                && !one.insert((k.name.clone(), n.get_str("owner_type"), n.get_str("owner")))
+            // (only those that are in use afterwards)
+            if let Some(place) = place_after(k, n, c)
+                && !one.insert((k.name.clone(), n.get_str("owner_type"), n.get_str("owner"), place))
             {
-                return Err(format!("{}: an owner has one of them, so choose one id", k.name));
+                return Err(format!("{}: an owner has one of them{}, so choose one id", k.name, if k.single { "" } else { " for each expression" }));
             }
         }
         out.push(n);

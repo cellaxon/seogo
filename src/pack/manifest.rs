@@ -119,6 +119,8 @@ pub struct Picture {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub file: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub expression: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub made: String,
@@ -180,6 +182,7 @@ const MOST_ROOMS: usize = 20;
 /// Pictures of one person: a portrait, references and others.
 pub(super) const MOST_REFERENCES: usize = 5;
 pub(super) const MOST_OTHERS: usize = 20;
+pub(super) const MOST_EXPRESSIONS: usize = crate::faces::MOST_EXPRESSIONS;
 const NAME: Kind = Kind::Line(80);
 const LICENSE: Key = ("license", false, Kind::Line(MOST_LINE));
 const SOURCE: Key = ("source", false, Kind::Line(300));
@@ -239,7 +242,15 @@ const TABLES: &[(&str, Option<usize>, &[Key])] = &[
     (
         "pictures",
         Some(super::files::MOST_FILES),
-        &[("file", true, Kind::Line(120)), ("description", false, Kind::Line(1000)), ("made", false, Kind::Word(MADE)), ("by", false, NAME), SOURCE, LICENSE],
+        &[
+            ("file", true, Kind::Line(120)),
+            ("expression", false, Kind::Line(24)),
+            ("description", false, Kind::Line(1000)),
+            ("made", false, Kind::Word(MADE)),
+            ("by", false, NAME),
+            SOURCE,
+            LICENSE,
+        ],
     ),
     ("credits", Some(100), &[("people", false, Kind::Keys(MOST_PEOPLE)), ("by", true, NAME), SOURCE, LICENSE]),
 ];

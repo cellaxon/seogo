@@ -666,7 +666,9 @@ fn pictures(
         }
         let place = moved(&first);
         let taken = s.graph.of_type(&rc.node_type).any(|(_, h)| active(h) && h.get_str("path") == place);
-        let single = kind.single && active(x) && s.graph.of_type(&rc.node_type).any(|(_, h)| here(&h) && h.get_str("kind") == kind.name);
+        let which = kind.place(&x.fields).filter(|_| active(x));
+        let single =
+            which.is_some() && s.graph.of_type(&rc.node_type).any(|(_, h)| here(&h) && h.get_str("kind") == kind.name && kind.place(&h.fields) == which);
         let differs = !f.hash(&first).is_empty()
             && std::fs::symlink_metadata(ws.root.join(&place)).is_ok()
             && txn::sha256_file(&txn::safe_path(&ws.root, &place)?, u64::MAX).is_ok_and(|(h, _)| h != f.hash(&first));

@@ -487,21 +487,38 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
     }
 }
 
-/// Of a `single` kind each owner has one active file. Two PCs that each chose
+/// Of a `single` kind each owner has one active file, and one of each expression. Two PCs that each chose
 /// one have both after a merge: the one chosen last counts, and at the same
 /// time the one with the greater id. The place of the lines says nothing, so
 /// every PC has the same one.
 fn one_of_each(r: &crate::config::ResourcesConfig, map: &mut HashMap<String, Map<String, Value>>, active: &HashMap<String, (String, String)>, g: &mut Graph) {
     const NAMED: usize = 5;
     let mut left = Vec::new();
-    for kind in r.kinds.iter().filter(|k| k.single) {
-        let mut of: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    let mut expressions = false;
+    for kind in r.kinds.iter().filter(|k| k.one_each()) {
+        let mut of: std::collections::BTreeMap<(String, String, String), Vec<String>> = Default::default();
+        let mut no_name = Vec::new();
         for (id, f) in map.iter() {
             let get = |k: &str| f.get(k).map(value_str).unwrap_or_default();
             if get("kind") == kind.name && get("status") == "active" {
-                of.entry((get("owner_type"), get("owner"))).or_default().push(id.clone());
+                match kind.place(f) {
+                    Some(which) => of.entry((get("owner_type"), get("owner"), which)).or_default().push(id.clone()),
+                    None => no_name.push(id.clone()),
+                }
             }
         }
+        if !no_name.is_empty() {
+            no_name.sort();
+            g.warnings.push(format!(
+                "{}: {} file(s) of the kind {} have no name that answers can use, e.g. {}. `resource_update` with the id and `fields={{\"expression\": \"smile\"}}` gives one: {}",
+                r.registry,
+                no_name.len(),
+                kind.name,
+                no_name[0],
+                crate::faces::EXPRESSION_FORM
+            ));
+        }
+        expressions |= !kind.single && of.values().any(|ids| ids.len() > 1);
         for mut ids in of.into_values().filter(|ids| ids.len() > 1) {
             ids.sort_by_key(|id| (active.get(id), id.clone()));
             let last = ids.pop().unwrap_or_default();
@@ -517,8 +534,9 @@ fn one_of_each(r: &crate::config::ResourcesConfig, map: &mut HashMap<String, Map
     if !left.is_empty() {
         let more = if left.len() > NAMED { format!(" and {} more", left.len() - NAMED) } else { String::new() };
         g.warnings.push(format!(
-            "{}: an owner has one file of a kind with `single`, so these count as archived: {}{more}. `resource_delete` with the id writes that down",
+            "{}: an owner has one file of a kind with `single`{}, so these count as archived: {}{more}. `resource_delete` with the id writes that down",
             r.registry,
+            if expressions { ", and one of each expression" } else { "" },
             left[..left.len().min(NAMED)].join(", ")
         ));
     }

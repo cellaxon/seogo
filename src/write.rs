@@ -1071,11 +1071,15 @@ pub(crate) fn undo_plan(
                 gate = "resource_delete";
                 e.insert("reason".into(), json!(reason));
             } else {
+                if status == "active"
+                    && (status != n.after.status || back.contains_key(EXPRESSION))
+                    && let Some(i) = s.graph.node(&n.ty, &n.id)
+                {
+                    let mut values = s.graph.nodes[i].fields.clone();
+                    values.extend(back.clone());
+                    taken.get_or_insert_with(|| Taken::new(s, rc, r)).free(&s.graph.nodes[i], rc, &values)?;
+                }
                 if status != n.after.status {
-                    if status == "active" {
-                        let node = s.graph.node(&n.ty, &n.id).map(|i| &s.graph.nodes[i]);
-                        node.map_or(Ok(()), |node| taken.get_or_insert_with(|| Taken::new(s, rc, r)).free(node))?;
-                    }
                     // 0.3.1 and earlier read it the same way
                     e.insert("status".into(), json!(status));
                 }
@@ -1158,38 +1162,51 @@ fn obj_of(v: Value) -> Map<String, Value> {
     if let Value::Object(o) = v { o } else { Map::new() }
 }
 
-/// What the active resources have: their paths, and of a `single` kind the owner.
+/// What the active resources have: their paths, and where an owner has one at a time, whose it is
+/// ([`crate::config::ResourceKind::place`]).
 /// None of those that an undo archives: they make room.
 struct Taken {
     paths: HashMap<String, String>,
-    owners: HashMap<[String; 3], String>,
+    owners: HashMap<([String; 3], String), String>,
 }
 
-fn whose(n: &Node) -> [String; 3] {
-    ["kind", "owner_type", "owner"].map(|k| n.get_str(k))
+fn whose(n: &Node, place: String) -> ([String; 3], String) {
+    (["kind", "owner_type", "owner"].map(|k| n.get_str(k)), place)
+}
+
+const EXPRESSION: &str = crate::config::ResourceKind::EXPRESSION;
+
+/// Whether the write gave another name to an expression.
+fn renames(before: &crate::undo::State, after: &crate::undo::State) -> bool {
+    before.fields.get(EXPRESSION).is_some_and(|b| after.fields.get(EXPRESSION) != Some(b))
 }
 
 impl Taken {
     fn new(s: &Snapshot, rc: &crate::config::ResourcesConfig, r: &crate::undo::Record) -> Taken {
-        let go: HashSet<&str> = r.nodes.iter().filter(|m| m.before.as_ref().is_none_or(|b| b.status != "active")).map(|m| m.id.as_str()).collect();
+        let goes = |m: &&crate::undo::NodeRec| m.before.as_ref().is_none_or(|b| b.status != "active" || renames(b, &m.after));
+        let go: HashSet<&str> = r.nodes.iter().filter(goes).map(|m| m.id.as_str()).collect();
         let mut t = Taken { paths: HashMap::new(), owners: HashMap::new() };
         for (_, n) in s.graph.of_type(&rc.node_type).filter(|(_, n)| n.get_str("status") == "active" && !go.contains(n.id.as_str())) {
             t.paths.insert(n.get_str("path"), n.id.clone());
-            if rc.kinds.iter().any(|k| k.single && k.name == n.get_str("kind")) {
-                t.owners.insert(whose(n), n.id.clone());
+            if let Some(place) = rc.kinds.iter().find(|k| k.name == n.get_str("kind")).and_then(|k| k.place(&n.fields)) {
+                t.owners.insert(whose(n, place), n.id.clone());
             }
         }
         t
     }
 
-    /// Whether this one can be active again.
-    fn free(&self, n: &Node) -> Result<(), Fail> {
+    /// Whether this one can be active again. `values`: what it has then.
+    fn free(&self, n: &Node, rc: &crate::config::ResourcesConfig, values: &Map<String, Value>) -> Result<(), Fail> {
         let path = n.get_str("path");
-        if let Some(x) = self.paths.get(&path) {
+        if let Some(x) = self.paths.get(&path).filter(|x| **x != n.id) {
             return Err(Kind::NotBack.with(format!("{path} is registered again as {x}")));
         }
-        match self.owners.get(&whose(n)) {
-            Some(x) => Err(Kind::NotBack.with(format!("{x} is the {} of {} by now", n.get_str("kind"), n.get_str("owner")))),
+        let place = rc.kinds.iter().find(|k| k.name == n.get_str("kind")).and_then(|k| k.place(values));
+        match place.and_then(|place| Some((self.owners.get(&whose(n, place.clone()))?, place))) {
+            Some((x, place)) => {
+                let which = format!("{} {place}", n.get_str("kind"));
+                Err(Kind::NotBack.with(format!("{x} is the {} of {} by now", which.trim_end(), n.get_str("owner"))))
+            }
             None => Ok(()),
         }
     }
@@ -1378,9 +1395,10 @@ pub fn resource_register_as(ws: &Workspace, a: &RegisterArgs, also: &Also, o: &O
         crate::ingit::note(ws, a.kind, &files)
     });
     let mut v = accept::op_on_all(ws, || register(ws, a, also, &first, git.as_deref(), o))?;
-    if first.drawn.is_some() || first.face.is_some() {
+    let plain = crate::faces::plain_of(ws, a.kind, a.owner);
+    if first.drawn.is_some() || first.face.is_some() || plain.is_some() {
         let there = v["path"].as_str().filter(|p| ws.is_file(p)).or(a.path).or(a.source).unwrap_or_default().to_string();
-        crate::faces::look_at(ws, &mut v, &there, first.drawn.as_ref().map(|d| &d.webp[..]), first.face);
+        crate::faces::look_at(ws, &mut v, &there, first.drawn.as_ref().map(|d| &d.webp[..]), first.face, plain);
     }
     Ok(v)
 }
@@ -1496,7 +1514,7 @@ fn copied_to(kind: &crate::config::ResourceKind, owner: &Node, source: &str, has
     let file = Path::new(source).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
     let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
     // the ones before stay, and two PCs that each choose a "face.png" have two files
-    let file = if kind.single { resources::named_by_content(&file, &hash()?) } else { file };
+    let file = if kind.one_each() { resources::named_by_content(&file, &hash()?) } else { file };
     Ok(util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) }))
 }
 
@@ -1510,6 +1528,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind).ok_or_else(|| format!("unknown resource kind {}", a.kind))?;
     resources::check_fields(kind, fields)?;
+    resources::check_expression(kind, fields)?;
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
     let mut plan = records_plan();
@@ -1537,7 +1556,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
             let src = a.source.ok_or("copy resources need `source`")?;
             if let Some(d) = &first.drawn {
                 let rel = copied_to(kind, owner, &d.name, || Ok(d.made.sha256.clone()))?;
-                if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != d.webp) {
+                if accept::read(ws, &rel)?.is_some_and(|there| !kind.one_each() || there != d.webp) {
                     return Err(format!("{rel} already exists"));
                 }
                 // (the SVG may have been drawn right here)
@@ -1552,8 +1571,8 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
             if let Some((copy, hash, bytes)) = &first.copy {
                 let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
                 let there = txn::safe_path(&ws.root, &rel)?;
-                // of a single kind the name says what is in it
-                let same = || kind.single && resources::read(&there, u64::MAX).is_ok_and(|(h, ..)| h == *hash);
+                // where an owner has one at a time the name says what is in it
+                let same = || kind.one_each() && resources::read(&there, u64::MAX).is_ok_and(|(h, ..)| h == *hash);
                 if std::fs::symlink_metadata(&there).is_err() {
                     if !copy.is_here() {
                         return Err(format!("the copy of {src} is gone; call again"));
@@ -1567,7 +1586,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
             let data = read_import(ws, rc, src)?;
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
             let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
-            if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != data) {
+            if accept::read(ws, &rel)?.is_some_and(|there| !kind.one_each() || there != data) {
                 return Err(format!("{rel} already exists"));
             }
             plan.put(ws, &rel, Some(data))?;
@@ -1577,9 +1596,17 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     };
     let (rel, hash, bytes) = file()?;
     if let Some(n) = resources::same_content(&s, rc, kind, owner, &hash) {
-        return Err(match n.get_str("status").as_str() {
-            "active" => format!("{} is the {} of {} already", n.id, kind.name, owner.id),
-            _ => format!("{} is the same file, used before; resource_update with id = \"{0}\" and status = \"active\" brings it back", n.id),
+        // the picture may have been another expression
+        let had = n.get_str(EXPRESSION);
+        let asked = also.fields.and_then(|f| f.get(EXPRESSION)).map(value_str).filter(|x| kind.place(&n.fields).is_some() && *x != had);
+        let named = asked.map(|x| format!("fields = {}", json!({EXPRESSION: x})));
+        return Err(match (n.get_str("status").as_str(), named) {
+            ("active", None) => format!("{} is the {} of {} already", n.id, kind.name, owner.id),
+            ("active", Some(f)) => {
+                format!("{} is the {} {had} of {} already; resource_update with id = \"{0}\" and {f} gives it the other name", n.id, kind.name, owner.id)
+            }
+            (_, None) => format!("{} is the same file, used before; resource_update with id = \"{0}\" and status = \"active\" brings it back", n.id),
+            (_, Some(f)) => format!("{} is the same file, used before; resource_update with id = \"{0}\", status = \"active\" and {f} brings it back", n.id),
         });
     }
     let same_path = |n: &Node| util::nfc(&n.get_str("path")) == util::nfc(&rel);
@@ -1596,7 +1623,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     let made = made.map(|m| pictures::note_of_made(m, &hash));
     let face = first.face.map(|f| crate::faces::note_of(f, &hash));
     let id = format!("r-{}", util::ulid());
-    let before = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&id));
+    let before = resources::archive_others(&s, rc, (kind, kind.place(fields)), owner, std::slice::from_ref(&id));
     let (date, recorded) = resources::after(&s, &before);
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
@@ -1668,8 +1695,10 @@ pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Resul
     let face = c.face.and_then(|f| crate::faces::square(f, None).ok());
     if let ([id], true) = (c.ids, face.is_some() || first.drawn.is_some()) {
         let s = ws.snapshot()?;
-        let path = s.cfg.resources.as_ref().and_then(|rc| s.graph.node(&rc.node_type, id)).map(|i| s.graph.nodes[i].get_str("path")).unwrap_or_default();
-        crate::faces::look_at(ws, &mut v, &path, first.drawn.as_ref().map(|d| &d.webp[..]), face);
+        let node = s.cfg.resources.as_ref().and_then(|rc| s.graph.node(&rc.node_type, id)).map(|i| &s.graph.nodes[i]);
+        let path = node.map(|n| n.get_str("path")).unwrap_or_default();
+        let plain = node.and_then(|n| crate::faces::plain_of(ws, &n.get_str("kind"), &n.get_str("owner")));
+        crate::faces::look_at(ws, &mut v, &path, first.drawn.as_ref().map(|d| &d.webp[..]), face, plain);
     }
     Ok(v)
 }
@@ -1776,8 +1805,8 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     let others = |n: &Node| -> Vec<String> {
         let kind = rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
         let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
-        let (Some(kind), Some(owner), true) = (kind, owner, c.status.is_some()) else { return Vec::new() };
-        resources::archive_others(&s, rc, kind, owner, &ids)
+        let (Some(kind), Some(owner)) = (kind, owner) else { return Vec::new() };
+        resources::archive_others(&s, rc, (kind, resources::place_after(kind, n, c)), owner, &ids)
     };
     let mut before = Vec::new();
     let mut plan = records_plan();
@@ -1984,9 +2013,10 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
         }
     }
     // without this one, those that only count as archived would be back
-    let kind = rc.kinds.iter().find(|k| k.single && k.name == n.get_str("kind"));
+    let kind = rc.kinds.iter().find(|k| k.one_each() && k.name == n.get_str("kind"));
     let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
-    let more = kind.zip(owner).map(|(k, owner)| resources::archive_others(&s, rc, k, owner, std::slice::from_ref(&n.id))).unwrap_or_default();
+    let more =
+        kind.zip(owner).map(|(k, owner)| resources::archive_others(&s, rc, (k, k.place(&n.fields)), owner, std::slice::from_ref(&n.id))).unwrap_or_default();
     let more: Vec<String> = more.into_iter().filter(|m| n.get_str("status") == "active" && s.graph.set_aside.contains(m)).collect();
     let (date, recorded) = resources::after(&s, more.iter().chain([&n.id]));
     plan.volatile(recorded.clone());
@@ -1999,6 +2029,10 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
         line("archive", m, &format!("{id} was chosen later"))?;
     }
     let mut r = finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)?;
+    if purge && r["ok"] == true && kind.is_some_and(|k| !k.single) {
+        // (the small picture of an expression is named after the plain one)
+        crate::faces::forget_set(&ws.root, cfg, &s.graph, owner);
+    }
     if let Some(other) = shared.filter(|_| purge) {
         r["note"] = json!(format!("the file {} stays, because {other} uses it too; {id} is archived", n.get_str("path")));
     } else if let Some((preview, _)) = parts::preview_of(n).filter(|(p, _)| purge && ws.is_file(p)) {

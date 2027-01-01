@@ -726,15 +726,25 @@ fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
         .of_type(&room.name)
         .filter(|(_, n)| persona::working(cfg, n))
         .filter_map(|(i, n)| Some((i, said(n)?)))
-        .filter(|(_, text)| [crate::faces::MARK, crate::faces::OFF].iter().any(|m| text.contains(m)))
-        .map(|(i, text)| {
-            let on = crate::faces::wanted("", &text);
-            format!("{}: {}", persona::names(g, &[i]), say(l, if on { "faces.on" } else { "faces.off" }, &[]))
+        .filter_map(|(i, text)| {
+            let about = |marks: [&str; 2], on: bool, what: &str| {
+                marks.iter().any(|m| text.contains(m)).then(|| say(l, &format!("faces.{what}{}", if on { "on" } else { "off" }), &[]))
+            };
+            let faces = about([crate::faces::MARK, crate::faces::OFF], crate::faces::wanted("", &text), "");
+            let expressions = about([crate::faces::EXPRESSIONS, crate::faces::NO_EXPRESSIONS], crate::faces::expressions_wanted("", &text), "expressions-");
+            let says: Vec<String> = faces.into_iter().chain(expressions).collect();
+            (!says.is_empty()).then(|| format!("{}: {}", persona::names(g, &[i]), says.join(", ")))
         })
         .collect();
     let pictures = crate::faces::Pictures::new(&ws.root, cfg, g);
     let has = |n: &crate::graph::Node| pictures.of(n).is_some_and(|rel| crate::faces::file(&ws.root, &rel).is_some());
     let with = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && has(n)).count();
+    let of_all = crate::faces::expressions(cfg, g);
+    let some = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n) && of_all.contains_key(&(n.ty.clone(), n.id.clone()))).count();
+    let expressions = match with_mark(crate::faces::NO_EXPRESSIONS) {
+        Some(id) => say(l, "faces.expressions-rule", &[("name", id)]),
+        None => say(l, "faces.expressions-on", &[]),
+    };
     let tool = cfg.write.enabled && cfg.write.docs.get(&room.name).is_some_and(|d| !d.is_empty());
     let of_room = if tool {
         say(l, "rules.tool", &[("type", &room.name), ("docs", &quoted(cfg.write.docs[&room.name].clone()))])
@@ -757,6 +767,10 @@ fn faces(ws: &Workspace, l: &str) -> Result<String, String> {
             ("room", &of_room),
             ("mark", crate::faces::MARK),
             ("nomark", crate::faces::OFF),
+            ("expressions", &expressions),
+            ("some", &some.to_string()),
+            ("expr", crate::faces::EXPRESSIONS),
+            ("noexpr", crate::faces::NO_EXPRESSIONS),
         ],
     ))
 }
@@ -785,11 +799,21 @@ pub(crate) fn portrait<'a>(cfg: &'a Config, person: &str) -> Option<&'a Resource
     Pictures::new(cfg, person).portrait
 }
 
+/// The kind of file that is an expression of one of these people.
+pub(crate) fn expression<'a>(cfg: &'a Config, person: &str) -> Option<&'a ResourceKind> {
+    Pictures::new(cfg, person).expression
+}
+
+/// The entry of `kinds` for expressions. A folder works without it, so where only this one is not there it is an offer.
+const EXPRESSIONS: &str =
+    r#"{ name = "expression", mode = "copy", store = "{_path}/expression/{file}", owner_types = ["{type}"], fields = ["expression"], local_only = false }"#;
+
 /// The kinds of files that hold the pictures of people.
 struct Pictures<'a> {
     portrait: Option<&'a ResourceKind>,
     reference: Option<&'a ResourceKind>,
     photo: Option<&'a ResourceKind>,
+    expression: Option<&'a ResourceKind>,
 }
 
 impl Pictures<'_> {
@@ -804,11 +828,12 @@ impl Pictures<'_> {
             portrait: find("portrait").or_else(|| kinds().find(|k| k.single && k.used_for.is_none())),
             reference: find("reference"),
             photo: find("photo"),
+            expression: find(ResourceKind::EXPRESSION),
         }
     }
 
-    /// The entries of `kinds` that are not there.
-    fn missing(&self) -> Vec<&'static str> {
+    /// The entries of `kinds` that are not there. `taken`: the name for expressions is.
+    fn missing(&self, taken: bool) -> Vec<&'static str> {
         let entries = [
             (
                 self.portrait,
@@ -817,7 +842,12 @@ impl Pictures<'_> {
             (self.reference, r#"{ name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["{type}"], local_only = false }"#),
             (self.photo, r#"{ name = "photo", mode = "link", store = "photos/{_name}/{file}", owner_types = ["{type}"], fields = ["scene"] }"#),
         ];
-        entries.into_iter().filter(|(k, _)| k.is_none()).map(|(_, text)| text).collect()
+        let mut all: Vec<&str> = entries.into_iter().filter(|(k, _)| k.is_none()).map(|(_, text)| text).collect();
+        // (with the others, and alone only an offer)
+        if !all.is_empty() && self.expression.is_none() && !taken {
+            all.insert(all.len() - usize::from(self.photo.is_none()), EXPRESSIONS);
+        }
+        all
     }
 }
 
@@ -833,7 +863,8 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     let (cfg, g) = (&s.cfg, &s.graph);
     let Some(t) = person_type(cfg) else { return Ok(say(l, "no-type", &[])) };
     let kinds = Pictures::new(cfg, &t.name);
-    let missing = kinds.missing();
+    let taken = cfg.resources.iter().flat_map(|r| &r.kinds).any(|k| k.name == ResourceKind::EXPRESSION);
+    let missing = kinds.missing(taken);
     if !missing.is_empty() {
         let lines: Vec<String> = missing.iter().map(|m| format!("  {},", m.replace("{type}", &t.name))).collect();
         let there = quoted(cfg.resources.iter().flat_map(|r| r.kinds.iter().map(|k| k.name.clone()).chain(r.catalogs.iter().map(|c| c.name.clone()))));
@@ -866,6 +897,10 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     let mut now = vec![("photos.portraits", have(&no_portrait)), ("photos.references", have(&no_reference))];
     let extra = files.iter().filter(|n| n.get_str("kind") == photo.name).count();
     now.push(("photos.extra", say(l, "photos.count", &[("n", &extra.to_string()), ("people", &owners(photo).len().to_string())])));
+    if let Some(k) = kinds.expression {
+        let n = files.iter().filter(|n| n.get_str("kind") == k.name).count();
+        now.push(("photos.expressions", say(l, "photos.count", &[("n", &n.to_string()), ("people", &owners(k).len().to_string())])));
+    }
     let gone: Vec<String> = files.iter().map(|n| n.get_str("path")).filter(|p| !ws.is_file(p)).collect();
     if !gone.is_empty() {
         now.push(("photos.gone", some(gone.iter().take(3).cloned().collect(), gone.len())));
@@ -943,11 +978,22 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     };
     // (where an SVG would stay one, nobody is told to draw)
     let draw = if crate::keep::draws(cfg, portrait) { format!("{}\n", say(l, "photos.draw", &[])) } else { String::new() };
+    let expression = match kinds.expression {
+        Some(k) => {
+            let drawn = if crate::keep::draws(cfg, portrait) { format!(" {}", say(l, "photos.expression-drawn", &[])) } else { String::new() };
+            say(l, "photos.expression", &[("expression", &k.name), ("drawn", &drawn)])
+        }
+        // (by something else: then there is nothing to offer)
+        None if taken => String::new(),
+        None => say(l, "photos.expression-none", &[("kind", &EXPRESSIONS.replace("{type}", &t.name))]),
+    };
+    let expression = if expression.is_empty() { expression } else { format!("\n\n{expression}") };
     let values = [
         ("now", now.join("\n")),
         ("next", next),
         ("keep", keep),
         ("draw", draw),
+        ("expressions", expression),
         ("place", place),
         ("face", face),
         ("portrait", portrait.name.clone()),

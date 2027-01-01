@@ -837,7 +837,7 @@ seogo restore <backup> --people Sora            # Sora, into the folder you are 
 
 - In it: the texts, the logs, the registry, registered pictures and files, `seogo.toml`, `.seogo/setup.toml`, and all memories that are not private. In the answer: how much there is, which registered files were not on this computer, and what was left out and why.
 - Never in it: tokens, `.seogo/local/`, the history of git, files whose name says that they hold a secret, programs, links, and files that seogo does not know (`left_out` counts them).
-- `--room`, `--world-only`; `--pictures portraits` or `none`. Above 2 GB of registered files seogo asks which of them you want.
+- `--room`, `--world-only`; `--pictures portraits` (with references and expressions) or `none`. Above 2 GB of registered files seogo asks which of them you want.
 - **Memories that git leaves out.** When a rule in `.gitignore` keeps some memories out of git and not the others, somebody may want them private, so seogo asks before they are in a backup: `--hidden-memories in` or `out`. The question names the owners and how many, never a text.
   A folder that keeps no memory in git at all (a rule such as `/memories/`) is not asked about, only told so in `notes`. A rule that names an owner (`/memories/0002/`) is, also when nobody else has memories yet. Nor is a folder without git asked about, or a file that git has although a rule names it. Owners with `memory = "private"` are not counted: they stay out anyway. `seogo doctor` says it too, `seogo export` in its `note`, and `seogo pack export` marks such a fact about the world with `"git": "left out"`.
 - **For a scheduled backup:** a question ends with exit code 1 (so do those of `seogo restore` and of `seogo pack`), `"ok": false` and `needs`, and nothing was made. Give the answers with the command: `seogo backup --pictures all --hidden-memories in`.
@@ -867,6 +867,14 @@ A persona can answer with their small picture above the name label. The room car
 - In a chat say "leave the faces out", "not in this room" or "put them back"; how is in `workspace_guide(topic="faces")`. The comments are in files that git has, so every computer and every new chat follows them.
 - Only chats that show pictures get them: the text that `seogo setup --connect` writes for a bot says that its chats do. An agent without that sentence leaves the line out. A bot from before gets the sentence with the next `seogo setup --apply`.
 - seogo makes the picture (160 x 160, webp) on each computer in `.seogo/local/faces/`, which git does not get; its name says whose it is, because a chat shows that name while it loads the picture. Which part of the portrait it shows can be [chosen](#face-and-made) (`face`). Somebody without a portrait, or with one that cannot be read, has only the label. When this computer has chosen other pictures for its panel (`--panel-picture`), the card has those.
+
+<a id="expressions"></a>**Expressions.** Somebody with a portrait can have other faces too, and answers with the one that fits: smile, thinking, surprise, or names of your own. The line in the card then ends with them, `![Mira](.../0002-mira-1a2b3c4d.webp) | smile, surprise, thinking`, and the card says
+once how to use them: `.smile` before `.webp`. Whoever answers chooses, and only when the mood is clear; for plain facts and for sad or grave matters it is the plain face.
+
+- They are registered pictures of the kind [`expression`](#the-kind-for-expressions); the list of them is the setting. Somebody without any has the same line as before, to the byte.
+- They are on. "Leave out the expressions" in a chat turns them off and keeps the faces and the pictures: the comment `<!-- seogo:no-expressions -->` in the text of a rule or of the room, as for the faces. `<!-- seogo:expressions -->` in a room turns them on there when the rules say no. Where the
+  faces are off, there are no expressions either.
+- The small pictures of one persona are a set: when one of them changes, all of them get another name, so that no chat shows an old one. At most 12 expressions of a persona are in the card. One that cannot be read is not named. The panel shows the plain face.
 
 #### The keeper
 
@@ -1161,7 +1169,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 
 <a id="pictures-from-an-svg"></a>**Pictures from an SVG.** An agent that can write SVG can draw a persona whom somebody made up; `seogo guide photos` says how. Chats and the panel show no SVG, so seogo makes a webp of it, registers that, and keeps the SVG beside
-it with the same name and the ending `.svg`. It does so for a kept photo and for copies (`mode = "copy"`) of the kinds `portrait`, `reference` and `photo`, by their name or their `use`. Every other kind, e.g. one for logos, and a file that is
+it with the same name and the ending `.svg`. It does so for a kept photo and for copies (`mode = "copy"`) of the kinds `portrait`, `reference`, `photo` and `expression`, by their name or their `use`. Every other kind, e.g. one for logos, and a file that is
 registered where it lies keep an SVG as it is. What is in the file counts, not its name.
 
 ```json
@@ -1180,6 +1188,27 @@ registered where it lies keep an SVG as it is. What is in the file counts, not i
 - `made`: `"drawn"`, `"generated"` (by a program for pictures) or `"photo"`. A picture from an SVG is `drawn` unless you say otherwise. `seogo pack export` uses it and does not ask again; a photo goes into a pack only when you name it. `""` takes it away.
 
 A file that is replaced loses both.
+
+<a id="the-kind-for-expressions"></a>**Expressions of a persona** ([what for](#expressions)) are of the kind with the name `expression`, `mode = "copy"` and `expression` in its `fields`. New folders have it. In another one an agent offers it (`seogo guide photos`), or you add this:
+
+```toml
+[[resources.kinds]]
+name = "expression"
+mode = "copy"
+store = "{_path}/expression/{file}"
+owner_types = ["person"]
+fields = ["expression"]
+local_only = false
+```
+
+```json
+{"id": "0002", "kind": "expression", "source": "inbox/mira-smile.svg", "fields": {"expression": "smile"}, "text": "Mira smiles"}
+```
+
+- **The name** has up to 24 letters of any language, digits and `-`, and begins with a letter or a digit. Capitals make no difference for which one it is.
+- **One of each name.** A new one archives the one before in the same write, and so does `resource_update` when it brings one back or gives it the name of another. When an older seogo or another computer registered a second one, the later one counts, and `seogo check` names the other.
+- **The face.** One that is as large as the portrait is cut with the `face` of the portrait. For another size give a `face` of its own.
+- For a persona that an agent drew, it changes only the groups `eyes`, `brows` and `mouth` of the SVG, so the face stays the same.
 
 <a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo
 does not play a video and makes no pictures of it.

@@ -512,7 +512,7 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 {draw}
 **Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portraitarg}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.{face}
 
-**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.
+**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.{expressions}
 
 **Extra photos**, all others. The files stay where they are.
 1. `resource_register` with `id`, `kind="{photo}"`, `path` = the person's folder, `dry_run=true`. Tell the number (`would_register`) and the `size`, and ask. The portrait and the references may be among them.
@@ -539,6 +539,12 @@ When the rules that every room gets say nothing of pictures, offer one time to a
   2. `resource_register` as for the portrait below, with `source` = the SVG, `face` = the square around the head as `[x, y, side]` in thousandths, and `dry_run=true`. Open `look_at.picture` and `look_at.small_face` before the user sees anything, and correct the SVG, twice at most.
   3. Show `look_at.picture` with `![]()`, never the SVG, and ask. After a yes the same call without `dry_run`. seogo keeps the SVG beside the picture.
 - `made` says how a picture was made: `"drawn"`, `"generated"` by a picture program, or `"photo"`. Give it when you know it.
+<!-- photos.expression -->
+**Expressions**, other faces for answers (`faces`), are for somebody made up with a portrait, and only when the user wants them; begin with smile, thinking and surprise. For each one `resource_register` with `kind="{expression}"`, `source`, `text`, and its name as `expression` in `fields` (the user's language; letters, digits, `-`, up to 24). A new one of the same name archives the old one. One of another size than the portrait needs its own `face`.{drawn}
+<!-- photos.expression-drawn -->
+When you drew them, copy the SVG (`source` in `resource_list`), change only `eyes`, `brows` and `mouth`, and look first with `dry_run=true`.
+<!-- photos.expression-none -->
+**Expressions**, other faces for answers with a clear mood (`faces`), have no place here yet. Offer them once when somebody made up has a portrait. After a yes add this to `kinds` in `seogo.toml`, then `workspace_check` and this topic again: `{kind}`
 <!-- photos.keep -->
 **"Keep this photo"**, also one from the chat: look at it once, then one call of `resource_register` with the person's `id`, `kind="{photo}"`, `source` = the file, `text` = what it shows, `checked=true`, and `fields` for the scene. seogo makes a smaller copy, gives it a name and a folder and registers it. Ask only when you do not know who it is. Several at once go into `pictures`, up to 20. The original stays where it is; do not say that it can be deleted. When the answer has `removed_before`, tell the reason and ask before you bring it back.
 <!-- photos.keep-off -->
@@ -549,8 +555,9 @@ When the rules that every room gets say nothing of pictures, offer one time to a
 - Every room: {now}
 - Rooms that say something else: {differ}
 - People with a portrait: {n}
+- Expressions: {expressions}. People who have some: {some}
 
-A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label.
+A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label. Somebody with expressions (`photos`) can answer with another face, such as a smile: the card names them behind the picture line.
 
 What the user asks for decides; ask back only when it is not clear whether they mean one room or all. Such a request is the yes: do it at once, say in one line what changed, and leave the face out of (or put it into) your answers from this one on.
 
@@ -558,6 +565,7 @@ What the user asks for decides; ask back only when it is not clear whether they 
 - **"Not in this room"**: put this line into the document of the room, or change the one about faces: `- Faces: none in this room {nomark}`. {room}
 - **"Only in this room"**: when all rooms are off and only this one should have them, put this into its document: `- Faces: on in this room {mark}`.
 - **"Put them back"**: in the same place `{mark}` instead of `{nomark}`. When only this room was off, take its line out.
+- **"Only the plain face", "no expressions"**: the faces stay. Put this line into the rule for every room, or into the document of the one room: `- Expressions: none, always the plain face {noexpr}`. **Back**: take that line out. Only this room should have them: `- Expressions: on in this room {expr}` in its document.
 - **A folder that never had them** has no such line. When the user wants them, add it to the rule for every room: `- Faces: where your own instructions say that the chat shows pictures, the picture line that the room card has for the one who speaks stands directly above the name label. When the user does not want the faces, or wants them back: workspace_guide(topic="faces") {mark}`. A rule or a room that says that an answer begins with the name label wins: show that line to the user and offer to add "only a face from the room card stands above it".
 
 Send the whole text with only that line changed. Then prepare the room again: the card has the lines, or has none any more. When it has them and this chat shows pictures, but your instructions do not say so, the bot was connected before seogo had faces: `seogo setup` shows the new text for it (topic `connect`).
@@ -565,6 +573,12 @@ Send the whole text with only that line changed. Then prepare the room again: th
 with faces
 <!-- faces.off -->
 without faces
+<!-- faces.expressions-on -->
+with expressions
+<!-- faces.expressions-off -->
+without expressions
+<!-- faces.expressions-rule -->
+without expressions, by the rule `{name}`
 <!-- faces.rule -->
 The rule is `{name}`. {how}
 <!-- faces.no-rule -->
@@ -576,7 +590,7 @@ No rule is set for every room here, so do it in each room.
 
 Ask first whether every computer that uses this folder has seogo 0.4.0 or newer: an older one cannot read `seogo.toml` with these settings any more. When one is older, it is upgraded first. Put `min_seogo = "0.4.0"` into `.seogo/setup.toml` together with them.
 
-Say in one sentence what is added: one portrait for each person, references for making new pictures, and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
+Say in one sentence what is added: one portrait for each person, references for making new pictures, other faces for answers (expressions), and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
 
 ```toml
 {kinds}
@@ -591,6 +605,8 @@ the rule that keeps {n} files out is in `.seogo/setup.toml` already, but not in 
 - References: {value}
 <!-- photos.extra -->
 - Extra photos: {value}
+<!-- photos.expressions -->
+- Expressions: {value}
 <!-- photos.gone -->
 - Registered, but not on this computer: {value}
 <!-- photos.waiting -->

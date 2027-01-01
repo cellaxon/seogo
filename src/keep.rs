@@ -60,7 +60,7 @@ pub struct Picture<'a> {
 /// Whether a kind that copies its files is for pictures of people: there an SVG becomes a webp.
 /// Every other kind, e.g. one for documents, has its files as they are.
 pub(crate) fn draws(cfg: &Config, kind: &ResourceKind) -> bool {
-    let named = ["portrait", "reference", "photo"].iter().any(|what| kind.is_for(what));
+    let named = ["portrait", "reference", "photo", ResourceKind::EXPRESSION].iter().any(|what| kind.is_for(what));
     kind.mode == "copy" && (named || persona::types(cfg).iter().any(|t| guide::portrait(cfg, t).is_some_and(|k| k.name == kind.name)))
 }
 
@@ -595,7 +595,7 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
         let one = if many { &mut v["pictures"][i] } else { &mut v };
         if (drawn.is_some() || r.face.is_some()) && one["path"] == r.copy.to.as_str() {
             let rel = if drawn.is_some() || ws.is_file(&r.copy.to) { &r.copy.to } else { all[i].source };
-            faces::look_at(ws, one, rel, drawn.as_deref(), r.face);
+            faces::look_at(ws, one, rel, drawn.as_deref(), r.face, None);
         }
     }
     Ok(v)
@@ -736,7 +736,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             }
         }
         let new = format!("r-{}", util::ulid());
-        let mut old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
+        let mut old = resources::archive_others(&s, rc, (kind, kind.place(p.fields)), owner, std::slice::from_ref(&new));
         if let Some(id) = p.instead {
             let n = s.graph.node(&rc.node_type, id).map(|i| &s.graph.nodes[i]);
             let same = |n: &&Node| n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty && n.get_str("kind") == kind.name;

@@ -976,7 +976,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.text.push('\n');
     }
     if let Some(root) = req.faces.filter(|_| crate::faces::wanted(rules, &target_text)) {
-        notes.extend(crate::faces::note(root, cfg, g, &speakers, brief));
+        notes.extend(crate::faces::note(root, cfg, g, &speakers, brief, crate::faces::expressions_wanted(rules, &target_text)));
     }
     let who = crate::persona::Speakers {
         case,

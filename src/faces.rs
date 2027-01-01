@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 pub const MARK: &str = "<!-- seogo:faces -->";
 /// The same place: they do not.
 pub const OFF: &str = "<!-- seogo:no-faces -->";
+/// The same places: answers have only the plain face, without the expressions of the one who speaks.
+/// They are on where nobody says so.
+pub const NO_EXPRESSIONS: &str = "<!-- seogo:no-expressions -->";
+/// The same places: they have them, e.g. in one room when the rules say no.
+pub const EXPRESSIONS: &str = "<!-- seogo:expressions -->";
 
 /// The side of a small picture. A chat shows it as large as it is.
 pub(crate) const SIDE: u32 = 160;
@@ -27,6 +32,17 @@ pub type Square = [u32; 3];
 
 /// Smallest side of it.
 const LEAST: u32 = 50;
+
+/// What the name of an expression may be, for people.
+pub(crate) const EXPRESSION_FORM: &str = "a name has up to 24 letters of any language, digits and `-`, and begins with a letter or a digit";
+
+/// The name of an expression as it is in the card and in the name of a file.
+pub fn expression(name: &str) -> Result<String, String> {
+    let name = util::nfc(name);
+    // (what has no shape of its own is a letter for Unicode, as the Hangul fillers are)
+    let form = util::regex(r"^[\p{L}\p{Nd}&&[^\p{DI}]][\p{L}\p{M}\p{Nd}\-&&[^\p{DI}]]{0,23}$").expect("a pattern");
+    if form.is_match(&name) { Ok(name.into_owned()) } else { Err(format!("expression {name:?}: {EXPRESSION_FORM}")) }
+}
 
 /// What the registry notes: the square (`square`), and of which file it is (`of`), for an older
 /// seogo replaces a file and leaves the note.
@@ -116,8 +132,15 @@ fn draft(root: &Path, webp: &[u8]) -> Option<String> {
 
 /// Say in an answer where the picture of this call and its small face are, to be looked at before
 /// anybody is shown them. `rel`: its file, when it has one. `drawn`: what an SVG became, which has no
-/// file yet in a dry run.
-pub(crate) fn look_at(ws: &crate::store::Workspace, v: &mut serde_json::Value, rel: &str, drawn: Option<&[u8]>, face: Option<Square>) {
+/// file yet in a dry run. `plain`: of an expression, the picture whose square it has ([`plain_of`]).
+pub(crate) fn look_at(
+    ws: &crate::store::Workspace,
+    v: &mut serde_json::Value,
+    rel: &str,
+    drawn: Option<&[u8]>,
+    face: Option<Square>,
+    plain: Option<(PathBuf, Square)>,
+) {
     let here = |b: &[u8]| {
         std::fs::metadata(ws.root.join(rel)).is_ok_and(|m| m.is_file() && m.len() == b.len() as u64) && std::fs::read(ws.root.join(rel)).is_ok_and(|f| f == b)
     };
@@ -125,8 +148,9 @@ pub(crate) fn look_at(ws: &crate::store::Workspace, v: &mut serde_json::Value, r
         Some(b) if rel.is_empty() || !here(b) => draft(&ws.root, b),
         _ => Some(rel.to_string()),
     };
-    let Some((rel, p)) = rel.and_then(|rel| Some((file(&ws.root, &rel)?, rel))).map(|(p, rel)| (rel, p)) else { return };
+    let Some((p, rel)) = rel.and_then(|rel| Some((file(&ws.root, &rel)?, rel))) else { return };
     let mut look = serde_json::json!({"picture": util::slash_path(&p)});
+    let face = face.or_else(|| same_square(&p, plain.as_ref()));
     if let Some(small) = small(&ws.root, &rel, face) {
         look["small_face"] = serde_json::json!(util::slash_path(&small));
     }
@@ -152,6 +176,9 @@ static FAILED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 /// Most people whose faces a text has.
 const MOST: usize = 12;
 
+/// Most expressions of one person that it names.
+pub(crate) const MOST_EXPRESSIONS: usize = 12;
+
 /// How many are made at once.
 const AT_ONCE: usize = 4;
 
@@ -161,6 +188,58 @@ pub(crate) fn wanted(rules: &str, room: &str) -> bool {
         if text.contains(OFF) { Some(false) } else { text.contains(MARK).then_some(true) }
     };
     says(room).or_else(|| says(rules)).unwrap_or(false)
+}
+
+/// Whether the faces there are also those of the expressions. Without faces it counts for nothing.
+pub(crate) fn expressions_wanted(rules: &str, room: &str) -> bool {
+    let says = |text: &str| {
+        if text.contains(NO_EXPRESSIONS) { Some(false) } else { text.contains(EXPRESSIONS).then_some(true) }
+    };
+    says(room).or_else(|| says(rules)).unwrap_or(true)
+}
+
+/// A registered expression of somebody.
+pub(crate) struct Expression {
+    pub name: String,
+    pub path: String,
+    face: Option<Square>,
+}
+
+/// The expressions of everybody, by type and id of the person, in the order of their names.
+pub(crate) fn expressions(cfg: &Config, g: &Graph) -> BTreeMap<(String, String), Vec<Expression>> {
+    let mut out: BTreeMap<_, Vec<Expression>> = BTreeMap::new();
+    let Some(rc) = &cfg.resources else { return out };
+    for t in persona::types(cfg) {
+        let Some(kind) = guide::expression(cfg, &t) else { continue };
+        for (_, n) in g.of_type(&rc.node_type) {
+            if n.get_str("status") == "active"
+                && n.get_str("kind") == kind.name
+                && n.get_str("owner_type") == t
+                && let Ok(name) = expression(&n.get_str(crate::config::ResourceKind::EXPRESSION))
+            {
+                out.entry((t.clone(), n.get_str("owner"))).or_default().push(Expression { name, path: n.get_str("path"), face: square_of(n) });
+            }
+        }
+    }
+    out.values_mut().for_each(|all| all.sort_by_key(|e| (e.name.to_lowercase(), e.path.clone())));
+    out
+}
+
+/// The portrait of the owner and the square of its face, when this kind is for expressions and
+/// somebody chose one: an expression of the same size is cut the same way.
+pub(crate) fn plain_of(ws: &crate::store::Workspace, kind: &str, owner: &str) -> Option<(PathBuf, Square)> {
+    let s = ws.snapshot().ok()?;
+    let kind = s.cfg.resources.as_ref()?.kinds.iter().find(|k| k.name == kind && k.is_for(crate::config::ResourceKind::EXPRESSION))?;
+    let n = &s.graph.nodes[crate::bundle::resolve_exact(&s.graph, owner, &kind.owner_types).ok()?];
+    let pictures = Pictures::new(&ws.root, &s.cfg, &s.graph);
+    let rel = pictures.of(n)?;
+    Some((file(&ws.root, &rel)?, pictures.square(&rel)?))
+}
+
+/// The square of the plain picture, for one that is as large.
+fn same_square(p: &Path, plain: Option<&(PathBuf, Square)>) -> Option<Square> {
+    let (plain, square) = plain?;
+    shape(p).filter(|one| shape(plain).as_ref() == Some(one)).map(|_| *square)
 }
 
 /// The registered portrait of everybody who has one, by type and id of the person.
@@ -187,17 +266,64 @@ pub(crate) fn file(root: &Path, rel: &str) -> Option<PathBuf> {
 /// state folder of this PC. `face`: what of it is shown, when somebody chose that. None: there is none
 /// (no picture, broken, too large).
 pub(crate) fn small(root: &Path, rel: &str, face: Option<Square>) -> Option<PathBuf> {
+    let (p, now) = as_it_is(root, rel, face)?;
+    let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
+    let kept = dir.join(format!("{}.webp", named(rel, &now)));
+    made(&dir, kept, &p, || face)
+}
+
+/// A picture and everything that makes its small one another one.
+fn as_it_is(root: &Path, rel: &str, face: Option<Square>) -> Option<(PathBuf, String)> {
     let p = file(root, rel)?;
     let about = std::fs::metadata(&p).ok()?;
     if about.len() > MOST_FILE {
         return None;
     }
     let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let dir = crate::txn::local_folder(root, &["faces"], true).ok()?;
-    // a chat shows this name while it loads the picture, and reads it aloud
     let chosen = face.map(|f| format!(" face {f:?}")).unwrap_or_default();
-    let tail = &crate::txn::sha256(format!("square {SIDE} {rel} {} {changed}{chosen}", about.len()).as_bytes())[..TAIL];
-    let kept = dir.join(format!("{}-{tail}.webp", whose(rel)));
+    Some((p, format!("{rel} {} {changed}{chosen}", about.len())))
+}
+
+/// The name of a small picture, without its ending. A chat shows it while it loads the picture, and
+/// reads it aloud.
+fn named(rel: &str, now: &str) -> String {
+    format!("{}-{}", whose(rel), &crate::txn::sha256(format!("square {SIDE} {now}").as_bytes())[..TAIL])
+}
+
+/// A small picture that is to be there.
+struct Want {
+    source: PathBuf,
+    kept: PathBuf,
+    face: Option<Square>,
+    /// Of an expression: the plain picture, for its square.
+    plain: Option<(PathBuf, Square)>,
+}
+
+impl Want {
+    fn made(self, dir: &Path) -> Option<PathBuf> {
+        made(dir, self.kept, &self.source, || self.face.or_else(|| same_square(&self.source, self.plain.as_ref())))
+    }
+}
+
+/// The small pictures of somebody, the plain one first, and then with the name of each expression
+/// before the ending. All of them have the same name in front, and another one when any of them
+/// changes: no chat shows an old face because it has one with this name.
+fn set(root: &Path, dir: &Path, rel: &str, face: Option<Square>, all: &[Expression]) -> Option<Vec<(Option<String>, Want)>> {
+    let (p, mut now) = as_it_is(root, rel, face)?;
+    let all: Vec<_> = all.iter().filter_map(|e| Some((e, as_it_is(root, &e.path, e.face)?))).take(MOST_EXPRESSIONS).collect();
+    all.iter().for_each(|(e, (_, its))| now += &format!("\n{} {its}", e.name));
+    let name = named(rel, &now);
+    let plain = face.map(|f| (p.clone(), f));
+    let mut out = vec![(None, Want { source: p, kept: dir.join(format!("{name}.webp")), face, plain: None })];
+    for (e, (source, _)) in all {
+        let want = Want { source, kept: dir.join(format!("{name}.{}.webp", e.name)), face: e.face, plain: plain.clone() };
+        out.push((Some(e.name.clone()), want));
+    }
+    Some(out)
+}
+
+/// The small picture of `p` at its place, made when it is not there.
+fn made(dir: &Path, kept: PathBuf, p: &Path, face: impl FnOnce() -> Option<Square>) -> Option<PathBuf> {
     let failed = || FAILED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Ok(m) = std::fs::metadata(&kept)
         && m.is_file()
@@ -213,9 +339,9 @@ pub(crate) fn small(root: &Path, rel: &str, face: Option<Square>) -> Option<Path
     if failed().get(&kept).is_some_and(|t| t.elapsed() < AGAIN) {
         return None;
     }
-    tidy(&dir);
+    tidy(dir);
     let new = dir.join(format!("{}.new", util::ulid()));
-    let made = crate::convert::small(&p, &new, SIDE, face, MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
+    let made = crate::convert::small(p, &new, SIDE, face(), MOST_FILE).ok().and_then(|()| std::fs::read(&new).ok());
     let _ = std::fs::remove_file(&new);
     let b = made.unwrap_or_default();
     crate::txn::fault::run("faces_made");
@@ -235,21 +361,28 @@ pub(crate) fn small(root: &Path, rel: &str, face: Option<Square>) -> Option<Path
     None
 }
 
-/// A picture is deleted for good: so are its small ones. (Others with the same name in front are made
-/// again when they are needed.)
+/// A picture is deleted for good: so are its small ones. (Others with the same name in front, and the
+/// expressions of the same person, are made again when they are needed.)
 pub(crate) fn forget(root: &Path, rel: &str) {
     let Ok(dir) = crate::txn::local_folder(root, &["faces"], false) else { return };
     let start = format!("{}-", whose(rel));
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().to_string();
-        if is_ours(&name) && name.strip_prefix(&start).is_some_and(|tail| tail.len() == TAIL + ".webp".len()) {
+        if is_ours(&name) && name.strip_prefix(&start).is_some_and(|tail| tail.find('.') == Some(TAIL)) {
             let _ = std::fs::remove_file(f.path());
         }
     }
 }
 
+/// An expression of somebody is deleted for good: so are their small pictures.
+pub(crate) fn forget_set(root: &Path, cfg: &Config, g: &Graph, owner: Option<&crate::graph::Node>) {
+    if let Some(rel) = owner.and_then(|n| Pictures::new(root, cfg, g).of(n)) {
+        forget(root, &rel);
+    }
+}
+
 /// Folders that say what a picture is, not whose.
-const KINDS: &[&str] = &["avatar", "face", "image", "media", "photo", "picture", "portrait", "reference", "resource"];
+const KINDS: &[&str] = &["avatar", "expression", "face", "image", "media", "photo", "picture", "portrait", "reference", "resource"];
 
 /// Whose picture a path is, for the name of a file: the innermost folder that is not named after a
 /// kind of picture, else the picture. Letters of any language stay, all others become `-`.
@@ -272,9 +405,12 @@ fn is_hash(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Whether seogo gave a file this name: `<whose>-<hash>.webp`, and before 0.6.0 the hash alone.
+/// Whether seogo gave a file this name: `<whose>-<hash>.webp`, `<whose>-<hash>.<expression>.webp`, and
+/// before 0.6.0 the hash alone.
 fn is_ours(name: &str) -> bool {
-    name.strip_suffix(".webp").is_some_and(|s| is_old(name) || s.rsplit_once('-').is_some_and(|(_, tail)| is_hash(tail, TAIL)))
+    let Some(s) = name.strip_suffix(".webp") else { return false };
+    let front = s.split_once('.').map_or(s, |(front, _)| front);
+    is_old(name) || front.rsplit_once('-').is_some_and(|(_, tail)| is_hash(tail, TAIL))
 }
 
 fn is_old(name: &str) -> bool {
@@ -346,43 +482,67 @@ impl Pictures {
 /// What the card says about the faces of the speakers. None: nobody of them has one.
 /// A picture that cannot be made is left out; it never fails the text.
 /// `brief`: the conversation has the room, and with it the longer words.
-pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], brief: bool) -> Option<String> {
+/// `with_expressions`: of those who have some.
+pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], brief: bool, with_expressions: bool) -> Option<String> {
     let pictures = Pictures::new(root, cfg, g);
     let of = |i: &usize| Some((*i, pictures.of(&g.nodes[*i])?));
     let name = |n: &crate::graph::Node| Some(n.get_str("name")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| n.label.clone());
     let files: Vec<(usize, String)> = speakers.iter().filter_map(of).take(MOST).collect();
-    let mut lines = Vec::new();
-    for some in files.chunks(AT_ONCE) {
-        let made: Vec<Option<PathBuf>> = std::thread::scope(|s| {
-            let all: Vec<_> = some
-                .iter()
-                .map(|(_, rel)| {
-                    s.spawn({
-                        let face = pictures.square(rel);
-                        move || small(root, rel, face)
-                    })
-                })
-                .collect();
-            all.into_iter().map(|t| t.join().ok().flatten()).collect()
+    let of_all = if with_expressions { expressions(cfg, g) } else { BTreeMap::new() };
+    let dir = (!files.is_empty()).then(|| crate::txn::local_folder(root, &["faces"], true).ok()).flatten()?;
+    let mut wanted = Vec::new();
+    for (i, rel) in &files {
+        let all = of_all.get(&(g.nodes[*i].ty.clone(), g.nodes[*i].id.clone())).map(Vec::as_slice).unwrap_or_default();
+        wanted.extend(set(root, &dir, rel, pictures.square(rel), all).into_iter().flatten().map(|(name, w)| (*i, name, w)));
+    }
+    let mut lines: Vec<String> = Vec::new();
+    // (whose line is the last one: without the plain picture an expression is no use)
+    let (mut last, mut first) = (None, None);
+    while !wanted.is_empty() {
+        let some: Vec<_> = wanted.drain(..wanted.len().min(AT_ONCE)).collect();
+        let made: Vec<_> = std::thread::scope(|s| {
+            let all: Vec<_> = some.into_iter().map(|(i, name, w)| (i, name, s.spawn(|| w.made(&dir)))).collect();
+            all.into_iter().filter_map(|(i, name, t)| Some((i, name, t.join().ok().flatten()?))).collect()
         });
-        for ((i, _), p) in some.iter().zip(made) {
-            if let Some(p) = p {
-                lines.push(format!("  - {} ({}): {}", g.nodes[*i].label, g.nodes[*i].id, line(&name(&g.nodes[*i]), &p)));
+        for (i, expression, p) in made {
+            match expression {
+                None => {
+                    lines.push(format!("  - {} ({}): {}", g.nodes[i].label, g.nodes[i].id, line(&name(&g.nodes[i]), &p)));
+                    last = Some((i, " | "));
+                }
+                Some(e) => {
+                    if let (Some((whose, before)), Some(l)) = (&mut last, lines.last_mut())
+                        && *whose == i
+                    {
+                        *l += &format!("{before}{e}");
+                        *before = ", ";
+                        first.get_or_insert(e);
+                    }
+                }
             }
         }
     }
+    // for those who have some, once, and short: it is in every conversation
+    let how = first.map(|e| how_to_choose(&e)).unwrap_or_default();
     (!lines.is_empty()).then(|| {
         if brief {
             return format!(
-                "Faces, only when your own instructions say that this chat shows pictures: copy the line of the one who speaks exactly, alone, directly above the name label of every answer.\n{}",
+                "Faces, only when your own instructions say that this chat shows pictures: copy the line of the one who speaks exactly, alone, directly above the name label of every answer.{how}\n{}",
                 lines.join("\n")
             );
         }
         format!(
-            "Faces, only when your own instructions say that this chat shows pictures (else leave them out): every answer begins with the picture of the one who speaks, copied exactly from here, alone on the line directly above the name label. The same for each one when several speak. When somebody has no picture here, do not mention that.\n{}",
+            "Faces, only when your own instructions say that this chat shows pictures (else leave them out): every answer begins with the picture of the one who speaks, copied exactly from here, alone on the line directly above the name label. The same for each one when several speak. When somebody has no picture here, do not mention that.{how}\n{}",
             lines.join("\n")
         )
     })
+}
+
+/// What the card says about the names behind a line. `e`: one of them.
+fn how_to_choose(e: &str) -> String {
+    format!(
+        " What is behind `|` is no part of that line: these are the expressions of this person. When one of them clearly fits the mood of the answer, put `.` and its name before `.webp`, here `.{e}.webp`. Otherwise, and always for plain facts and for sad or grave matters, take the line as it is. There are no other names than those in the line."
+    )
 }
 
 #[cfg(test)]

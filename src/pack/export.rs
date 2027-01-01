@@ -16,7 +16,7 @@ use super::import::{keep_text, only_in_a_terminal};
 use super::manifest::{self, Credit, Manifest, Person, Room};
 use super::place::FROM;
 use super::{Aside, Shows, checksums, look, same_name};
-use crate::config::{CaseDef, Config, Settings};
+use crate::config::{CaseDef, Config, ResourceKind, Settings};
 use crate::graph::Node;
 use crate::hidden::Hidden;
 use crate::memory::{ACTIVE, MemoryItem};
@@ -607,12 +607,12 @@ impl Draft {
                 s.graph.of_type(&rc.node_type).map(|(_, x)| x).filter(|x| {
                     x.get_str("status") == "active" && x.get_str("owner") == n.id && [n.ty.as_str(), ""].contains(&x.get_str("owner_type").as_str())
                 });
-            let (mut portrait, mut references, mut others) = (0, 0, 0);
+            let (mut portrait, mut references, mut others, mut expressions) = (0, 0, 0, 0);
             for x in own {
                 let named = asked.remove(x.id.as_str());
                 let kind = rc.kinds.iter().find(|k| k.name == x.get_str("kind"));
                 let is = |what: &str| kind.is_some_and(|k| k.is_for(what));
-                if without.pictures.contains(&x.id) || !(named || is("portrait") || is("reference")) {
+                if without.pictures.contains(&x.id) || !(named || is("portrait") || is("reference") || is(ResourceKind::EXPRESSION)) {
                     continue;
                 }
                 let path = x.get_str("path");
@@ -621,6 +621,8 @@ impl Draft {
                     Shows::Portrait
                 } else if is("reference") {
                     Shows::Reference(references + 1)
+                } else if is(ResourceKind::EXPRESSION) {
+                    Shows::Expression(expressions + 1)
                 } else {
                     Shows::Other(others + 1)
                 };
@@ -631,6 +633,14 @@ impl Draft {
                     }
                     Shows::Reference(k) if k > manifest::MOST_REFERENCES => {
                         say(format!("at most {} that show how somebody looks", manifest::MOST_REFERENCES));
+                        continue;
+                    }
+                    Shows::Expression(_) if crate::faces::expression(&x.get_str(ResourceKind::EXPRESSION)).is_err() => {
+                        say("it does not say which expression it is".into());
+                        continue;
+                    }
+                    Shows::Expression(k) if k > manifest::MOST_EXPRESSIONS => {
+                        say(format!("at most {} expressions of one person", manifest::MOST_EXPRESSIONS));
                         continue;
                     }
                     Shows::Other(k) if k > manifest::MOST_OTHERS => {
@@ -687,6 +697,11 @@ impl Draft {
                     Shows::Reference(k) => {
                         references = k;
                         format!("reference-{k}")
+                    }
+                    Shows::Expression(k) => {
+                        expressions = k;
+                        p.expression = crate::faces::expression(&x.get_str(ResourceKind::EXPRESSION)).unwrap_or_default();
+                        format!("expression-{k}")
                     }
                     Shows::Other(k) => {
                         others = k;

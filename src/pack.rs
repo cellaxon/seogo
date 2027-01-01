@@ -67,6 +67,7 @@ pub enum Shows {
     Portrait,
     Reference(usize),
     Other(usize),
+    Expression(usize),
 }
 
 fn place(path: &str) -> Option<Place> {
@@ -92,6 +93,7 @@ fn place(path: &str) -> Option<Place> {
         None if name == "portrait" => Shows::Portrait,
         Some(("reference", n)) => Shows::Reference(number(n, manifest::MOST_REFERENCES)?),
         Some(("picture", n)) => Shows::Other(number(n, manifest::MOST_OTHERS)?),
+        Some(("expression", n)) => Shows::Expression(number(n, manifest::MOST_EXPRESSIONS)?),
         _ => return None,
     };
     Some(Place::Picture(key.into(), shows))
@@ -272,7 +274,7 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
                     true => Found::new(
                         Rule::PictureKind,
                         &f.path,
-                        "it is left out: pictures are WebP, PNG or JPEG, called portrait, reference-1 to -5 or picture-1 to -20",
+                        "it is left out: pictures are WebP, PNG or JPEG, called portrait, reference-1 to -5, expression-1 to -12 or picture-1 to -20",
                     ),
                     false => Found::new(Rule::UnknownFile, &f.path, "it is left out: a pack has no such file"),
                 })
@@ -281,7 +283,7 @@ fn through(read: files::Files, who: Use, settings: &Settings, found: &mut Vec<Fo
     }
     let Some(mut manifest) = list.manifest else { return Ok(None) };
     rights(&manifest, &pictures, found);
-    let pictures = look_at(pictures, found);
+    let pictures = look_at(without_name(&manifest, pictures, found), found);
     // (it takes time, so only for a pack that may be used)
     let pictures = if refuses(found, who) { Vec::new() } else { clean(pictures, found)? };
     manifest.pictures.retain(|p| pictures.iter().any(|c| c.file == p.file));
@@ -348,6 +350,26 @@ fn rights(m: &Manifest, pictures: &[(&files::File, String, Shows)], found: &mut 
                 .key(&format!("pictures[{}].file", i + 1)),
         );
     }
+}
+
+/// The pictures, but for the expressions of which the list does not say which one it is: no answer could
+/// use them.
+fn without_name<'a>(m: &Manifest, mut all: Vec<(&'a files::File, String, Shows)>, found: &mut Vec<Found>) -> Vec<(&'a files::File, String, Shows)> {
+    let mut seen = BTreeSet::new();
+    all.retain(|(f, key, shows)| {
+        if !matches!(shows, Shows::Expression(_)) {
+            return true;
+        }
+        let said = m.pictures.iter().find(|p| p.file == f.path).map_or("", |p| &p.expression);
+        let why = match crate::faces::expression(said) {
+            Ok(name) if seen.insert((key.clone(), name.to_lowercase())) => return true,
+            Ok(name) => format!("it is left out: there is another picture of the expression {name}"),
+            Err(_) => format!("it is left out: `expression` in [[pictures]] says which one it is, and {}", crate::faces::EXPRESSION_FORM),
+        };
+        found.push(Found::new(Rule::PictureKind, &f.path, why));
+        false
+    });
+    all
 }
 
 /// The pictures that are what their names say and not too large.
