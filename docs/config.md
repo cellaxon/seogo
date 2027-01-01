@@ -1717,6 +1717,9 @@ Alone it does only this, and the folder needs no `.seogo/setup.toml` for it. `se
 
 ### <a id="receiving-from-other-pcs"></a>Receiving from other computers
 
+With Orca, we recommend one computer with the bot, the folder and seogo, from which the bot starts work on the others: [several computers](clients/orca.md#several-computers).
+What follows is for one repository on several computers, when none of them can stay on or you must work offline.
+
 | command | meaning |
 |---|---|
 | `seogo setup --apply --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other computers pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup --apply`; without `--apply` it only shows it. Alone it does only this. |

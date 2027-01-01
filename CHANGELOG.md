@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+- **Several computers:** the docs now recommend one computer with the bot, the folder and seogo, from which the bot starts work on the others through Orca's remote connection ([more](docs/clients/orca.md#several-computers)). One repository on several computers stays supported.
+
 ## 0.6.4 (2026-12-30)
 
 Less text in a conversation: another persona comes without the room, and a chat that was compacted knows what to keep and goes on with the same personas.
