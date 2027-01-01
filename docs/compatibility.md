@@ -162,7 +162,8 @@ Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
 |---|---|---|
 | `face` and `made` in `resource_register` (also in `pictures`) and `resource_update` | MCP tool arguments | n/a |
 | `_face`, `_made` and `source` in `_parts` in a line of the registry, and the `.svg` beside a webp ([what for](config.md#pictures-from-an-svg)) | files of the workspace | yes; 0.6.4 passes over the first two and takes the source along, see [going back](#going-back-from-070-to-064) |
-| `.seogo/local/drafts/` | the state of this computer | no |
+| `.seogo/local/drafts/`, `.seogo/local/newface/` ([what for](config.md#somebody-new)) | the state of this computer | no; 0.6.4 leaves both alone |
+| `seogo newface` and the topic `newface` of `workspace_guide` and `seogo guide` | command, MCP tool argument | n/a |
 | the kind `expression` in new folders ([what for](config.md#the-kind-for-expressions)) | `seogo.toml`, the registry | yes; a kind like any other for 0.4.0 and later |
 | `<!-- seogo:no-expressions -->`, `<!-- seogo:expressions -->` in the text of a rule or a room | files of the workspace | yes; comments for 0.6.4 |
 | `expression-<number>` and `expression` in a [pack](pack-format.md#pictures) | `pack.toml` | n/a; 0.6.4 leaves them out and takes the rest |
@@ -202,6 +203,7 @@ answers `invalid_argument` (unknown field).
 `seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
 
 - A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`. When the old name stands in the SVG, e.g. in a remark, `node_rename` of 0.6.4 writes the new one there; the picture stays as it is.
+- Somebody new who is [not finished](config.md#somebody-new) waits in `.seogo/local/newface/`; 0.6.4 does not know the command. With 0.7.0 it goes on.
 - The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
 - `seogo pack export` asks again how a picture was made.
 - The section in the instructions of a bot has a newer version; 0.6.4 leaves it as it is and says so. It names the topic `other-pc`, which 0.6.4 has too, without the steps for another computer. A helper on another computer is a bot of Orca and stays.

@@ -283,6 +283,12 @@ enum Cmd {
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
     },
+    /// Somebody new, with pictures, from the looks to the registered person: what an agent runs for the topic
+    /// `newface` of the guide. Nothing is in the workspace before `register`. Prints JSON, with what comes `next`.
+    Newface {
+        #[command(subcommand)]
+        cmd: NewfaceCmd,
+    },
     /// What the hooks run that `setup` put into the settings of an agent program: for a long
     /// conversation, what its summary should keep. It reads the event from standard input.
     Hook {
@@ -569,6 +575,9 @@ enum Cmd {
         /// For a pack ([`seogo::pack`]).
         #[arg(long)]
         clean: bool,
+        /// For somebody new ([`seogo::newface`]).
+        #[arg(long)]
+        shown: bool,
         #[arg(long)]
         most: u64,
         /// A small picture with at most this many pixels on a side.
@@ -738,6 +747,118 @@ struct PackChoice {
     /// sora.name="Sora Kim" or room:home.name=Attic. Can be given several times.
     #[arg(long, value_name = "KEY.FIELD=VALUE")]
     set: Vec<String>,
+}
+
+/// The square that shows the face, as one argument.
+#[derive(Clone, Debug)]
+struct Square(Vec<u32>);
+
+impl std::str::FromStr for Square {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Square, String> {
+        let all: Result<Vec<u32>, _> = s.split(',').map(|n| n.trim().parse()).collect();
+        all.ok().filter(|a| a.len() == 3).map(Square).ok_or_else(|| "give x,y,side in thousandths of the width, e.g. 250,90,500".into())
+    }
+}
+
+/// `face=a.svg`
+fn what_and_file(s: &str) -> Result<(String, String), String> {
+    let (what, file) = s.split_once('=').ok_or("give what it is for and the file, e.g. face=a.svg")?;
+    Ok((what.trim().into(), file.trim().into()))
+}
+
+#[derive(Subcommand)]
+enum NewfaceCmd {
+    /// Begin with somebody: gives the number for the other commands.
+    Start {
+        /// What they look like, in one line.
+        #[arg(long)]
+        looks: String,
+        /// Where the pictures come from: the agent draws them (svg), or the user puts them in (own).
+        #[arg(long, default_value = "svg", value_parser = seogo::newface::WAYS)]
+        from: String,
+        /// Language of the steps (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
+        /// The room that will register: says at once when it may not.
+        #[arg(long)]
+        room: Option<String>,
+    },
+    /// Write down the person, or change the looks or the way the pictures are made.
+    Set {
+        number: u32,
+        #[arg(long)]
+        looks: Option<String>,
+        #[arg(long, value_parser = seogo::newface::WAYS)]
+        from: Option<String>,
+        /// A JSON file with `fields` and `docs`, as `node_create` takes them.
+        #[arg(long, value_name = "FILE")]
+        person: Option<PathBuf>,
+    },
+    /// Take pictures in (SVG, WebP, PNG or JPEG), and get the WebP to look at and to show.
+    Add {
+        number: u32,
+        /// What it is for and the file: face, body, scene or the name of an expression, e.g. face=a.svg.
+        #[arg(required = true, value_parser = what_and_file, value_name = "WHAT=FILE")]
+        pictures: Vec<(String, String)>,
+        /// What it shows: once for all pictures, or once for each in their order.
+        #[arg(long)]
+        text: Vec<String>,
+        /// The square that shows the face: x,y,side in thousandths; once for all pictures, or once for each.
+        #[arg(long, value_name = "X,Y,SIDE")]
+        face: Vec<Square>,
+        /// drawn, generated or photo.
+        #[arg(long)]
+        made: Option<String>,
+        /// The number of a picture that this one corrects, before anybody was shown it: it keeps that number.
+        #[arg(long, value_name = "PICTURE")]
+        instead: Option<u32>,
+    },
+    /// Take this one of its kind: a candidate, or an earlier try.
+    Choose {
+        number: u32,
+        picture: u32,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long, value_name = "X,Y,SIDE")]
+        face: Option<Square>,
+    },
+    /// Leave something out: face (no pictures at all), body, scene, the name of an expression, or expressions:
+    /// those of the three that are not there.
+    Skip {
+        number: u32,
+        #[arg(required = true)]
+        what: Vec<String>,
+    },
+    /// Where one stands, with all of its pictures. Without a number: which ones there are.
+    Show { number: Option<u32> },
+    /// After the last yes: put the person and the pictures that count into the workspace. Broken off, the same
+    /// command goes on, and writes nothing twice.
+    Register {
+        number: u32,
+        /// Who is writing.
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        room: Option<String>,
+        #[arg(long)]
+        room_token: Option<String>,
+        /// The code of the call before, when it waited for a confirmation.
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+        /// Write without the running server.
+        #[arg(long)]
+        direct: bool,
+        /// Longest wait for the server, in seconds, for each step.
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+    },
+    /// Delete one with all of its pictures here. What is registered stays. Shows first what would go.
+    Remove {
+        number: u32,
+        #[arg(long, value_name = "CODE")]
+        confirm: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1543,6 +1664,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
+        Cmd::Newface { cmd } => newface(workspace()?, &|| open(ws_arg.clone()), cmd),
         Cmd::Setup {
             apply,
             yes,
@@ -1813,6 +1935,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             seogo::convert::small_work(&source, &out, side, face, most)?;
             Ok(0)
         }
+        Cmd::ConvertPicture { source, out, shown: true, most, .. } => {
+            seogo::convert::shown_work(&source, &out, most)?;
+            println!("{{}}");
+            Ok(0)
+        }
         Cmd::ConvertPicture { source, out, clean: true, most, .. } => {
             println!("{}", seogo::convert::clean_work(&source, &out, most)?);
             Ok(0)
@@ -1826,6 +1953,40 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
     }
+}
+
+/// `seogo newface`. Ends with 1 when something of it is still left to do.
+fn newface(mut ws: Workspace, again: &dyn Fn() -> Result<Workspace, String>, cmd: NewfaceCmd) -> Result<i32, String> {
+    use seogo::newface::{self, About, Who};
+    ws.hold_memory = false;
+    let v = match cmd {
+        NewfaceCmd::Start { looks, from, lang, room } => {
+            let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+            newface::start(&ws, &About { looks: Some(looks), from: Some(from), lang, person: None }, room.as_deref())?
+        }
+        NewfaceCmd::Set { number, looks, from, person } => newface::set(&ws, number, &About { looks, from, lang: None, person })?,
+        NewfaceCmd::Add { number, pictures, text, face, made, instead } => {
+            let face = face.into_iter().map(|f| f.0).collect();
+            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead })?
+        }
+        NewfaceCmd::Choose { number, picture, text, face } => newface::choose(&ws, number, picture, text.as_deref(), face.as_ref().map(|f| &f.0[..]))?,
+        NewfaceCmd::Skip { number, what } => newface::skip(&ws, number, &what)?,
+        NewfaceCmd::Show { number } => newface::show(&ws, number)?,
+        NewfaceCmd::Register { number, actor, room, room_token, confirm, direct, wait } => {
+            let who = Who { actor, room, room_token, confirm };
+            let wait = std::time::Duration::from_secs(wait.min(seogo::client::MAX_WAIT));
+            let mut call = |tool: &str, args| {
+                // (each call reads the folder as it is then)
+                let mut ws = again()?;
+                ws.hold_memory = false;
+                cli::call(ws, tool, args, None, direct, wait)
+            };
+            newface::register(&ws, number, &who, &mut call)?
+        }
+        NewfaceCmd::Remove { number, confirm } => newface::remove(&ws, number, confirm.as_deref())?,
+    };
+    print(&v);
+    Ok(if v["ok"] == true || v.get("would_delete").is_some() { 0 } else { 1 })
 }
 
 /// `seogo setup`: ask what is open, show the plan, and with `apply` carry it out

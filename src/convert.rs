@@ -45,8 +45,11 @@ const SVG_LIMIT: Duration = Duration::from_secs(5);
 /// letters in one (`stroke-dasharray`) can ask for all there is.
 const SVG_MEMORY: u64 = 512;
 
-/// The same for a small picture, which a person waits for.
-const SMALL_LIMIT: Duration = Duration::from_secs(3);
+/// The same for a small picture, which a person waits for with every answer.
+pub(crate) const SMALL_LIMIT: Duration = Duration::from_secs(3);
+
+/// The same where it is made once and has to be there: on a busy PC a program may take seconds to start.
+pub(crate) const SMALL_PATIENT: Duration = Duration::from_secs(30);
 
 /// The hidden command that does the work.
 pub const COMMAND: &str = "convert-picture";
@@ -771,6 +774,11 @@ pub(crate) fn is_picture(b: &[u8]) -> bool {
 
 /// The copy for others. Unlike [`make`], it never keeps what stands beside the picture.
 fn clean(b: &[u8]) -> Result<(Clean, Vec<u8>), String> {
+    clean_as(b, false)
+}
+
+/// `webp`: a JPEG becomes one also when it gets larger by it.
+fn clean_as(b: &[u8], webp: bool) -> Result<(Clean, Vec<u8>), String> {
     let format = Format::of(b).ok_or("this is no picture")?;
     let beside = beside(format, b);
     if matches!(format, Format::Png | Format::Webp) && !to_the_end(format, b) {
@@ -784,7 +792,7 @@ fn clean(b: &[u8]) -> Result<(Clean, Vec<u8>), String> {
             if !same(&made, &p) {
                 return Err("the copy does not look like the original".into());
             }
-            let shows = |j: &Vec<u8>| j.len() < made.len() && jpeg(j).is_ok_and(|q| q.is_some_and(|q| q.upright(beside.exif.turned).data == p.data));
+            let shows = |j: &Vec<u8>| !webp && j.len() < made.len() && jpeg(j).is_ok_and(|q| q.is_some_and(|q| q.upright(beside.exif.turned).data == p.data));
             match bare(b, beside.exif.turned).filter(shows) {
                 Some(j) => ("jpg", j),
                 None => ("webp", made),
@@ -799,7 +807,7 @@ fn clean(b: &[u8]) -> Result<(Clean, Vec<u8>), String> {
             }
             ("webp", made)
         }
-        _ => return Err("only WebP, PNG and JPEG that do not move are in a pack".into()),
+        _ => return Err("only WebP, PNG and JPEG that do not move are taken".into()),
     };
     Ok((Clean { ext: ext.into(), place: beside.place == Place::Yes }, out))
 }
@@ -811,7 +819,7 @@ fn clean_webp(b: &[u8]) -> Result<Vec<u8>, String> {
     let mut parts: Vec<(&[u8], Vec<u8>)> = Vec::new();
     for (name, data) in webp_chunks(b) {
         match name {
-            b"ANIM" | b"ANMF" => return Err("it moves; only still pictures are in a pack".into()),
+            b"ANIM" | b"ANMF" => return Err("it moves; only still pictures are taken".into()),
             // (anything can stand where a colour profile belongs)
             b"ICCP" if rgb_profile(Some(data.to_vec())).is_none() => {}
             b"VP8X" | b"ICCP" | b"ALPH" | b"VP8 " | b"VP8L" => {
@@ -883,6 +891,30 @@ pub fn clean_work(source: &Path, out: &Path, most: u64) -> Result<String, String
     let (what, copy) = clean(&std::fs::read(source).map_err(|e| e.to_string())?)?;
     crate::util::write_new_file(out, &copy).map_err(|e| e.to_string())?;
     serde_json::to_string(&what).map_err(|e| e.to_string())
+}
+
+/// The command for a picture that is shown before it is registered: always a webp, of an SVG too,
+/// with nothing in it but what can be seen.
+pub fn shown_work(source: &Path, out: &Path, most: u64) -> Result<(), String> {
+    if std::fs::metadata(source).map_err(|e| e.to_string())?.len() > most {
+        return Err("the file is too large".into());
+    }
+    let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    let copy = if is_svg(&b) {
+        crate::child::at_most(crate::txn::fault::number("SEOGO_TEST_CONVERT_MB").unwrap_or(SVG_MEMORY) << 20);
+        drawn(&b)?.1.ok_or(BROKEN)?
+    } else {
+        let copy = clean_as(&b, true)?.1;
+        // (the parts of a webp are kept as they are: whether they are a picture shows only here)
+        webp(&copy)?;
+        copy
+    };
+    crate::util::write_new_file(out, &copy).map_err(|e| e.to_string())
+}
+
+/// Do that in a process of its own.
+pub(crate) fn shown(source: &Path, out: &Path, most: u64) -> Result<(), String> {
+    in_its_own::<serde_json::Value>(source, out, most, Some("--shown")).map(|_| ())
 }
 
 /// Do that in a process of its own.
@@ -991,13 +1023,13 @@ pub fn small_work(source: &Path, out: &Path, side: u32, face: Option<crate::face
 }
 
 /// Do that in a process of its own.
-pub(crate) fn small(source: &Path, out: &Path, side: u32, face: Option<crate::faces::Square>, most: u64) -> Result<(), String> {
+pub(crate) fn small(source: &Path, out: &Path, side: u32, face: Option<crate::faces::Square>, most: u64, limit: Duration) -> Result<(), String> {
     let mut c = std::process::Command::new(program()?);
     c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string()).arg("--side").arg(side.to_string());
     if let Some(f) = face {
         c.arg("--face").arg(f.map(|n| n.to_string()).join(","));
     }
-    let r = crate::child::run(c, SMALL_LIMIT, None).map_err(|e| e.to_string())?;
+    let r = crate::child::run(c, limit, None).map_err(|e| e.to_string())?;
     if r.code == Some(0) { Ok(()) } else { Err("the picture could not be made smaller".into()) }
 }
 

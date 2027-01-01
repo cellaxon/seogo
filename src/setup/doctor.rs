@@ -414,6 +414,13 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
         ));
     }
     backup_items(ws, items);
+    if let Some((all, open, bytes)) = crate::newface::kept(ws) {
+        let size = crate::util::size_text(bytes);
+        let text = format!(
+            "{all} begun with `seogo newface`, {open} of them not finished, {size} on this PC; `seogo newface show` lists them, and `seogo newface remove <number>` deletes one after it is asked"
+        );
+        items.push(item("new people", "info", text));
+    }
     let Some(dir) = crate::calllog::default_dir() else {
         items.push(item("incidents", "info", "the call log is off (SEOGO_LOG=off), so are incidents"));
         return;

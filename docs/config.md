@@ -1182,6 +1182,27 @@ registered where it lies keep an SVG as it is. What is in the file counts, not i
 - **The source goes with its picture**: into the archive and back, to a new name or another computer, into git or not, into a [backup](#backups), and away when the picture is deleted for good. `replace_with` a new SVG replaces both; with another picture the SVG goes. An SVG that somebody changed beside the picture, or that is registered elsewhere too, stays, and the answer says so. Answers name it in `source` (`absolute_path`, `exists`,
   and `old` when the picture is another one than was made of it). It is no file of its own, and a [pack](#a-pack-for-others) has only the picture.
 
+<a id="somebody-new"></a>**Somebody new, with pictures.** Say "make me somebody new", and the agent reads `seogo guide newface`, which gives it one step at a time: the looks, three candidates, the whole body and a name, the expressions smile, thinking and surprise, a scene, and the last yes. It draws the pictures as SVG, or takes yours.
+It needs a program that can run commands and a chat that shows pictures; without these it makes the persona as before (`seogo guide person`).
+
+The agent runs `seogo newface`, and you need not. Each command writes down where things are and answers with what comes `next`:
+
+| command | what it does |
+|---|---|
+| `start --looks "..."` | begins with somebody and gives the number. `--from own`: the pictures are yours. |
+| `add <n> face=a.svg smile=b.svg` | takes pictures in, for `face`, `body`, `scene` or the name of an expression: SVG, WebP, PNG or JPEG, all of them or none. The answer has a webp of each to look at and to show. `--face`, `--text` and `--made` as in `resource_register`, once for all or once for each; a face that is no SVG needs `--made`. `--instead <picture>`: a correction that keeps the number. |
+| `choose <n> <picture>` | takes this one: a candidate, or an earlier try. Without it the last one counts, and of the candidates none. |
+| `skip <n> body` | leaves it out: `body`, `scene`, the names of expressions, or `face` for no pictures at all. `expressions`: those of the three that are not there; the ones that are there stay. |
+| `set <n> --person person.json` | the fields and texts of the persona, as `node_create` takes them, checked at once. |
+| `show [<n>]` | where one stands, or all of them. |
+| `register <n> --actor "..."` | after the last yes: the persona and the pictures that count go into the folder. |
+| `remove <n>` | deletes one with its pictures here, after a code. |
+
+- **Until the last yes nothing is in the folder.** Everything lies in `.seogo/local/newface/<n>/`, on this computer only. What was not chosen stays there until you say that it may go; `seogo doctor` says how much it is.
+- **`register` makes the same calls that an agent would make**, one after the other (`node_create`, then `resource_register` for each picture), with the rights and the `room_token` of the room, through the running server when there is one. When it stops in the middle, the same command goes on, also when somebody else gives it, and nothing is there twice. A picture that is added later is registered in the same way.
+- **The face decides.** What was drawn after another face does not count any more when you choose a new one, and counts again when you go back.
+- **Limits:** 200 pictures for each, 20 in one command, and no more expressions than a room card has. The drawings are illustrations. Of a real person, whose pictures you give with `--made photo`, nothing is drawn.
+
 <a id="face-and-made"></a>**The face, and how a picture was made.** Two things that `resource_register` and `resource_update` take for a picture:
 
 - `face`: the square that shows the face, `[x, y, side]` in thousandths: `x` and `side` of the width, `y` of the height. The side is at least 50. The small picture in [chats](#faces-above-the-answers) and in the panel is this square. Without it seogo takes the middle of a wide picture and nearly the top of a high one. `[]` takes it away.

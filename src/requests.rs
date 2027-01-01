@@ -374,6 +374,28 @@ fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, Fail> {
     Ok(found)
 }
 
+/// What became of a write whose caller is gone: its answer. None: nothing was written, and the number
+/// is free again, also for a request that is not the same. It waits while that write still runs. Only for
+/// numbers that one kind of write alone uses.
+pub(crate) fn came_of(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
+    accept::settled(ws, crate::saver::PATIENCE)?;
+    let path = folder(&ws.root)?.join(file_name(id));
+    let mut file = lock(&path)?;
+    let mut bytes = Vec::new();
+    // (what cannot be read here is in the audit log)
+    let _ = file.read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    let mut answers = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|l| serde_json::from_str(l["answer"].as_str()?).ok());
+    if let Some(answer) = answers.next_back() {
+        return Ok(Some(answer));
+    }
+    if let Some(entry) = audited(ws, id)? {
+        return serde_json::from_str(&from_audit(&entry, id)).map_err(|e| e.to_string());
+    }
+    clear(&mut file).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
+    Ok(None)
+}
+
 fn keep(ws: &Workspace) -> Duration {
     let days = crate::local::load(&ws.root).ok().and_then(|c| c.requests).and_then(|r| r.keep_days).unwrap_or(KEEP_DAYS);
     Duration::from_secs(days.clamp(1, 3650) * 86_400)

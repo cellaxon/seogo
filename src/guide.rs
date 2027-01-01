@@ -26,6 +26,7 @@ pub const TOPICS: &[&str] = &[
     "interview",
     "world",
     "person",
+    "newface",
     "room",
     "members",
     "rules",
@@ -66,7 +67,7 @@ fn name(line: &str) -> Option<&str> {
 }
 
 /// One part with its values filled in.
-fn say(language: &str, part: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn say(language: &str, part: &str, values: &[(&str, &str)]) -> String {
     fill(text(language), part, values)
 }
 
@@ -82,6 +83,11 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     let set = std::env::var("SEOGO_LANG").ok();
     let l = crate::summary::text::language(asked.or(set.as_deref()));
     let start = say(l, "start", &[("program", &program(l, std::env::current_exe().ok().as_deref()))]);
+    if topic == Some("newface") {
+        // (read again and again, and with the next step in it: without the text that the others begin with)
+        let exe = std::env::current_exe().ok();
+        return Ok(crate::newface::topic(ws, l, &program(l, exe.as_deref()))? + "\n");
+    }
     let Some(topic) = topic else {
         return Ok(format!("{start}\n\n{}\n\n{}\n", overview(ws, l)?, say(l, "topics", &[])));
     };
@@ -208,7 +214,7 @@ fn remembers(cfg: &Config) -> bool {
 }
 
 /// Whether the writes of this topic need the room and its token.
-fn with_room(cfg: &Config, topic: &str) -> bool {
+pub(crate) fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
         "person" | "room" | "members" | "rules" | "keeper" | "photos" | "faces" => cfg.write.enabled,
         "memory" => remembers(cfg),
@@ -218,7 +224,7 @@ fn with_room(cfg: &Config, topic: &str) -> bool {
     writes && (cfg.permissions.require_room || !cfg.permissions.rooms.is_empty())
 }
 
-fn person_type(cfg: &Config) -> Option<&TypeDef> {
+pub(crate) fn person_type(cfg: &Config) -> Option<&TypeDef> {
     let types = persona::people_types(cfg);
     cfg.types.iter().find(|t| types.contains(&t.name))
 }
@@ -227,6 +233,30 @@ fn person_type(cfg: &Config) -> Option<&TypeDef> {
 fn room_type(cfg: &Config) -> Option<&TypeDef> {
     let targets: Vec<&str> = persona::bundles_of(cfg, &persona::people_types(cfg)).iter().map(|b| b.target.as_str()).collect();
     cfg.types.iter().find(|t| targets.contains(&t.name.as_str()))
+}
+
+/// How a person says in which rooms they are.
+pub(crate) struct RoomsOf {
+    pub field: String,
+    /// It takes several.
+    pub list: bool,
+    /// The id and the name of each room that is in use.
+    pub rooms: Vec<(String, String)>,
+}
+
+/// None: it is written in another way here.
+pub(crate) fn rooms_of_a_person(ws: &Workspace) -> Option<RoomsOf> {
+    let s = ws.snapshot().ok()?;
+    let (p, r) = (person_type(&s.cfg)?, room_type(&s.cfg)?);
+    let field = s.cfg.relations.iter().find_map(|rel| match rel {
+        RelationDef::Field { from, to, field, .. } if *from == p.name && *to == r.name => Some(field.clone()),
+        _ => None,
+    })?;
+    let log = p.sources.iter().rev().find_map(|s| if let SourceDef::Events(e) = s { e.write.as_ref() } else { None })?;
+    let list = log.fields.get(&field)?.list;
+    let rooms = s.graph.of_type(&r.name).filter(|(_, n)| !["archived", "inactive", "closed"].contains(&n.get_str("status").as_str()));
+    let rooms = rooms.map(|(_, n)| (n.id.clone(), n.label.clone())).collect();
+    Some(RoomsOf { field, list, rooms })
 }
 
 /// What there is, and the one thing to do next.
@@ -817,15 +847,15 @@ const EXPRESSIONS: &str =
     r#"{ name = "expression", mode = "copy", store = "{_path}/expression/{file}", owner_types = ["{type}"], fields = ["expression"], local_only = false }"#;
 
 /// The kinds of files that hold the pictures of people.
-struct Pictures<'a> {
-    portrait: Option<&'a ResourceKind>,
-    reference: Option<&'a ResourceKind>,
-    photo: Option<&'a ResourceKind>,
-    expression: Option<&'a ResourceKind>,
+pub(crate) struct Pictures<'a> {
+    pub portrait: Option<&'a ResourceKind>,
+    pub reference: Option<&'a ResourceKind>,
+    pub photo: Option<&'a ResourceKind>,
+    pub expression: Option<&'a ResourceKind>,
 }
 
 impl Pictures<'_> {
-    fn new<'a>(cfg: &'a Config, person: &str) -> Pictures<'a> {
+    pub fn new<'a>(cfg: &'a Config, person: &str) -> Pictures<'a> {
         let kinds = || {
             let all = cfg.resources.iter().flat_map(|r| &r.kinds);
             all.filter(|k| k.owner_types.is_empty() || k.owner_types.iter().any(|t| t == person))
@@ -1022,17 +1052,19 @@ fn create(cfg: &Config, l: &str, topic: &str) -> String {
     let Some(t) = (if topic == "person" { person_type(cfg) } else { room_type(cfg) }) else {
         return say(l, "no-type", &[]);
     };
-    let write = t.sources.iter().find_map(|s| match s {
-        SourceDef::Events(e) => e.write.as_ref(),
-        _ => None,
-    });
-    let docs = cfg.write.docs.get(&t.name).map(Vec::as_slice).unwrap_or_default();
-    let Some(w) = write.filter(|_| cfg.write.enabled) else {
+    let Some((fields, docs)) = asked_for(cfg, t) else {
         // the questions are the same; what to call is not
         let by_hand = say(l, "by-hand", &[("type", &t.name), ("where", &files_of(t))]);
         let there = say(l, "as-there", &[]);
         return format!("{by_hand}\n\n{}", say(l, topic, &[("type", &t.name), ("fields", &there), ("docs", &there)]));
     };
+    say(l, topic, &[("type", &t.name), ("fields", &fields), ("docs", &docs)])
+}
+
+/// The fields and the documents that `node_create` takes for this type. None: no tool makes one here.
+pub(crate) fn asked_for(cfg: &Config, t: &TypeDef) -> Option<(String, String)> {
+    let w = log_of(t).and_then(|e| e.write.as_ref()).filter(|_| cfg.write.enabled)?;
+    let docs = cfg.write.docs.get(&t.name).map(Vec::as_slice).unwrap_or_default();
     // the required ones first, then the rest that may be given; seogo makes the
     // folder's name itself
     let made = |k: &String| w.required.contains(k) || w.folder_field.as_ref() == Some(k);
@@ -1049,7 +1081,7 @@ fn create(cfg: &Config, l: &str, topic: &str) -> String {
         .collect();
     let docs: Vec<String> = docs.iter().map(|d| format!("`{d}`")).collect();
     let docs = if docs.is_empty() { "-".to_string() } else { docs.join(", ") };
-    say(l, topic, &[("type", &t.name), ("fields", &fields.join(", ")), ("docs", &docs)])
+    Some((fields.join(", "), docs))
 }
 
 /// The event log of a type that the write tools add to.
