@@ -1701,9 +1701,9 @@ fn look_at_picture(ws: &Workspace, c: &resources::Change) -> Result<Option<crate
     }
     for n in &nodes {
         // (one that is not here is cut later, where it is: what goes over the edge is moved into it)
-        let p = ws.root.join(n.get_str("path"));
-        if p.is_file() {
-            fits(crate::faces::shape(&p)).map_err(|e| if nodes.len() == 1 { e } else { format!("{}: {e}", n.id) })?;
+        let path = n.get_str("path");
+        if ws.is_file(&path) {
+            fits(crate::faces::shape(&ws.root.join(&path))).map_err(|e| if nodes.len() == 1 { e } else { format!("{}: {e}", n.id) })?;
         } else {
             face.map(|f| crate::faces::square(f, None)).transpose()?;
         }
