@@ -806,8 +806,11 @@ fn a_helper_on_another_computer() {
             "`other-pc-helper`",
             "`other-pc-connect`",
             "`other-pc-work`",
-            // a click that is asked for is no yes to taking the pointer
-            if l == "ko" { "\u{B9C8}\u{C6B0}\u{C2A4}\u{C640} \u{D0A4}\u{BCF4}\u{B4DC}: " } else { "Pointer and keyboard: " },
+            // a helper that was made and never got its way of working says so
+            "SOUL.md",
+            "`running.md`",
+            // PowerShell takes an @e3 without quotes away
+            "--element \"<ref>\"",
         ] {
             assert!(see.contains(part), "{l} {part}: {see}");
         }
@@ -818,9 +821,9 @@ fn a_helper_on_another_computer() {
         // only the Home Chat of a helper knows what it started
         assert!(!helper.contains("--chat"), "{helper}");
         // the role is sent on as it is: nothing stands around it
-        assert!(role.starts_with("# ") && !role.contains("seogo guide") && role.ends_with('\n'), "{role}");
+        assert!(role.starts_with("## ") && !role.contains("seogo guide") && role.ends_with('\n'), "{role}");
         assert_eq!(role.trim(), computers(l).replace("\r\n", "\n").split("<!-- role -->").nth(1).unwrap().trim());
-        for part in ["`running.md`", " --file <", "ApplicationFrameHost", "`delivery: foreground`"] {
+        for part in ["`running.md`", " --to \"bot:<", " --file \"<", "ApplicationFrameHost", "`delivery: foreground`"] {
             assert!(role.contains(part), "{l} {part}: {role}");
         }
         for t in [&see, &helper, &role] {

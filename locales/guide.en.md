@@ -315,7 +315,7 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 <!-- other-pc.none -->
 When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there?
 
-**Work there, asked for from here,** is done through a bot in {clients}, and seogo knows of none that is connected to this folder. When the user has one, connect it first (topic `connect`) and ask for this topic again. When you are such a bot yourself, without seogo having connected you, go on with topic `other-pc-look`.
+**Work there, asked for from here,** and seeing how something looks there is done through a bot in {clients}, and seogo knows of none that is connected to this folder. When the user has one, connect it first (topic `connect`) and ask for this topic again. When you are such a bot yourself, without seogo having connected you, go on with topic `other-pc-look`.
 <!-- other-pc.copy -->
 **A copy of this folder there** is for somebody who has no computer that can stay on, has to work offline, or wants a copy: topic `other-pc-copy`. A folder of its own there, with a repository of its own, is fine too.
 <!-- about -->

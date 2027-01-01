@@ -159,11 +159,11 @@ What to know:
 
 ### See how it looks there
 
-Ask in the chat: "Show me how this looks on my other computer." The bot needs the connection from step 3.
+Ask in the chat: "Show me how this looks on my other computer." The bot needs the connection from step 3. A bot that was connected before 0.7.0 needs `seogo setup`, then `seogo setup --apply`, once.
 
 - **Web pages need nothing more.** The bot has the page started there, opens it in Orca's browser on that computer, clicks, and shows you the picture.
 - **For desktop programs a helper can live there,** a second bot, if you want one. Your bot proposes it, and you press `Create bot`. It starts programs there, looks at their windows and sends pictures back. You only talk to your own bot.
-- **What it does only after your yes:** install, delete, commit, push, sign in, change settings, and take the pointer or the keyboard. Otherwise it works in windows in the background; some programs come to the front when they start.
+- **What it does only after your yes:** install, delete or change what was there before, commit, push, publish or send, sign in, change settings, use, picture or close a window you had open, and take the pointer or the keyboard. Otherwise it works in windows in the background; some programs come to the front when they start.
 - **These are written instructions that the helper follows, and no lock.** It works with your user account on that computer and could do there what you can do. Have one only on a computer where that is fine, and keep what it must never touch somewhere else.
 - **Pictures** come as files when the computers are connected in both directions (step 4), else through Orca's browser.
 - **To remove it,** ask it through your bot to stop what it started, then remove the bot in Orca. seogo has no command for it.
