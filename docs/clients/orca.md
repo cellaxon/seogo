@@ -122,6 +122,8 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
 
 ## Several computers
 
+**Say it in the chat:** "I want to use my other computer, too." The bot looks for itself what is there already and gives you one step at a time. This section is the whole of it, to read.
+
 **Recommended: your bot stays on one computer, with its folder and seogo, and can start work on the others.** Its chats can be continued there, too. You connect the computers with [Orca's remote connection](https://orca.dev/docs/remote-servers) (Remote Orca Servers).
 Computers that each have a folder of their own, with a repository of its own, are fine as they are.
 

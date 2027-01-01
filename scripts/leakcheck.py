@@ -97,6 +97,8 @@ HANGUL_OK_FILES = (
     "adapters/orca/plain.ko.md",
     "adapters/orca/renamed.ko.md",
     "adapters/orca/weekly.ko.md",
+    # the steps of the guide topic `other-pc`
+    "adapters/orca/computers.ko.md",
     # what the hooks for a long conversation say
     "adapters/claude-code/compact.ko.md",
     "adapters/claude-code/compacted.ko.md",

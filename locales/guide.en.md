@@ -116,7 +116,7 @@ Show a summary of one screen and ask whether it is right. It has only what the u
 {replace}
 {steps}
 
-Before you say that it is done, go through the summary: is every item written down? Write what is missing, or say that it is not written. Then say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.{pictures}
+Before you say that it is done, go through the summary: is every item written down? Write what is missing, or say that it is not written. Then say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.{pictures}{computers}
 
 ### The samples
 
@@ -300,15 +300,10 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 <!-- other-pc -->
 ## Use another computer too
 
-When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there?
+{work}
 
-**For work there, with a bot in Orca, recommend this first:** the bot, this folder and seogo stay on this computer. The other one is connected with Orca's remote connection, and the bot starts work there. Nothing has to be merged. The steps: https://github.com/cellaxon/seogo/blob/main/docs/clients/orca.md#several-computers
-
-- Say the limits in one sentence: this computer has to be on and awake, the access link is like a password, and only computers of the user's own should be connected.
-- Connect nothing yourself: the user makes the link and adds it.
-
-A folder of its own on the other computer, with a repository of its own, is fine too.
-
+{copy}
+<!-- other-pc-copy -->
 **A copy of this folder there** is for a user of another program than Orca, when no computer can stay on, when work must go on offline, or when the user wants a copy:
 
 1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
@@ -317,6 +312,12 @@ A folder of its own on the other computer, with a repository of its own, is fine
 4. Which agent is connected is chosen again on each computer.
 5. `seogo sync` on each computer commits what is there and merges the changes of the other. The first time, say so and ask.
 6. So that what the other computers push comes by itself: `seogo setup --receive 30` shows what it means. It brings rules and settings of the others without a question, and it does not push. After a yes run the command that `next` names.
+<!-- other-pc.none -->
+When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there?
+
+**Work there, asked for from here,** is done through a bot in {clients}, and seogo knows of none that is connected to this folder. When the user has one, connect it first (topic `connect`) and ask for this topic again. When you are such a bot yourself, without seogo having connected you, go on with topic `other-pc-look`.
+<!-- other-pc.copy -->
+**A copy of this folder there** is for somebody who has no computer that can stay on, has to work offline, or wants a copy: topic `other-pc-copy`. A folder of its own there, with a repository of its own, is fine too.
 <!-- about -->
 ## What this is
 

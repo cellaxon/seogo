@@ -4,6 +4,11 @@ mod common;
 use seogo::guide::{self, guide, next};
 use std::collections::BTreeSet;
 
+/// What the first adapter says about work on other computers.
+fn computers(l: &str) -> &'static str {
+    seogo::connect::adapters()[0].computers(l).0
+}
+
 fn en(fx: &common::Fx, topic: Option<&str>) -> String {
     guide(&fx.ws, topic, Some("en")).unwrap()
 }
@@ -25,11 +30,15 @@ fn every_language_has_the_same_parts() {
     for t in guide::TOPICS {
         assert!(en.contains(t), "no text for {t}");
     }
+    let ends = |text: &str| text.lines().filter(|l| l.starts_with("<!-- ")).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(ends(computers("en")), ["<!-- offer -->", "<!-- look -->", "<!-- rules -->", "<!-- connect -->", "<!-- work -->"]);
+    assert_eq!(ends(computers("en")), ends(computers("ko")));
+    assert_eq!(placeholders(computers("en")), placeholders(computers("ko")));
     assert_eq!(en, guide::parts("ko"));
     assert_eq!(placeholders(include_str!("../locales/guide.en.md")), placeholders(include_str!("../locales/guide.ko.md")));
     // whatever else stands in braces would be taken out of the text without a word
     let odd = regex::Regex::new(r"\{[^a-z}][^}]*\}|\{[a-z]*[^a-z}][^}]*\}").unwrap();
-    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
+    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md"), computers("en"), computers("ko")] {
         assert!(odd.find(text).is_none(), "{:?}", odd.find(text));
     }
 }
@@ -712,4 +721,114 @@ fn the_tool_names_every_topic() {
     for t in guide::TOPICS {
         assert!(schema.contains(t), "{t}: {schema}");
     }
+}
+
+/// What `seogo setup --connect` writes down about a bot.
+fn connect_a_bot(ws: &seogo::store::Workspace) {
+    let path = seogo::connect::record_path(&ws.root);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!("schema_version = 1\n[[connections]]\nclient = \"{}\"\ntarget = \"helper\"\nlang = \"en\"\n", seogo::connect::adapters()[0].client),
+    )
+    .unwrap();
+}
+
+/// Another computer: with a connected bot the way to look how far it is, and each step only when it is
+/// asked for; without one the copy, as before.
+#[test]
+fn another_computer_step_by_step() {
+    let fx = common::fixture();
+    let text = |topic: &str, l: &str| guide(&fx.ws, Some(topic), Some(l)).unwrap();
+    let copy = ["`seogo init <", "`seogo sync`", "`seogo setup --receive 30`"];
+    let look = [" environment list --json`", " project setups --environment <id> --json`", "`other-pc-connect`", "`other-pc-work`"];
+    for l in guide::languages() {
+        // no bot is connected: the copy is here, and the way to the rest
+        let t = text("other-pc", l);
+        assert!(copy.iter().all(|c| t.contains(c)) && t.contains("topic `connect`") == (l == "en"), "{t}");
+        assert!(t.contains("`other-pc-look`") && !t.contains(" environment list"), "{t}");
+        assert!(!text("interview", l).contains("`other-pc`"));
+    }
+    let apart: Vec<String> = guide::languages().map(|l| text("other-pc-look", l)).collect();
+    connect_a_bot(&fx.ws);
+    for (l, look_alone) in guide::languages().zip(apart) {
+        let t = text("other-pc", l);
+        for part in look.iter().chain(&["`other-pc-copy`"]) {
+            assert!(t.contains(part), "{l} {part}: {t}");
+        }
+        assert!(look[..2].iter().all(|p| look_alone.contains(p)), "{look_alone}");
+        // what is remembered is looked at before the steps, and a second computer stays possible
+        assert!(t.find("`memory_list`") < t.find("`other-pc-work`") && t.contains("`memory_list`"), "{t}");
+        // the steps are not in it, and each has only its own
+        assert!(copy.iter().all(|c| !t.contains(c)) && !t.contains("worker-start") && !t.contains("Add server"), "{t}");
+        let (connect, work) = (text("other-pc-connect", l), text("other-pc-work", l));
+        assert!(connect.contains("/docs/remote-servers") && connect.contains("Add server") && !connect.contains("worker-start"), "{connect}");
+        assert!(connect.contains("`incompatible_runtime`") && connect.contains("Tailscale"), "{connect}");
+        assert!(work.contains("worker-start --on <id> --worktree \"id:<") && work.contains("Only read.") && work.contains("`memory`"), "{work}");
+        assert!(copy.iter().all(|c| text("other-pc-copy", l).contains(c)));
+        // the home folder can be in the list of a computer, and is no project
+        assert!(work.contains("`kind`") && work.contains("`git`") && work.contains("`~`"), "{work}");
+        for t in [&t, &look_alone, &connect, &work] {
+            // what to do with a link that comes into the chat is in every one of them
+            assert!(t.contains("`Revoke`") && !t.contains('{') && !t.contains("<!--"), "{t}");
+            // an agent gets all of it each time. (Start and rules are in it, too)
+            assert!(t.len() < 7000, "{l}: {} bytes", t.len());
+        }
+        // said once, at the end of the first interview
+        assert_eq!(text("interview", l).matches("`other-pc`").count(), 1);
+    }
+    // the list of topics has the topic and not its steps
+    assert!(!en(&fx, None).contains("other-pc-"));
+    // a record that says "no program", or cannot be read, is no bot
+    for record in ["schema_version = 1\nnone = true\n", "schema_version = ["] {
+        std::fs::write(seogo::connect::record_path(&fx.ws.root), record).unwrap();
+        assert!(!en(&fx, Some("other-pc")).contains(" environment list"), "{record}");
+    }
+}
+
+/// The command takes the steps too, and neither its help nor its error lists them.
+#[test]
+fn the_command_takes_the_steps() {
+    let fx = common::fixture();
+    let run = |args: &[&str]| common::seogo().arg("--workspace").arg(fx.root()).arg("guide").args(args).output().unwrap();
+    for step in guide::STEPS {
+        let o = run(&[step]);
+        assert!(o.status.success(), "{step}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (help, wrong) = (run(&["--help"]), run(&["bogus"]));
+    assert!(help.status.success() && !wrong.status.success());
+    for text in [help.stdout, wrong.stderr] {
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("other-pc") && !text.contains("other-pc-"), "{text}");
+    }
+}
+
+/// Neither an address nor a link that opens a computer stands in a text, and reading writes nothing.
+#[test]
+fn no_address_of_another_computer() {
+    let address = regex::Regex::new(r"\d+\.\d+\.\d+\.\d+|wss?://|://pair|pair\?").unwrap();
+    for text in guide::languages().map(computers) {
+        assert!(!address.is_match(text), "{:?}", address.find(text));
+    }
+    let fx = common::fixture();
+    connect_a_bot(&fx.ws);
+    let files = || {
+        let mut all = vec![fx.root().to_path_buf()];
+        let mut out = BTreeSet::new();
+        while let Some(d) = all.pop() {
+            for f in std::fs::read_dir(d).unwrap().flatten() {
+                if f.path().is_dir() {
+                    all.push(f.path())
+                } else {
+                    out.insert((f.path(), std::fs::read(f.path()).unwrap()));
+                }
+            }
+        }
+        out
+    };
+    let before = files();
+    for topic in guide::STEPS.iter().chain(&["other-pc"]) {
+        en(&fx, Some(topic));
+    }
+    assert!(files() == before);
 }
