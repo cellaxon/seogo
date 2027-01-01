@@ -225,8 +225,8 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 **사용자가 언제든 할 수 있는 말**
 - "다시", "조금 다르게", "2번인데 파란 모자로": 새 파일로 만들어 같은 방법으로 `add`하고, 새것만 보여 준다. 새 번호가 붙고 전의 것은 그대로 있다.
 - "아까 그걸로": `seogo newface choose <n> <번호>`.
-- "건너뛰어", "그건 빼고": `seogo newface skip <n> body`. `scene`, `expressions`, 표정 하나의 이름도 되고, `face`는 그림 없이 만든다는 뜻이다.
-- "내 그림을 쓸게": 이 인물의 폴더로 복사해 `add`한다. 실제 사람의 사진이면 `--made photo`를 붙인다. 그 사람은 그리지 않는다.
+- "건너뛰어", "그건 빼고": `seogo newface skip <n> body`. `scene`, `expressions`, 표정 몇 개의 이름도 되고, `face`는 그림 없이 만든다는 뜻이다.
+- "내 그림을 쓸게": 이 인물의 폴더로 복사해 `--made drawn`, `generated`, `photo` 중 하나를 붙여 `add`한다. `photo`는 실제 사람의 사진이고, 그 사람은 그리지 않는다. 어느 것인지 모르면 묻는다.
 - "나중에", "그만": 모두 남아 있다. 내일이든 다른 채팅에서든 이어서 하자고 말하면 된다고 알린다. 그때 이 주제가 어디까지 했는지 말해 준다.
 - "없던 일로 해": `seogo newface remove <n>`.
 
@@ -239,7 +239,7 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 **어디까지 했나**
 {list}
 
-사용자가 이 인물 말고 다른 인물을 원하면 `seogo newface start --lang {lang} --looks "<어떤 모습인지>"`로 시작한다. 아니면 이어서 한다.
+사용자가 이 인물 말고 다른 인물을 원하면 `seogo newface start --lang {lang} --looks "<어떤 모습인지>"{room}`로 시작한다. 아니면 이어서 한다.
 
 {step}
 <!-- newface.several -->
@@ -256,9 +256,13 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 
 {way}
 
-그다음 `seogo newface start --lang {lang} --looks "<모습을 한 줄로>"`.{missing}
+그다음 `seogo newface start --lang {lang} --looks "<모습을 한 줄로>"{room}`.{missing}
 <!-- newface.way -->
 **그림을 만드는 방법.** 네가 일러스트로 직접 그린다. 이 말은 꺼내지 않는다. 사용자가 실사 같은 인물을 원할 때만, 너는 사진이 아니라 일러스트를 그릴 수 있고 가진 그림을 주어도 된다고 한 문장으로 알린다. 가진 그림이 있거나 다른 프로그램으로 만들겠다고 하면 `--from own`을 붙인다.
+<!-- newface.way.unknown -->
+더 새로운 seogo에서 시작했고, 그때 정한 그림 얻는 방법(`{from}`)을 여기서는 모른다. 나머지는 네가 직접 그린다고 한 문장으로 알린다. 이미 있는 것은 그대로 둔다.
+<!-- newface.stay -->
+이 표정은 이미 있어서 그대로 둔다: {names}. 사용자가 표정을 하나도 원하지 않으면 `seogo newface skip {n} {args}`.
 <!-- newface.candidates -->
 ## 후보 셋
 
@@ -288,23 +292,25 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 <!-- newface.again.svg -->
 `{dir}`에서 가장 가까운 것의 파일을 복사해 사용자가 말한 것만 바꾸고 나머지는 그대로 둔다. 아주 새로운 것을 원하면 셋을 다시 그린다. `seogo newface add {n} face=<파일>.svg --face 250,90,500 --text "<보이는 것>"`.
 <!-- newface.again.own -->
-다른 그림을 달라고 하고 `seogo newface add {n} face=<파일>`.
+다른 그림을 달라고 하고 `seogo newface add {n} face=<파일> --made <drawn, generated, photo 중 하나>`. 실제 사람의 사진이면 `photo`.
 <!-- newface.body -->
 ## 전신과 이름
 
 {draw}
 
+이것은 아래의 이름들과 같은 답에서 보여 주거나 묻는다.
+
 {person}
 <!-- newface.body.svg -->
 고른 인물(`{dir}{svg}`)을 머리부터 발까지 그린다: `{dir}body.svg`, `viewBox="0 0 800 1400"`, 똑바로 선 정면, 팔은 몸에서 조금 떨어지게, 두 발이 모두 보이게, 배경은 단순하게. 얼굴, 머리, 옷, 색은 똑같다. 머리 부분들을 `transform="translate(...) scale(...)"`이 있는 그룹에 넣어 온몸이 일곱 등신쯤 되게 하고, 그 아래에 몸과 어울리는 바지나 치마, 신발을 그린다. 어깨너비는 머리 두 개쯤, 다리는 전체 키의 가운데에서 시작하고, 손끝은 허벅지 위쪽에 온다.
 
-`seogo newface add {n} body=body.svg --text "<옷과 체격>"`. 아래의 이름들과 같은 답에서 보여 준다.
+`seogo newface add {n} body=body.svg --text "<옷과 체격>"`.
 <!-- newface.body.svg-after -->
 고른 그림을 열어 보고 같은 사람을 머리부터 발까지 되도록 닮게 그린다: `{dir}body.svg`, `viewBox="0 0 800 1400"`, 똑바로 선 정면, 두 발이 모두 보이게, 배경은 단순하게. 도형, 패스, 그라데이션만 쓰고, `style` 대신 속성으로, 64 KB, 요소 500개까지다.
 
-`seogo newface add {n} body=body.svg --text "<옷과 체격>"`. 아래의 이름들과 같은 답에서 보여 준다.
+`seogo newface add {n} body=body.svg --text "<옷과 체격>"`.
 <!-- newface.body.own -->
-사용자가 준 전신 그림이 있으면 `seogo newface add {n} body=<파일>`. 없으면 `seogo newface skip {n} body`. 나중에 넣어도 된다. 아래의 이름과 함께 묻는다.
+사용자가 준 전신 그림이 있으면 `seogo newface add {n} body=<파일>`. 없으면 `seogo newface skip {n} body`. 나중에 넣어도 된다.
 <!-- newface.person -->
 ## 어떤 사람인가
 
@@ -334,13 +340,13 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 
 `seogo newface add {n} {args} --face 250,90,500`
 <!-- newface.expressions.own -->
-**표정: {names}.** 같은 사람의 이런 표정이나 다른 표정 그림이 있는지 한 번 묻는다. 하나마다 `seogo newface add {n} <이름>=<파일>`. 없으면 `seogo newface skip {n} expressions`.
+**표정: {names}.** 같은 사람의 이런 표정이나 다른 표정 그림이 있는지 한 번 묻는다. 하나마다 `seogo newface add {n} <이름>=<파일>`. 없는 것은 `seogo newface skip {n} expressions`.
 <!-- newface.scene.svg -->
-**장면.** 같은 사람이 어울리는 곳에서 어울리는 일을 하는 그림: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, 상반신이나 전신, 어울리는 빛, 그 사람을 말해 주는 물건 몇 가지. 머리 부분들은 `{dir}{svg}`에서 가져와 `transform`이 있는 그룹에 넣는다.
+**장면.** 같은 사람이 어울리는 곳에서 어울리는 일을 하는 그림: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, 상반신이나 전신, 어울리는 빛, 그 사람을 말해 주는 물건 몇 가지. 머리 부분들은 `{dir}{svg}`에서 가져와 `transform`이 있는 그룹에 넣는다. 모두 합쳐 64 KB, 요소 500개까지다.
 
 `seogo newface add {n} scene=scene.svg --text "<무엇이 보이고 어디이며 어떤 분위기인지>"`
 <!-- newface.scene.svg-after -->
-**장면.** 같은 사람이 어울리는 곳에서 어울리는 일을 하는 그림: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, 상반신이나 전신, 그 사람을 말해 주는 물건 몇 가지.
+**장면.** 같은 사람이 어울리는 곳에서 어울리는 일을 하는 그림: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, 상반신이나 전신, 그 사람을 말해 주는 물건 몇 가지. 도형, 패스, 그라데이션만 쓰고, `style` 대신 속성으로, 64 KB, 요소 500개까지다.
 
 `seogo newface add {n} scene=scene.svg --text "<무엇이 보이고 어디이며 어떤 분위기인지>"`
 <!-- newface.scene.own -->
@@ -357,10 +363,16 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 `seogo newface register {n} --actor "<네 이름>"{room}`
 <!-- newface.room-option -->
  --room "<이 방의 이름>" --room-token <방 준비 글에 있는 토큰. 없으면 빼고, 토큰을 묻지 않는다>
+<!-- newface.room-name -->
+ --room "<이 방의 이름>"
 <!-- newface.left -->
 ## 아직 폴더에 다 들어가지 않았다
 
-남은 것: {left}. 사용자가 본 것에는 이미 좋다고 했다. 그 뒤에 새로 생긴 것만 다시 묻는다. `seogo newface register {n} --actor "<네 이름>"{room}`을 실행하면 멈춘 곳부터 이어지고, 두 번 들어가는 것은 없다. 그림 하나가 문제면 그것을 다시 `add`하거나 `skip`한다. 답에 `waits`가 있으면 거기 적힌 대로 하고 `--confirm <코드>`를 붙인다.
+남은 것: {left}.
+
+{pictures}
+
+사용자가 본 것에는 이미 좋다고 했다. 그 뒤에 새로 생긴 것만 보여 주고 묻는다. `seogo newface register {n} --actor "<네 이름>"{room}`을 실행하면 멈춘 곳부터 이어지고, 두 번 들어가는 것은 없다. 그림 하나가 문제면 그것을 다시 `add`하거나 `skip`한다. 답에 `waits`가 있으면 거기 적힌 대로 하고 `--confirm <코드>`를 붙인다.
 <!-- newface.done -->
 ## {name}, 왔다
 
@@ -368,7 +380,7 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 <!-- newface.done.rooms -->
 아직 아무 방에도 없으니 그 사람으로 방을 불러오지 않는다. 어느 방에 들어갈지 묻는다. 적는 방법은 주제 `members`에 있다.
 <!-- newface.later -->
-뺀 것: {what}. 나중에 넣을 수 있다고 한 번만 말한다. 그때 같은 번호로 `add`하고 `register`한다.
+뺀 것: {what}. 나중에 넣을 수 있다고 한 번만 말한다. 그때 같은 번호로 `add`하고 `register`한다. 그 번호를 지웠으면 주제 `photos`로 한다.
 <!-- newface.spare -->
 같은 답에서, 고르지 않은 그림 {count}개({size})를 지워도 되는지 묻는다. 좋다고 하면 `seogo newface remove {n}`, 그리고 거기서 준 코드로 한 번 더. {name}의 것은 그대로 남지만, 이 대화에 보여 준 그림은 안 보이게 된다고 함께 말한다.
 <!-- newface.is.face -->

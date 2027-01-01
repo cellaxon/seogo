@@ -666,10 +666,18 @@ fn add_later(plan: &mut Plan, rel: &str, line: &str) {
 }
 
 pub fn node_create(ws: &Workspace, ty: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    accept::op_on_all(ws, || create(ws, ty, fields.clone(), docs.clone(), o))
+    accept::op_on_all(ws, || create(ws, ty, fields.clone(), docs.clone(), o, "node_create"))
 }
 
-fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+/// Whether [`node_create`] would take this. Nothing is written, no request for an approval either.
+pub(crate) fn can_create(ws: &Workspace, ty: &str, fields: &Map<String, Value>, docs: &Map<String, Value>) -> Result<(), String> {
+    let caller = Caller { role: String::new(), room: String::new(), actor: String::new() };
+    let o = Opts { caller: &caller, tool: "node_create", dry_run: true, confirm: None, date: None };
+    // (no gate has an empty name)
+    create(ws, ty, fields.clone(), docs.clone(), &o, "").map(|_| ())
+}
+
+fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts, gate: &str) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -744,7 +752,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
     }
     plan.says.insert("id".into(), json!(id));
     plan.says.insert("target".into(), json!({"type": ty, "id": id}));
-    finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())
+    finish(ws, cfg, plan, o, gate, vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())
 }
 
 /// The highest number that a node of this type has or was told to have.

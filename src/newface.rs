@@ -16,7 +16,7 @@ use crate::config::{Config, ResourceKind, ResourcesConfig, TypeDef};
 use crate::parts::Incoming;
 use crate::store::Workspace;
 use crate::util::{self, value_str};
-use crate::{convert, faces, guide, keep, persona, pictures, txn, write};
+use crate::{convert, faces, guide, keep, persona, pictures, requests, txn, write};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +47,12 @@ const BODY: &str = "body";
 const SCENE: &str = "scene";
 const SLOTS: [&str; 3] = [FACE, BODY, SCENE];
 
+/// The person in [`State::done`], beside the pictures.
+const PERSON: &str = "person";
+
+/// How a picture of a real person was made.
+const PHOTO: &str = "photo";
+
 /// Where the pictures come from: the agent draws them, or the user puts them in.
 pub const WAYS: [&str; 2] = ["svg", "own"];
 
@@ -59,7 +65,7 @@ struct State {
     /// One line, as the user said or agreed to it.
     #[serde(default)]
     looks: String,
-    /// One of [`WAYS`].
+    /// One of [`WAYS`], or one that a later seogo knows ([`State::way`]).
     from: String,
     /// In front of the numbers of its requests, which no other folder has.
     key: String,
@@ -77,7 +83,7 @@ struct State {
     /// What the workspace has of it.
     #[serde(default)]
     done: BTreeMap<String, Done>,
-    /// The calls that were begun: somebody of this name may be this one.
+    /// The person was asked for, and nobody looked yet whether they are there ([`taken_up`]).
     #[serde(default)]
     begun: bool,
     /// What a later seogo wrote.
@@ -124,11 +130,12 @@ impl Picture {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
 struct Person {
     fields: Map<String, Value>,
     #[serde(default)]
     docs: Map<String, Value>,
+    #[serde(flatten)]
+    more: Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -137,6 +144,14 @@ struct Done {
     /// The number of the picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     n: Option<u32>,
+    #[serde(flatten)]
+    more: Map<String, Value>,
+}
+
+impl Done {
+    fn new(id: String, n: Option<u32>) -> Done {
+        Done { id, n, more: Map::new() }
+    }
 }
 
 /// The kinds of this folder that take the pictures.
@@ -235,15 +250,23 @@ impl State {
         Ok(p.clone())
     }
 
-    fn face(&self) -> Option<&Picture> {
-        self.picture(*self.chosen.get(FACE)?)
+    /// The way the pictures come. What only a later seogo knows is drawn here.
+    fn way(&self) -> &str {
+        WAYS.into_iter().find(|w| *w == self.from).unwrap_or(WAYS[0])
     }
 
-    /// The picture that counts for this: the chosen one, else the last one. One that was made after
-    /// another face does not.
+    fn face(&self) -> Option<&Picture> {
+        self.now(FACE)
+    }
+
+    /// The picture that counts for this, and nothing else decides that: the chosen one, else the last
+    /// one. None: it is left out, or not there. One that was made after another face does not count.
     fn now(&self, what: &str) -> Option<&Picture> {
+        if self.skips(what) {
+            return None;
+        }
         if what == FACE {
-            return self.face();
+            return self.picture(*self.chosen.get(FACE)?);
         }
         let face = self.face()?;
         let fits = |p: &&Picture| same(&p.what, what) && p.of.is_none_or(|of| of == face.n);
@@ -255,11 +278,18 @@ impl State {
         self.skipped.iter().any(|s| same(s, what))
     }
 
+    /// Whether there is a picture for this that was not made after another face. (Before a face is chosen
+    /// none counts yet.)
+    fn has(&self, what: &str) -> bool {
+        let face = self.chosen.get(FACE);
+        self.pictures.iter().any(|p| same(&p.what, what) && (p.of.is_none() || face.is_none() || p.of.as_ref() == face))
+    }
+
     /// The names of the expressions that are there, in their order.
     fn expressions(&self) -> Vec<&Picture> {
         let mut seen: Vec<&Picture> = Vec::new();
         for p in self.pictures.iter().filter(|p| !SLOTS.contains(&p.what.as_str())) {
-            if let Some(now) = self.now(&p.what).filter(|_| !self.skips(&p.what))
+            if let Some(now) = self.now(&p.what)
                 && !seen.iter().any(|s| s.n == now.n)
             {
                 seen.push(now);
@@ -268,9 +298,14 @@ impl State {
         seen
     }
 
+    /// All pictures that count, in the order in which they are shown.
+    fn counting(&self) -> Vec<&Picture> {
+        self.now(FACE).into_iter().chain(self.now(BODY)).chain(self.expressions()).chain(self.now(SCENE)).collect()
+    }
+
     /// What is asked for and not there yet. Of a photo of somebody nothing is made.
     fn open(&self, places: &Places) -> Vec<String> {
-        if self.face().is_none_or(|f| f.made.as_deref() == Some("photo")) {
+        if self.face().is_none_or(|f| f.made.as_deref() == Some(PHOTO)) {
             return Vec::new();
         }
         let all = [BODY.to_string()].into_iter().chain(three(&self.lang)).chain([SCENE.to_string()]);
@@ -279,13 +314,13 @@ impl State {
 
     /// What is to be registered: what it is, as `done` has it, and the picture.
     fn wanted<'s>(&'s self, places: &Places) -> Vec<(String, &'s Picture)> {
-        let Some(face) = self.face().filter(|_| !self.skips(FACE)) else { return Vec::new() };
+        let Some(face) = self.face() else { return Vec::new() };
         let mut all = vec![("portrait".to_string(), face)];
-        let photo = face.made.as_deref() == Some("photo");
+        let photo = face.made.as_deref() == Some(PHOTO);
         if places.reference.is_some() && !photo {
             all.push(("reference-face".into(), face));
         }
-        let one = |what: &str, name: &str| self.now(what).filter(|_| places.has(what) && !self.skips(what)).map(|p| (name.to_string(), p));
+        let one = |what: &str, name: &str| self.now(what).filter(|_| places.has(what)).map(|p| (name.to_string(), p));
         all.extend(one(BODY, "reference-body"));
         if places.expression.is_some() {
             all.extend(self.expressions().into_iter().map(|p| (format!("expression-{}", p.what.to_lowercase()), p)));
@@ -310,7 +345,7 @@ impl State {
         if !open.is_empty() {
             return Step::Rest(open);
         }
-        match (self.done.contains_key("person"), self.left(places).is_empty()) {
+        match (self.done.contains_key(PERSON), self.left(places).is_empty()) {
             (true, true) => Step::Done,
             (true, false) => Step::Left,
             (false, _) if self.begun => Step::Left,
@@ -359,6 +394,10 @@ fn load(root: &Path, n: u32) -> Result<State, String> {
     let v: Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
     if v["v"].as_u64().is_none_or(|v| v > u64::from(VERSION)) {
         return Err(bad("a newer seogo wrote it; upgrade seogo".into()));
+    }
+    // (it is written back under the number in it)
+    if v["number"] != n {
+        return Err(bad(format!("it says that it is number {}", v["number"])));
     }
     serde_json::from_value(v).map_err(|e| bad(e.to_string()))
 }
@@ -449,12 +488,9 @@ fn way(from: &str) -> Result<String, String> {
 
 /// Whether somebody who writes in this room may do all of it. Told at the beginning, and not after
 /// all pictures are drawn.
-fn allowed(cfg: &Config, room: Option<&str>) -> Result<(), String> {
+fn allowed(cfg: &Config, t: &TypeDef, room: Option<&str>) -> Result<(), String> {
     let p = &cfg.permissions;
-    let may = |role: &str| {
-        let groups = p.roles.iter().find(|r| r.name == role).map(|r| &r.groups);
-        ["persona", "resource"].iter().all(|g| groups.is_some_and(|all| all.iter().any(|x| x == g)))
-    };
+    let may = |role: &str| p.roles.iter().any(|r| r.name == role && r.may_write("persona", Some(&t.name)) && r.may_write("resource", None));
     let of_room = room.map(|r| p.rooms.iter().find(|g| g.room == r).map_or(&p.default_role, |g| &g.role));
     let ok = match of_room {
         Some(role) => may(role),
@@ -470,8 +506,8 @@ fn allowed(cfg: &Config, room: Option<&str>) -> Result<(), String> {
 
 pub fn start(ws: &Workspace, a: &About, room: Option<&str>) -> Result<Value, String> {
     let cfg = ws.config()?;
-    let (_, places) = places(&cfg)?;
-    allowed(&cfg, room)?;
+    let (t, places) = places(&cfg)?;
+    allowed(&cfg, t, room)?;
     let lang = crate::summary::text::language(a.lang.as_deref()).to_string();
     let (looks, from) = (looks(a.looks.as_deref().unwrap_or_default())?, way(a.from.as_deref().unwrap_or(WAYS[0]))?);
     let s = {
@@ -515,14 +551,18 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
     let looks = a.looks.as_deref().map(looks).transpose()?;
     let from = a.from.as_deref().map(way).transpose()?;
     let not_there = |s: &State| {
-        if s.begun || s.done.contains_key("person") {
+        if s.done.contains_key(PERSON) {
             return Err(format!("{} is in the workspace already; change it there (workspace_guide(topic=\"person\"))", s.name()));
         }
         Ok(())
     };
     let person = match a.person.as_deref() {
         // (first: the name is taken by this very person)
-        Some(p) => load(&ws.root, n).and_then(|s| not_there(&s)).and_then(|()| person(ws, t, n, p)).map(Some)?,
+        Some(p) => {
+            let (s, ()) = change(&ws.root, n, |s| taken_up(ws, s))?;
+            not_there(&s)?;
+            Some(person(ws, t, n, p)?)
+        }
         None => None,
     };
     if looks.is_none() && from.is_none() && person.is_none() {
@@ -530,6 +570,7 @@ pub fn set(ws: &Workspace, n: u32, a: &About) -> Result<Value, String> {
     }
     let (s, ()) = change(&ws.root, n, |s| {
         if person.is_some() {
+            taken_up(ws, s)?;
             not_there(s)?;
         }
         s.looks = looks.unwrap_or(std::mem::take(&mut s.looks));
@@ -550,12 +591,12 @@ fn person(ws: &Workspace, t: &TypeDef, n: u32, file: &Path) -> Result<Person, St
         return Err(format!("{named} is too long for a card and some notes"));
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{named}: {e}"))?;
-    let p: Person = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+    let read = serde_json::from_str::<Person>(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string());
+    let p = read
+        .and_then(|p| p.more.keys().next().map_or(Ok(()), |k| Err(format!("unknown field `{k}`"))).map(|()| p))
         .map_err(|e| format!("{named}: {e}. It has the form {{\"fields\": {{\"name\": \"...\"}}, \"docs\": {{\"<document>\": \"<text>\"}}}}"))?;
     name_is_free(ws, t, &p)?;
-    let caller = crate::perms::Caller { role: String::new(), room: String::new(), actor: "seogo newface".into() };
-    let o = write::Opts { caller: &caller, tool: "node_create", dry_run: true, confirm: None, date: None };
-    write::node_create(ws, &t.name, p.fields.clone(), p.docs.clone(), &o).map_err(|e| format!("{named}: {e}"))?;
+    write::can_create(ws, &t.name, &p.fields, &p.docs).map_err(|e| format!("{named}: {e}"))?;
     Ok(p)
 }
 
@@ -626,7 +667,7 @@ fn nth<T: Clone>(all: &[T], i: usize, of: usize, what: &str) -> Result<Option<T>
 fn read(ws: &Workspace, rc: &ResourcesConfig, n: u32, (what, file): &(String, String), square: Option<&[u32]>, made: Option<&str>) -> Result<New, String> {
     let what = what_of(what)?;
     let source = given(ws, rc, n, file)?;
-    let (from, out, small) = (Incoming::new(ws)?, Incoming::new(ws)?, Incoming::new(ws)?);
+    let (from, out) = (Incoming::new(ws)?, Incoming::new(ws)?);
     let io = |e: std::io::Error| format!("{file}: {e}");
     let data = std::fs::read(&source).map_err(io)?;
     let svg = convert::is_svg(&data);
@@ -638,9 +679,11 @@ fn read(ws: &Workspace, rc: &ResourcesConfig, n: u32, (what, file): &(String, St
     convert::shown(&from.abs, &out.abs, rc.max_bytes).map_err(|e| format!("{file}: {e}"))?;
     let webp = std::fs::read(&out.abs).map_err(io)?;
     let square = square.map(|s| faces::square(s, convert::shape(&webp))).transpose()?;
-    // (only what can be read to the end becomes a small one)
-    convert::small(&out.abs, &small.abs, faces::SIDE, square, rc.max_bytes, convert::SMALL_PATIENT)
-        .map_err(|_| format!("{file}: the picture is damaged or cannot be read"))?;
+    if what == FACE && made.is_none() {
+        return Err(format!(
+            "{file}: say with --made whether it is drawn, generated or a photo of a real person: of a real person nothing is drawn. Ask the user when that is not clear"
+        ));
+    }
     Ok(New { what, webp, svg: svg.then_some(data), text: String::new(), square, made })
 }
 
@@ -757,20 +800,31 @@ pub fn choose(ws: &Workspace, n: u32, k: u32, text: Option<&str>, square: Option
     answer(ws, &s, &places)
 }
 
-pub fn skip(ws: &Workspace, n: u32, what: &str) -> Result<Value, String> {
+pub fn skip(ws: &Workspace, n: u32, what: &[String]) -> Result<Value, String> {
     let cfg = ws.config()?;
     let (_, places) = places(&cfg)?;
-    let (s, ()) = change(&ws.root, n, |s| {
-        let all_of_them = guide::languages().any(|l| same(what, &label(l, "expressions"))) || same(what, "expressions");
-        if all_of_them {
-            let there: Vec<String> = s.expressions().iter().map(|p| p.what.clone()).collect();
-            s.skipped.extend(there.into_iter().chain(three(&s.lang)));
-        } else {
-            s.skipped.insert(what_of(what)?);
+    let all_of_them = |w: &str| same(w, "expressions") || guide::languages().any(|l| same(w, &label(l, "expressions")));
+    let (s, stay) = change(&ws.root, n, |s| {
+        let mut stay = false;
+        for w in what {
+            if all_of_them(w) {
+                // (one that is there may be the user's own, so it takes its name to leave it out)
+                let open: Vec<String> = three(&s.lang).into_iter().filter(|e| !s.has(e)).collect();
+                s.skipped.extend(open);
+                stay = true;
+            } else {
+                s.skipped.insert(what_of(w)?);
+            }
         }
-        Ok(())
+        Ok(stay)
     })?;
-    answer(ws, &s, &places)
+    let mut v = answer(ws, &s, &places)?;
+    let there: BTreeSet<&str> = s.pictures.iter().map(|p| p.what.as_str()).filter(|w| !SLOTS.contains(w) && !s.skips(w) && s.has(w)).collect();
+    let there: Vec<&str> = there.into_iter().collect();
+    if stay && !there.is_empty() {
+        v["note"] = json!(guide::say(&s.lang, "newface.stay", &[("names", &there.join(", ")), ("n", &n.to_string()), ("args", &there.join(" "))]));
+    }
+    Ok(v)
 }
 
 /// One, or all that are there.
@@ -808,10 +862,13 @@ pub fn remove(ws: &Workspace, n: u32, code: Option<&str>) -> Result<Value, Strin
     let want = txn::sha256(format!("{n} {all:?}").as_bytes())[..8].to_string();
     let size = util::size_text(all.iter().map(|(_, b)| b).sum());
     if code != Some(&want) {
-        let s = load(&ws.root, n).ok();
+        let mut s = load(&ws.root, n).ok();
+        if let Some(s) = &mut s {
+            taken_up(ws, s)?;
+        }
         let note = match (&s, code) {
             (_, Some(_)) => "there is something else in it now: show this, and ask again",
-            (Some(s), _) if s.done.contains_key("person") => "what is registered has copies of its own and stays",
+            (Some(s), _) if s.done.contains_key(PERSON) => "what is registered has copies of its own and stays",
             _ => "nothing of it is registered: all of it would be gone",
         };
         let next = format!("after a yes of the user: seogo newface remove {n} --confirm {want}");
@@ -858,11 +915,43 @@ fn id_of(v: &Value) -> Option<String> {
     said.or_else(|| Some(v["targets"][0].as_str()?.rsplit(':').next()?.to_string()))
 }
 
-/// What a call came to.
+/// What a call came to. An error: nobody knows yet whether it wrote.
 enum Came {
     Id(String),
     /// Nothing was written yet: what the answer says.
     Waits(Value),
+    /// Nothing was written, and why.
+    No(String),
+}
+
+fn number_of_person(s: &State) -> String {
+    format!("{}-person", s.key)
+}
+
+/// The id of what the call with this number wrote. None: nothing, and the number may be used again, also by
+/// somebody else or with another code ([`requests::came_of`]).
+fn came_of(ws: &Workspace, number: &str) -> Result<Option<String>, String> {
+    let Some(v) = requests::came_of(ws, number)? else { return Ok(None) };
+    id_of(&v).map(Some).ok_or_else(|| format!("the answer to {number} names no id: {v}"))
+}
+
+/// Look whether a registration that was broken off made the person.
+fn taken_up(ws: &Workspace, s: &mut State) -> Result<(), String> {
+    if s.begun && !s.done.contains_key(PERSON) {
+        match came_of(ws, &number_of_person(s))? {
+            Some(id) => drop(s.done.insert(PERSON.into(), Done::new(id, None))),
+            None => s.begun = false,
+        }
+    }
+    Ok(())
+}
+
+/// Somebody who was registered, as the workspace has them now.
+fn now_there(ws: &Workspace, id: &str) -> Option<(std::sync::Arc<crate::store::Snapshot>, usize)> {
+    let s = ws.snapshot().ok()?;
+    let ty = guide::person_type(&s.cfg)?.name.clone();
+    let i = s.graph.of_type(&ty).find(|(_, p)| p.id == id)?.0;
+    Some((s, i))
 }
 
 /// Put the person and all pictures that count into the workspace. What is there already is left out.
@@ -870,9 +959,11 @@ enum Came {
 pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, String> {
     let cfg = ws.config()?;
     let (t, places) = places(&cfg)?;
-    allowed(&cfg, who.room.as_deref())?;
-    let _lock = lock(&ws.root)?;
+    allowed(&cfg, t, who.room.as_deref())?;
+    let locked = lock(&ws.root)?;
     let mut s = load(&ws.root, n)?;
+    taken_up(ws, &mut s)?;
+    save(&ws.root, &s)?;
     match s.step(&places) {
         Step::Confirm | Step::Left | Step::Done => {}
         Step::Rest(open) => {
@@ -882,6 +973,10 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
     }
     let mut confirm = who.confirm.clone();
     let mut ask = |tool: &str, id: &str, mut args: Map<String, Value>| -> Result<Came, String> {
+        // (from a run that was broken off)
+        if let Some(id) = came_of(ws, id)? {
+            return Ok(Came::Id(id));
+        }
         args.insert("actor".into(), json!(who.actor));
         for (k, v) in [("room", &who.room), ("room_token", &who.room_token)] {
             args.extend(v.as_ref().map(|v| (k.to_string(), json!(v))));
@@ -891,7 +986,8 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
         let (is_error, text) = call(tool, args)?;
         let v: Value = serde_json::from_str(&text).unwrap_or_default();
         if is_error {
-            return Err(v["error"]["message"].as_str().map_or(text, String::from));
+            let why = v["error"]["message"].as_str().map_or(text, String::from);
+            return Ok(came_of(ws, id).map_err(|e| format!("{why} ({e})"))?.map_or(Came::No(why), Came::Id));
         }
         if v.get("confirmation_required").is_some() {
             return Ok(Came::Waits(v));
@@ -899,41 +995,44 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
         id_of(&v).map(Came::Id).ok_or_else(|| format!("{tool} answered without an id: {text}"))
     };
     let mut new = Vec::new();
-    let stopped = |ws: &Workspace, s: &State, new: &[Value], what: &str, why: Result<Value, String>| -> Result<Value, String> {
+    let stopped = |ws: &Workspace, s: &State, new: &[Value], what: &str, why: Result<Came, String>| -> Result<Value, String> {
         let mut v = answer(ws, s, &places)?;
         (v["ok"], v["registered"], v["stopped_at"]) = (json!(false), json!(new), json!(what));
         match why {
-            Ok(waits) => v["waits"] = waits,
-            Err(e) => v["error"] = json!(e),
+            Ok(Came::Waits(waits)) => v["waits"] = waits,
+            Ok(Came::Id(_)) => {}
+            Ok(Came::No(e)) | Err(e) => v["error"] = json!(e),
         }
         Ok(v)
     };
-    if !s.done.contains_key("person") {
+    if !s.done.contains_key(PERSON) {
         let p = s.person.clone().ok_or("no person")?;
-        if !s.begun {
-            name_is_free(ws, t, &p)?;
-            s.begun = true;
-            save(&ws.root, &s)?;
-        }
+        name_is_free(ws, t, &p)?;
+        s.begun = true;
+        save(&ws.root, &s)?;
         let args = json!({"type": t.name, "fields": p.fields, "docs": p.docs}).as_object().cloned().unwrap_or_default();
-        let came = ask("node_create", &format!("{}-person", s.key), args);
-        let id = match came {
+        let id = match ask("node_create", &number_of_person(&s), args) {
             Ok(Came::Id(id)) => id,
             other => {
-                // (nothing was written, so the name and the card can still be changed)
-                s.begun = other.as_ref().is_err_and(|e| uncertain(e));
+                // (where it is clear that nothing was written, the name and the card can still be changed)
+                s.begun = other.is_err();
                 save(&ws.root, &s)?;
-                let why = other.map(|c| if let Came::Waits(v) = c { v } else { Value::Null });
-                return stopped(ws, &s, &new, "person", why);
+                return stopped(ws, &s, &new, PERSON, other);
             }
         };
         txn::fault::run("newface_person");
-        new.push(json!({"what": "person", "id": id}));
-        s.done.insert("person".into(), Done { id, n: None });
+        new.push(json!({"what": PERSON, "id": id}));
+        s.done.insert(PERSON.into(), Done::new(id, None));
         save(&ws.root, &s)?;
     }
-    let owner = s.done["person"].id.clone();
+    let owner = s.done[PERSON].id.clone();
     let left: Vec<(String, Picture)> = s.left(&places).into_iter().map(|(k, p)| (k, p.clone())).collect();
+    if !left.is_empty() && now_there(ws, &owner).is_none_or(|(now, i)| persona::ended(&now.cfg, &now.graph.nodes[i])) {
+        return Err(format!(
+            "{} ({owner}) was registered and is not here any more, so they get no pictures. Somebody who left can come back: workspace_guide(topic=\"person\")",
+            s.name()
+        ));
+    }
     for (key, p) in left {
         let (kind, name) = match key.as_str() {
             "portrait" => (Some(places.portrait), None),
@@ -946,7 +1045,7 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
         let came = match there(ws, kind, &owner, &p.sha256, name) {
             Some(id) => Ok(Came::Id(id)),
             None if !is_as_taken(&ws.root.join(rel(n)).join(TAKEN), &p) => {
-                Err(format!("the file of picture {} is not there, or is another one now. Add it again, or leave it out", p.n))
+                Ok(Came::No(format!("the file of picture {} is not there, or is another one now. Add it again, or leave it out", p.n)))
             }
             None => {
                 let mut args = json!({"id": owner, "kind": kind.name, "source": source, "text": text_of(&s, &key, &p), "checked": true});
@@ -967,26 +1066,20 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
             Ok(Came::Id(id)) => {
                 txn::fault::run("newface_picture");
                 new.push(json!({"what": key, "picture": p.n, "id": id}));
-                s.done.insert(key, Done { id, n: Some(p.n) });
+                s.done.insert(key, Done::new(id, Some(p.n)));
                 save(&ws.root, &s)?;
             }
-            Ok(Came::Waits(v)) => return stopped(ws, &s, &new, &key, Ok(v)),
-            Err(e) => return stopped(ws, &s, &new, &key, Err(e)),
+            other => return stopped(ws, &s, &new, &key, other),
         }
     }
-    if let Ok(now) = ws.snapshot()
-        && let Some((_, who)) = now.graph.of_type(&t.name).find(|(_, p)| p.id == owner)
-    {
-        faces::prepare(&ws.root, &now.cfg, &now.graph, who);
+    // (that takes its time on a busy PC, and nobody has to wait for it)
+    drop(locked);
+    if let Some((now, i)) = now_there(ws, &owner) {
+        faces::prepare(&ws.root, &now.cfg, &now.graph, &now.graph.nodes[i]);
     }
     let mut v = answer(ws, &s, &places)?;
     (v["id"], v["registered"]) = (json!(owner), json!(new));
     Ok(v)
-}
-
-/// Whether the call may have been written although it failed: then it is asked again as it was.
-fn uncertain(e: &str) -> bool {
-    e.contains("may have been written") || e.contains("not known whether") || e.contains("did not answer") || e.contains("no answer")
 }
 
 /// The end of a request number. (It takes no letters of other languages.)
@@ -1016,7 +1109,7 @@ fn text_of(s: &State, key: &str, p: &Picture) -> String {
 
 /// A picture, for the agent that looks at it and shows it.
 fn told(ws: &Workspace, s: &State, p: &Picture) -> Value {
-    let (rel, now) = (format!("{}/{TAKEN}/{}", rel(s.number), p.file), s.now(&p.what).is_some_and(|q| q.n == p.n) && !s.skips(&p.what));
+    let (rel, now) = (format!("{}/{TAKEN}/{}", rel(s.number), p.file), s.now(&p.what).is_some_and(|q| q.n == p.n));
     let abs = ws.root.join(&rel);
     let mut v = json!({"number": p.n, "what": p.what, "picture": util::slash_path(&abs), "show": faces::line(&p.n.to_string(), &abs)});
     if p.what != BODY && p.what != SCENE {
@@ -1049,23 +1142,28 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
     const NAMED: usize = 9;
     let (l, n) = (s.lang.as_str(), s.number.to_string());
     let dir = format!("{}/", util::slash_path(&ws.root.join(rel(s.number))));
-    let counts: Vec<&Picture> = [FACE, BODY].iter().filter_map(|w| s.now(w)).chain(s.expressions()).chain(s.now(SCENE)).filter(|p| !s.skips(&p.what)).collect();
     let of_step = match step {
         Step::Choose => {
             let all: Vec<&Picture> = s.pictures.iter().filter(|p| p.what == FACE).collect();
             lines(ws, s, all[all.len().saturating_sub(NAMED)..].iter().copied())
         }
-        _ => lines(ws, s, counts.iter().copied()),
+        // (the chosen face is the portrait and a reference)
+        Step::Left => {
+            let left: BTreeSet<u32> = s.left(places).iter().map(|(_, p)| p.n).collect();
+            lines(ws, s, s.counting().into_iter().filter(|p| left.contains(&p.n)))
+        }
+        _ => lines(ws, s, s.counting().into_iter()),
     };
     let svg = s.face().and_then(|f| f.svg.as_ref()).map(|f| format!("{TAKEN}/{f}")).unwrap_or_default();
     let open = if let Step::Rest(open) = step { open.clone() } else { s.open(places) };
     let (names, slots): (Vec<&String>, Vec<&String>) = open.iter().partition(|w| !SLOTS.contains(&w.as_str()));
     let args: Vec<String> = names.iter().enumerate().map(|(i, e)| format!("{e}=e{}.svg", i + 1)).collect();
     // (drawn after an SVG: a picture of another kind has none to change)
-    let way = if s.from == WAYS[0] && !svg.is_empty() || s.from != WAYS[0] { s.from.clone() } else { format!("{}-after", s.from) };
+    let from = s.way();
+    let way = if from == WAYS[0] && svg.is_empty() { format!("{from}-after") } else { from.to_string() };
     let way = |part: &str, values: &[(&str, &str)]| {
         let name = format!("newface.{part}.{way}");
-        let name = if guide::parts("en").contains(&name.as_str()) { name } else { format!("newface.{part}.{}", s.from) };
+        let name = if guide::parts("en").contains(&name.as_str()) { name } else { format!("newface.{part}.{from}") };
         guide::say(l, &name, values)
     };
     let cfg = ws.config()?;
@@ -1097,7 +1195,10 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
         };
         Ok(say("newface.person", &[("fields", &fields), ("docs", &docs), ("form", form), ("place", &place)]))
     };
-    Ok(match step {
+    // (somebody may have given them another name since)
+    let there = s.done.get(PERSON).and_then(|d| now_there(ws, &d.id)).map(|(now, i)| now.graph.nodes[i].get_str("name"));
+    let name = there.filter(|n| !n.is_empty()).unwrap_or_else(|| s.name());
+    let text = match step {
         Step::Candidates => say("newface.candidates", &[("draw", &draw("candidates", &[]))]),
         Step::Choose => say("newface.choose", &[("draw", &draw("again", &[]))]),
         Step::Body => say("newface.body", &[("draw", &draw("body", &[])), ("person", &person()?)]),
@@ -1113,10 +1214,10 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
             }
             say("newface.rest", &[("draw", &parts.join("\n"))])
         }
-        Step::Confirm => say("newface.confirm", &[("name", &s.name())]),
+        Step::Confirm => say("newface.confirm", &[("name", &name)]),
         Step::Left => {
             let left: Vec<String> = s.left(places).iter().map(|(k, _)| k.clone()).collect();
-            let left = if s.done.contains_key("person") { left.join(", ") } else { s.name() };
+            let left = if s.done.contains_key(PERSON) { left.join(", ") } else { name };
             say("newface.left", &[("left", &left)])
         }
         Step::Done => {
@@ -1129,9 +1230,11 @@ fn next(ws: &Workspace, s: &State, places: &Places, step: &Step) -> Result<Strin
             let rooms = if placed { String::new() } else { format!(" {}", say("newface.done.rooms", &[])) };
             let later = if out.is_empty() { String::new() } else { format!(" {}", say("newface.later", &[("what", &out.join(", "))])) };
             let spare = if spare == 0 { String::new() } else { format!(" {}", say("newface.spare", &[("count", &spare.to_string()), ("size", &size)])) };
-            say("newface.done", &[("name", &s.name()), ("id", &s.done["person"].id), ("rooms", &rooms), ("later", &later), ("spare", &spare)])
+            say("newface.done", &[("name", &name), ("id", &s.done[PERSON].id), ("rooms", &rooms), ("later", &later), ("spare", &spare)])
         }
-    })
+    };
+    let draws = matches!(step, Step::Candidates | Step::Choose | Step::Body | Step::Rest(_));
+    Ok(if draws && s.from != from { format!("{}\n\n{text}", say("newface.way.unknown", &[("from", &s.from)])) } else { text })
 }
 
 /// The topic `newface`: where it stands, and what comes next.
@@ -1152,7 +1255,8 @@ pub(crate) fn topic(ws: &Workspace, l: &str, program: &str) -> Result<String, St
     }
     let missing = places.missing(l);
     let missing = if missing.is_empty() { String::new() } else { format!("\n{}", guide::say(l, "newface.no-place", &[("what", &missing.join(", "))])) };
-    let looks = guide::say(l, "newface.looks", &[("lang", l), ("missing", &missing), ("way", &guide::say(l, "newface.way", &[]))]);
+    let room = if guide::with_room(&cfg, "person") { format!(" {}", guide::say(l, "newface.room-name", &[])) } else { String::new() };
+    let looks = guide::say(l, "newface.looks", &[("lang", l), ("room", &room), ("missing", &missing), ("way", &guide::say(l, "newface.way", &[]))]);
     let at = |s: &State| guide::say(l, &format!("newface.at.{}", s.step(&places).name()), &[]);
     let line = |s: &State| format!("- {}: {}: {}", s.number, s.called(), at(s));
     const NAMED: usize = 8;
@@ -1168,7 +1272,7 @@ pub(crate) fn topic(ws: &Workspace, l: &str, program: &str) -> Result<String, St
             // (whoever asks now may speak another language than the one who began)
             one.lang = if guide::languages().any(|x| x == one.lang) { one.lang.clone() } else { l.into() };
             let step = one.step(&places);
-            guide::say(l, "newface.one", &[("list", &list), ("step", &next(ws, one, &places, &step)?), ("lang", l)])
+            guide::say(l, "newface.one", &[("list", &list), ("step", &next(ws, one, &places, &step)?), ("lang", l), ("room", &room)])
         }
         _ => guide::say(l, "newface.several", &[("list", &list), ("looks", &looks)]),
     };

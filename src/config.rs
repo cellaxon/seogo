@@ -145,6 +145,13 @@ pub struct RoleDef {
     pub types: Vec<String>,
 }
 
+impl RoleDef {
+    /// Whether this role may write with the tools of a group, where that is about a type: nodes of it.
+    pub fn may_write(&self, group: &str, node_type: Option<&str>) -> bool {
+        self.groups.iter().any(|g| g == group) && node_type.is_none_or(|t| self.types.is_empty() || self.types.iter().any(|x| x == t))
+    }
+}
+
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RoomGrant {

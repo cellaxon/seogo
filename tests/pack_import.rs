@@ -9,6 +9,7 @@ use bad_pack::Pack;
 use pack_pc::{FITS, Pc, lines, memories, read};
 use seogo::store::Workspace;
 use serde_json::{Value, json};
+use std::net::TcpListener;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -91,7 +92,18 @@ impl Drop for Server {
 }
 
 fn serve(pc: &Pc, die: Option<&str>) -> Server {
-    let mut c = pc.command(&["--workspace", "village", "serve", "--http"]);
+    // (the port of the folder was free when it was made: meanwhile another program may have it, and the
+    // server ends)
+    let free = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let one = |_| {
+        let port = free();
+        serve_on(pc, die, port)
+    };
+    (0..5).find_map(one).expect("the server did not start")
+}
+
+fn serve_on(pc: &Pc, die: Option<&str>, port: u16) -> Option<Server> {
+    let mut c = pc.command(&["--workspace", "village", "serve", "--http", "--port", &port.to_string()]);
     if let Some(d) = die {
         c.env("SEOGO_TEST_DIE", format!("{d}@0"));
     }
@@ -99,10 +111,13 @@ fn serve(pc: &Pc, die: Option<&str>) -> Server {
     let mut s = Server(c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     let until = Instant::now() + Duration::from_secs(30);
     loop {
-        assert!(Instant::now() < until && s.0.try_wait().unwrap().is_none(), "the server did not start");
+        assert!(Instant::now() < until, "the server did not start in time");
+        if s.0.try_wait().unwrap().is_some() {
+            return None;
+        }
         // (one that still starts is in `last_start`, and a command does its work without it)
         if run(pc, &["status"]).is_ok_and(|v| v["pid"] == s.0.id()) {
-            return s;
+            return Some(s);
         }
         std::thread::sleep(Duration::from_millis(100));
     }

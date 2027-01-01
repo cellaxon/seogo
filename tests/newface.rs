@@ -251,40 +251,51 @@ fn every_step_has_its_text() {
     }
 }
 
-/// Killed at this place: another process goes on, and nothing is there twice.
-fn broken_off(point: &str) {
+/// Killed at each of these places: somebody else goes on, in another chat, and nothing is there twice.
+fn broken_off(points: &[&str]) {
+    std::thread::scope(|t| {
+        for point in points {
+            t.spawn(move || {
+                let fx = folder();
+                ready(&fx, "Juno");
+                let mut c = running::command(&fx);
+                c.args(["newface", "register", "1"]).args(ACTOR).env("SEOGO_TEST_DIE", format!("{point}@0"));
+                assert!(!c.output().unwrap().status.success(), "{point} is not reached");
+                let v = ok(&fx, &["show", "1"]);
+                assert_eq!(v["step"], "left", "{point}: {v}");
+                assert!(topic(&fx, "en").contains("goes on where it stopped"));
+                let (code, v, e) = run(&fx, &["register", "1", "--actor", "Bori"]);
+                assert!(code == 0 && v["step"] == "done", "{point}: {v} {e}");
+                assert_eq!(has(&fx, "Juno"), EVERYTHING, "{point}");
+                check(&fx);
+            });
+        }
+    });
+}
+
+#[test]
+fn broken_off_at_the_person() {
+    broken_off(&["looked", "txn_staged", "txn_committed", "newface_person"]);
+}
+
+#[test]
+fn broken_off_at_a_picture() {
+    broken_off(&["txn_staged#2", "txn_committed#2", "newface_picture#3"]);
+}
+
+/// Broken off before anything was written: another name can be taken.
+#[test]
+fn broken_off_and_called_something_else() {
     let fx = folder();
-    ready(&fx, "Juno");
+    let n = ready(&fx, "Juno");
     let mut c = running::command(&fx);
-    c.args(["newface", "register", "1"]).args(ACTOR).env("SEOGO_TEST_DIE", format!("{point}@0"));
-    assert!(!c.output().unwrap().status.success(), "{point} is not reached");
-    let v = ok(&fx, &["show", "1"]);
-    assert_eq!(v["step"], "left", "{point}: {v}");
-    assert!(topic(&fx, "en").contains("goes on where it stopped"));
-    let (code, v, e) = register(&fx, "1");
-    assert!(code == 0 && v["step"] == "done", "{point}: {v} {e}");
-    assert_eq!(has(&fx, "Juno"), EVERYTHING, "{point}");
-    check(&fx);
-}
-
-#[test]
-fn broken_off_before_the_person_is_written() {
-    broken_off("looked");
-}
-
-#[test]
-fn broken_off_when_the_person_is_written() {
-    broken_off("newface_person");
-}
-
-#[test]
-fn broken_off_when_nobody_knows_the_number_yet() {
-    broken_off("txn_committed");
-}
-
-#[test]
-fn broken_off_after_a_picture() {
-    broken_off("newface_picture#3");
+    c.args(["newface", "register", "1"]).args(ACTOR).env("SEOGO_TEST_DIE", "looked@0");
+    assert!(!c.output().unwrap().status.success());
+    person(&fx, n, "Luna");
+    assert_eq!(ok(&fx, &["set", "1", "--person", "person.json"])["step"], "confirm");
+    assert_eq!(register(&fx, "1").0, 0);
+    assert_eq!(has(&fx, "Luna"), EVERYTHING);
+    assert!(!all(&fx, "person").iter().any(|p| get(p, "name") == "Juno"));
 }
 
 /// `add` that is killed, or cannot read one of its files, took nothing in.
@@ -296,9 +307,17 @@ fn what_cannot_be_read_is_not_taken() {
     let put = |name: &str, b: &[u8]| std::fs::write(at(&fx, n, name), b).unwrap();
     let jpeg = drawn::jpeg(320, 240, &[drawn::app1(1, true)]);
     put("half.jpg", &jpeg[..jpeg.len() / 2]);
+    put("whole.jpg", &jpeg);
     put("moves.gif", &drawn::gif());
     put("phone.heic", &drawn::heic());
     put("text.webp", b"no picture");
+    // (its parts are all there, and what is in them is no picture)
+    draw(&fx, n, "b.svg", "#123456");
+    ok(&fx, &["add", "1", "body=b.svg"]);
+    let mut webp = std::fs::read(at(&fx, n, "pictures/1-body.webp")).unwrap();
+    let middle = webp.len() / 3;
+    webp[30..middle].fill(0xff);
+    put("broken.webp", &webp);
     put("script.svg", svg("#fff").replace("<g ", "<script>1</script><g ").as_bytes());
     std::fs::write(fx.dir.path().join("outside.jpg"), &jpeg).unwrap();
     let outside = fx.dir.path().join("outside.jpg").to_string_lossy().into_owned();
@@ -307,11 +326,13 @@ fn what_cannot_be_read_is_not_taken() {
         ("moves.gif", "do not move"),
         ("phone.heic", "PNG and JPEG"),
         ("text.webp", "no picture"),
+        ("broken.webp", "damaged"),
         ("script.svg", "script"),
         ("none.svg", "none.svg"),
         ("../../../../seogo.toml", "not allowed"),
         ("state.json", "no picture"),
         (&outside, "copy it into .seogo/local/newface/1/"),
+        ("whole.jpg", "say with --made"),
     ] {
         let e = refused(&fx, &["add", "1", "face=a.svg", &format!("face={file}")]);
         assert!(e.contains(why), "{file}: {e}");
@@ -331,9 +352,9 @@ fn what_cannot_be_read_is_not_taken() {
     c.args(["newface", "add", "1", "face=a.svg"]).env("SEOGO_TEST_DIE", "newface_add@0");
     assert!(!c.output().unwrap().status.success());
     let v = ok(&fx, &["show", "1"]);
-    assert!(v["pictures"] == json!([]) && v["step"] == "candidates", "{v}");
-    assert_eq!(ok(&fx, &["add", "1", "face=a.svg"])["added"][0]["number"], 1);
-    assert_eq!(ok(&fx, &["add", "1", "face=.seogo/local/newface/1/a.svg"])["added"][0]["number"], 2);
+    assert!(v["pictures"].as_array().unwrap().len() == 1 && v["step"] == "candidates", "{v}");
+    assert_eq!(ok(&fx, &["add", "1", "face=a.svg"])["added"][0]["number"], 2);
+    assert_eq!(ok(&fx, &["add", "1", "face=.seogo/local/newface/1/a.svg"])["added"][0]["number"], 3);
 }
 
 /// Pictures of the user: always a webp with nothing of the camera in it, and of a real person nothing is drawn.
@@ -352,12 +373,54 @@ fn own_pictures() {
         assert!(b.starts_with(b"RIFF") && !b.windows(3).any(|w| w == b"GPS" || w == b"CAM"), "{p}");
     }
     let webp = at(&fx, n, "pictures/1-face.webp").to_string_lossy().replace('\\', "/");
-    assert_eq!(ok(&fx, &["add", "1", &format!("face={webp}")])["added"][0]["number"], 3);
+    assert_eq!(ok(&fx, &["add", "1", &format!("face={webp}"), "--made", "photo"])["added"][0]["number"], 3);
     assert_eq!(ok(&fx, &["choose", "1", "1", "--face", "0,0,900"])["step"], "person");
     person(&fx, n, "Juno");
     assert_eq!(ok(&fx, &["set", "1", "--person", "person.json"])["step"], "confirm", "nothing else is asked for");
     assert_eq!(register(&fx, "1").0, 0);
     assert_eq!(has(&fx, "Juno"), ["portrait"]);
+}
+
+/// The user has one expression of their own: leaving out "expressions" is about the others.
+#[test]
+fn one_own_expression() {
+    let fx = folder();
+    let n = ok(&fx, &["start", "--looks", "x", "--from", "own"])["number"].as_u64().unwrap() as u32;
+    for (f, c) in [("a.svg", "#808080"), ("b.svg", "#808890"), ("e.svg", "#908080")] {
+        draw(&fx, n, f, c);
+    }
+    // given along with the faces, before one is chosen
+    ok(&fx, &["add", "1", "face=a.svg", "face=b.svg", "smile=e.svg"]);
+    for _ in 0..2 {
+        let v = ok(&fx, &["skip", "1", "expressions"]);
+        assert!(v["note"].as_str().unwrap().contains("`seogo newface skip 1 smile`"), "{v}");
+    }
+    ok(&fx, &["choose", "1", "1"]);
+    ok(&fx, &["skip", "1", "body", "scene"]);
+    person(&fx, n, "Juno");
+    assert_eq!(ok(&fx, &["set", "1", "--person", "person.json"])["step"], "confirm");
+    assert_eq!(register(&fx, "1").0, 0);
+    assert_eq!(has(&fx, "Juno"), ["expression smile", "portrait", "reference"]);
+}
+
+/// Without pictures, decided when a face is chosen and nothing else is there.
+#[test]
+fn no_pictures_after_all() {
+    let fx = folder();
+    let n = start(&fx);
+    draw(&fx, n, "a.svg", "#808080");
+    ok(&fx, &["add", "1", "face=a.svg"]);
+    ok(&fx, &["choose", "1", "1"]);
+    assert_eq!(ok(&fx, &["skip", "1", "face"])["step"], "person");
+    person(&fx, n, "Juno");
+    let v = ok(&fx, &["set", "1", "--person", "person.json"]);
+    assert!(v["step"] == "confirm" && !v["next"].as_str().unwrap().contains(".webp"), "{v}");
+    // and wanted again
+    assert_eq!(ok(&fx, &["choose", "1", "1"])["step"], "rest");
+    ok(&fx, &["skip", "1", "face"]);
+    let (code, v, e) = register(&fx, "1");
+    assert!(code == 0 && v["step"] == "done", "{v} {e}");
+    assert!(has(&fx, "Juno").is_empty());
 }
 
 /// Without pictures, and with another face in the middle of it.
@@ -383,7 +446,7 @@ fn changes_of_mind() {
     ok(&fx, &["choose", "1", "4"]);
     assert_eq!(now(&fx), [2, 4, 5, 6, 7, 8]);
     // left out, and wanted again
-    assert_eq!(ok(&fx, &["skip", "1", "expressions"])["step"], "confirm");
+    assert_eq!(ok(&fx, &["skip", "1", "smile", "thinking", "surprise"])["step"], "confirm");
     assert_eq!(now(&fx), [2, 4, 8]);
     ok(&fx, &["choose", "1", "5"]);
     assert_eq!(now(&fx), [2, 4, 5, 8]);
@@ -500,28 +563,74 @@ fn who_may_not_write() {
     assert!(refused(&fx, &["start", "--looks", "x"]).contains("writes are disabled"));
     assert!(topic(&fx, "en").contains("This does not work here"));
 
-    // a room that only reads, and one that needs its token
-    let fx = common::fixture();
-    let cfg = fx.read("seogo.toml");
-    assert!(cfg.contains("[[permissions.rooms]]") || cfg.contains("rooms ="), "{cfg}");
-    let (code, _, e) = run(&fx, &["start", "--looks", "x", "--room", "Nowhere"]);
-    assert!(code == 1 && (e.contains("may not add people") || e.contains("no place for portraits")), "{e}");
+    // a room that only reads, one that may write only rooms, and one that needs its token
+    let fx = folder_with(|c| {
+        permissions(
+            &c,
+            r#"default_role = "reader"
+room_tokens_file = "{tokens}"
+roles = [
+  { name = "reader", groups = ["read"] },
+  { name = "builder", groups = ["read", "persona", "resource"], types = ["room"] },
+  { name = "writer", groups = ["read", "persona", "resource"] },
+]
+rooms = [{ room = "Works", role = "builder" }, { room = "HR", role = "writer" }]
+"#,
+        )
+    });
+    for room in ["Nowhere", "Works"] {
+        let e = refused(&fx, &["start", "--looks", "x", "--room", room]);
+        assert!(e.contains(&format!("the room {room} may not add people and pictures; these rooms may: HR")), "{e}");
+    }
+    assert!(topic(&fx, "en").contains("in one line>\" --room \"<the name of this room>\"`"));
+    let n = ready(&fx, "Juno");
+    let token = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "HR").unwrap();
+    for (more, why) in [(&["--room", "HR"][..], "must send its room_token"), (&["--room", "HR", "--room-token", "wrong"], "does not match")] {
+        let (code, v, _) = run(&fx, &[&["register", "1", "--actor", "x"], more].concat());
+        assert!(code == 1 && v["stopped_at"] == "person" && v["error"].as_str().unwrap().contains(why) && v["step"] == "confirm", "{v}");
+    }
+    assert!(!all(&fx, "person").iter().any(|p| get(p, "name") == "Juno"));
+    let (code, v, e) = run(&fx, &["register", &n.to_string(), "--actor", "x", "--room", "HR", "--room-token", &token]);
+    assert!(code == 0 && v["step"] == "done", "{v} {e}");
+    assert_eq!(has(&fx, "Juno"), EVERYTHING);
+}
+
+/// A seogo.toml with these permissions. `{tokens}`: a file for the tokens of its rooms.
+fn permissions(cfg: &str, these: &str) -> String {
+    let all = regex::Regex::new(r"(?ms)^\[permissions\]\n.*?(^\[server\])").unwrap();
+    assert!(all.is_match(cfg), "{cfg}");
+    let file = regex::Regex::new("token_file = \"(.*)/token\"").unwrap().captures(cfg).unwrap()[1].to_string();
+    all.replace(cfg, |c: &regex::Captures| format!("[permissions]\n{}\n{}", these.replace("{tokens}", &format!("{file}/rooms.toml")), &c[1])).into_owned()
 }
 
 /// A call that needs a word of a person is passed on, and goes on with the code.
 #[test]
 fn a_folder_that_asks_back() {
-    let fx = folder_with(|c| {
-        let (a, b) = c.split_once("\nconfirm = [").expect("what needs a word of a person");
-        format!("{a}\napproval = \"code\"\nconfirm = [\"node_create\", {b}")
-    });
+    let asks = |how: &str| {
+        let how = format!("approval = \"{how}\"\nconfirm = [\"node_create\", ");
+        folder_with(move |c| {
+            let (a, b) = c.split_once("\nconfirm = [").expect("what needs a word of a person");
+            format!("{a}\n{how}{b}")
+        })
+    };
+    // a look at the card asks nobody for anything
+    let fx = asks("terminal");
+    let n = start(&fx);
+    person(&fx, n, "Juno");
+    ok(&fx, &["set", "1", "--person", "person.json"]);
+    assert!(!fx.root().join(".seogo/local/approvals").exists());
+
+    let fx = asks("code");
     ready(&fx, "Juno");
     let (code, v, e) = register(&fx, "1");
-    assert!(code == 1 && v["stopped_at"] == "person" && v["waits"]["confirmation_required"].is_string() || v["waits"].is_object(), "{v} {e}");
+    assert!(code == 1 && v["stopped_at"] == "person" && v["waits"]["confirmation_required"].is_string(), "{v} {e}");
     assert_eq!(v["step"], "confirm", "nothing is written yet");
-    let text = v["waits"].to_string();
-    let code = ["confirm", "confirmation_required", "code"].iter().find_map(|k| v["waits"][*k].as_str()).unwrap_or_else(|| panic!("{text}")).to_string();
-    let (c, v, e) = run(&fx, &["register", "1", "--actor", "Seorangi", "--confirm", &code]);
+    let code = v["waits"]["confirm"].as_str().unwrap().to_string();
+    let mut c = running::command(&fx);
+    c.args(["newface", "register", "1", "--confirm", &code]).args(ACTOR).env("SEOGO_TEST_DIE", "newface_person@0");
+    assert!(!c.output().unwrap().status.success());
+    // (the code was for the person, who is there)
+    let (c, v, e) = register(&fx, "1");
     assert!(c == 0, "{v} {e}");
     assert_eq!(has(&fx, "Juno"), EVERYTHING);
 }
@@ -540,6 +649,51 @@ fn through_the_server() {
     drop(_server);
     assert_eq!(running::run(&fx, &["check"], "").0, 0);
     assert_eq!(has(&fx, "Juno"), EVERYTHING);
+}
+
+/// The server answers first and writes later, and ends before, between and after the two. Somebody else
+/// goes on without it.
+#[test]
+fn through_a_server_that_ends() {
+    std::thread::scope(|t| {
+        for point in ["accept", "accepted", "save_files", "txn_committed"] {
+            t.spawn(move || {
+                let fx = folder();
+                ready(&fx, "Juno");
+                let start = |c: &mut std::process::Command| c.env("SEOGO_ACCEPT_MODE", "async").env("SEOGO_TEST_DIE", format!("{point}@0")).spawn().unwrap();
+                let (mut server, _) = running::serve_as(&fx, "state", start);
+                register(&fx, "1");
+                assert!(!server.0.wait().unwrap().success(), "{point} is not reached");
+                let (code, v, e) = run(&fx, &["register", "1", "--actor", "Bori"]);
+                assert!(code == 0 && v["step"] == "done", "{point}: {v} {e}");
+                assert_eq!(has(&fx, "Juno"), EVERYTHING, "{point}");
+                check(&fx);
+            });
+        }
+    });
+}
+
+/// What became of them in the folder since: another name is said, and who left gets no pictures.
+#[test]
+fn renamed_and_gone() {
+    let fx = folder_with(|c| c.replacen("\nconfirm = [", "\napproval = \"code\"\nconfirm = [", 1));
+    let n = ready(&fx, "Juno");
+    let id = register(&fx, "1").1["id"].as_str().unwrap().to_string();
+    let confirmed = |tool: &str, mut args: Value| {
+        let (_, v, e) = running::call(&fx, tool, &args, &[]);
+        args["confirm"] = v["confirm"].as_str().unwrap_or_else(|| panic!("{v} {e}")).into();
+        let (code, v, e) = running::call(&fx, tool, &args, &[]);
+        assert_eq!(code, 0, "{v} {e}");
+    };
+    confirmed("node_rename", json!({"changes": [{"id": id, "name": "Nova", "slug": "nova"}], "actor": "x"}));
+    let next = ok(&fx, &["show", "1"])["next"].as_str().unwrap().to_string();
+    assert!(next.contains("Nova") && !next.contains("Juno"), "{next}");
+    draw(&fx, n, "p.svg", "#ffe0c0");
+    ok(&fx, &["add", "1", "proud=p.svg"]);
+    confirmed("node_end", json!({"id": id, "reason": "moved away", "actor": "x"}));
+    let had = has(&fx, "Nova").len();
+    assert!(refused(&fx, &["register", "1", "--actor", "x"]).contains("is not here any more"));
+    assert_eq!(has(&fx, "Nova").len(), had);
 }
 
 /// What a folder has no place for is left out, and said at the beginning.
@@ -593,9 +747,28 @@ fn a_state_of_another_version() {
         f(&mut v);
         std::fs::write(&file, v.to_string()).unwrap();
     };
-    change(&|v| v["agent"] = json!({"name": "x"}));
-    ok(&fx, &["set", "1", "--looks", "another one"]);
-    assert!(std::fs::read_to_string(&file).unwrap().contains("\"agent\""));
+    // another way to get pictures, and more about everything that is stored
+    person(&fx, n, "Juno");
+    ok(&fx, &["set", "1", "--person", "person.json"]);
+    draw(&fx, n, "a.svg", "#808080");
+    change(&|v| {
+        v["from"] = json!("later");
+        v["agent"] = json!({"name": "in the state"});
+        v["person"]["later"] = json!("in the person");
+        v["done"]["face-of-later"] = json!({"id": "x", "later": "in what is done"});
+    });
+    let v = ok(&fx, &["add", "1", "face=a.svg"]);
+    let next = v["next"].as_str().unwrap();
+    assert!(next.contains("(`later`) is not known") && next.contains("copy the file of the nearest one"), "{next}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    for kept in ["\"from\": \"later\"", "in the state", "in the person", "in what is done"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    // the number of another folder: nothing is written there
+    change(&|v| v["number"] = json!(9));
+    assert!(refused(&fx, &["set", "1", "--looks", "x"]).contains("it says that it is number 9"));
+    assert!(!at(&fx, 9, "").exists());
+    change(&|v| v["number"] = json!(1));
     change(&|v| v["v"] = json!(2));
     assert!(refused(&fx, &["skip", "1", "body"]).contains("newer seogo"));
     let (list, text) = (ok(&fx, &["show"]), topic(&fx, "en"));

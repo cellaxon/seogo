@@ -314,12 +314,12 @@ impl Want {
 
 /// Each of them, made when it is not there, some at once. What is there needs no thread: that is so in
 /// nearly every card.
-fn all_made(dir: &Path, all: &[&Want]) -> Vec<Option<PathBuf>> {
+fn all_made(dir: &Path, all: &[&Want], limit: Duration) -> Vec<Option<PathBuf>> {
     let mut out: Vec<_> = all.iter().map(|w| known(&w.kept)).collect();
     let mut open: Vec<_> = out.iter_mut().zip(all).filter(|(o, _)| o.is_none()).collect();
     for some in open.chunks_mut(AT_ONCE) {
         std::thread::scope(|s| {
-            let all: Vec<_> = some.iter_mut().map(|(o, w)| s.spawn(move || **o = Some(w.made(dir, convert::SMALL_LIMIT)))).collect();
+            let all: Vec<_> = some.iter_mut().map(|(o, w)| s.spawn(move || **o = Some(w.made(dir, limit)))).collect();
             all.into_iter().for_each(|t| drop(t.join()));
         });
     }
@@ -513,9 +513,8 @@ pub(crate) fn prepare(root: &Path, cfg: &Config, g: &Graph, n: &crate::graph::No
     let (Some(rel), Ok(dir)) = (pictures.of(n), crate::txn::local_folder(root, &["faces"], true)) else { return };
     let all = expressions(cfg, g).remove(&(n.ty.clone(), n.id.clone())).unwrap_or_default();
     let Some((plain, more)) = set(root, &dir, &rel, pictures.square(&rel), &all) else { return };
-    for w in std::iter::once(&plain).chain(more.iter().map(|(_, w)| w)) {
-        let _ = w.made(&dir, convert::SMALL_PATIENT);
-    }
+    let all: Vec<&Want> = std::iter::once(&plain).chain(more.iter().map(|(_, w)| w)).collect();
+    all_made(&dir, &all, convert::SMALL_PATIENT);
 }
 
 /// What the card says about the faces of the speakers. None: nobody of them has one.
@@ -536,10 +535,10 @@ pub(crate) fn note(root: &Path, cfg: &Config, g: &Graph, speakers: &[usize], bri
             Some((*i, set(root, &dir, rel, pictures.square(rel), all)?))
         })
         .collect();
-    let plain = all_made(&dir, &sets.iter().map(|(_, (w, _))| w).collect::<Vec<_>>());
+    let plain = all_made(&dir, &sets.iter().map(|(_, (w, _))| w).collect::<Vec<_>>(), convert::SMALL_LIMIT);
     // (without the plain picture an expression is no use)
     let there: Vec<_> = sets.iter().zip(plain).filter_map(|((i, (_, more)), p)| Some((*i, p?, more))).collect();
-    let mut others = all_made(&dir, &there.iter().flat_map(|(_, _, more)| more.iter().map(|(_, w)| w)).collect::<Vec<_>>()).into_iter();
+    let mut others = all_made(&dir, &there.iter().flat_map(|(_, _, more)| more.iter().map(|(_, w)| w)).collect::<Vec<_>>(), convert::SMALL_LIMIT).into_iter();
     let (mut lines, mut first): (Vec<String>, Option<&str>) = (Vec::new(), None);
     for (i, p, more) in &there {
         let n = &g.nodes[*i];

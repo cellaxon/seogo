@@ -904,7 +904,10 @@ pub fn shown_work(source: &Path, out: &Path, most: u64) -> Result<(), String> {
         crate::child::at_most(crate::txn::fault::number("SEOGO_TEST_CONVERT_MB").unwrap_or(SVG_MEMORY) << 20);
         drawn(&b)?.1.ok_or(BROKEN)?
     } else {
-        clean_as(&b, true)?.1
+        let copy = clean_as(&b, true)?.1;
+        // (the parts of a webp are kept as they are: whether they are a picture shows only here)
+        webp(&copy)?;
+        copy
     };
     crate::util::write_new_file(out, &copy).map_err(|e| e.to_string())
 }

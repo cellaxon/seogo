@@ -823,8 +823,13 @@ enum NewfaceCmd {
         #[arg(long, value_name = "X,Y,SIDE")]
         face: Option<Square>,
     },
-    /// Leave something out: face (no pictures at all), body, scene, expressions or one expression.
-    Skip { number: u32, what: String },
+    /// Leave something out: face (no pictures at all), body, scene, the name of an expression, or expressions:
+    /// those of the three that are not there.
+    Skip {
+        number: u32,
+        #[arg(required = true)]
+        what: Vec<String>,
+    },
     /// Where one stands, with all of its pictures. Without a number: which ones there are.
     Show { number: Option<u32> },
     /// After the last yes: put the person and the pictures that count into the workspace. Broken off, the same
