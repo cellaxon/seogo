@@ -29,7 +29,7 @@ pub(crate) const MADE: &str = "_made";
 /// How a picture was made, when somebody said it of the file that is registered now, or the pack did
 /// that it came with.
 pub(crate) fn made_of(n: &Node) -> Option<String> {
-    let of_pack = || n.fields.get(crate::keep::FROM)?.get("made");
+    let of_pack = || n.fields.get(crate::pack::place::FROM)?.get("made");
     resources::of_now(n, MADE).and_then(|m| m.get("how")).or_else(of_pack).map(value_str).filter(|m| !m.is_empty())
 }
 

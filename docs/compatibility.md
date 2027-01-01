@@ -200,7 +200,7 @@ answers `invalid_argument` (unknown field).
 
 `seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
 
-- A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`.
+- A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`. When the old name stands in the SVG, e.g. in a remark, `node_rename` of 0.6.4 writes the new one there; the picture stays as it is.
 - The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
 - `seogo pack export` asks again how a picture was made.
 - Expressions stay registered, and answers have the plain face. 0.6.4 does not know that there is one of each: when it registers another smile, both are in use, and 0.7.0 takes the later one. It takes any text as the name; `seogo check` of 0.7.0 tells which ones no answer can use. `seogo backup --pictures portraits` and packs of 0.6.4 are without them.

@@ -123,12 +123,14 @@ fn link(value: &str) -> Result<Option<&str>, ()> {
     if low.contains("://") || low.contains("data:") || low.contains("javascript:") || value.contains('\\') {
         return Err(());
     }
-    let Some(from) = low.find("url") else { return Ok(None) };
+    // (`burlywood` is a colour)
+    let is = |s: &str| s.match_indices("url").map(|(i, _)| i).find(|i| s[i + 3..].trim_start().starts_with('('));
+    let Some(from) = is(&low) else { return Ok(None) };
     let rest = value[from + 3..].strip_prefix('(').ok_or(())?;
     let (name, behind) = rest.split_once(')').ok_or(())?;
     let name = name.trim().trim_matches(['"', '\'']).strip_prefix('#').ok_or(())?;
     // (one address, and behind it at most a colour)
-    if from != 0 || name.is_empty() || behind.to_ascii_lowercase().contains("url") { Err(()) } else { Ok(Some(name)) }
+    if from != 0 || name.is_empty() || is(&behind.to_ascii_lowercase()).is_some() { Err(()) } else { Ok(Some(name)) }
 }
 
 /// Look at everything in it. `Err`: what is not allowed, and where.
@@ -176,6 +178,10 @@ fn look(doc: &Document) -> Result<(), String> {
             if a.namespace().is_some() || !ATTRIBUTES.contains(&key) {
                 let more = if key == "style" { ": write each of them as an attribute, e.g. fill=\"#c33\"" } else { "" };
                 return Err(here(format!("is not allowed{more}")));
+            }
+            // (each one in another needs the memory of a whole picture, or is made again and again)
+            if key == "clip-path" && n.ancestors().any(|a| a.tag_name().name() == "clipPath") {
+                return Err(here("is not allowed: what is in a clipPath may not have one itself".into()));
             }
             if key == "id" && !seen.insert(value) {
                 return Err(here("is there twice".into()));
@@ -292,6 +298,13 @@ mod tests {
         assert!(left[0] > 240 && left[2] < 15 && right[2] > 240 && right[0] < 15, "{left:?} {right:?}");
     }
 
+    /// `url` is an address only where it is one.
+    #[test]
+    fn a_word_with_url_in_it_is_a_word() {
+        let d = draw(svg("<g id=\"curly-hair\"><rect id=\"curl\" width=\"64\" height=\"64\" fill=\"burlywood\"/></g>").as_bytes()).unwrap();
+        assert_eq!(pixel(&d, 512, 512), [0xde, 0xb8, 0x87, 255]);
+    }
+
     #[test]
     fn the_longer_side_has_all_pixels() {
         let of = |head: &str| draw(format!("<svg xmlns=\"{SVG}\" {head}><circle cx=\"1\" cy=\"1\" r=\"1\"/></svg>").as_bytes()).map(|d| (d.width, d.height));
@@ -331,9 +344,14 @@ mod tests {
             ("<g fill=\"url(data:image/png;base64,AAAA)\"/>", "is an address"),
             ("<g fill=\"u\\72l(#a)\"/>", "is an address"),
             ("<g fill=\"red url(#a)\"/>", "is an address"),
+            ("<g fill=\"curl url(#a)\"/>", "is an address"),
+            ("<g fill=\"url (#a)\"/>", "is an address"),
+            ("<g fill=\"url(#a) url(b.svg)\"/>", "is an address"),
             ("<g fill=\"url(#gone)\"/>", "points to a linearGradient or radialGradient that is not there"),
             ("<clipPath id=\"c\"/><g fill=\"url(#c)\"/>", "points to a linearGradient"),
             ("<clipPath id=\"c\"/><g opacity=\"url(#c)\"/>", "may not point to anything"),
+            ("<clipPath id=\"a\"/><clipPath id=\"c\" clip-path=\"url(#a)\"/>", "what is in a clipPath may not have one itself"),
+            ("<clipPath id=\"a\"/><clipPath id=\"c\"><g><path clip-path=\"url(#a)\"/></g></clipPath>", "what is in a clipPath may not have one itself"),
             ("<g id=\"a\"/><g id=\"a\"/>", "is there twice"),
             ("<svg viewBox=\"0 0 1 1\"/>", "only allowed as the outermost"),
             ("<g xmlns=\"http://www.w3.org/1999/xhtml\"/>", "is no element of SVG"),
@@ -389,16 +407,6 @@ mod tests {
     }
 
     /// What points to itself has no end in a program that follows it.
-    #[test]
-    fn a_circle_has_an_end() {
-        for inside in [
-            "<clipPath id=\"a\"><rect width=\"9\" height=\"9\" clip-path=\"url(#a)\"/></clipPath><rect width=\"9\" height=\"9\" clip-path=\"url(#a)\"/>",
-            "<clipPath id=\"a\" clip-path=\"url(#b)\"/><clipPath id=\"b\" clip-path=\"url(#a)\"/><rect width=\"9\" height=\"9\" clip-path=\"url(#a)\"/>",
-        ] {
-            let _ = draw(svg(inside).as_bytes());
-        }
-    }
-
     #[test]
     fn the_same_svg_gives_the_same_pixels() {
         let text = svg("<path d=\"M3 60C9 1 50 2 61 59Z\" fill=\"#a97c55\" stroke=\"#333\" stroke-width=\"1.3\" opacity=\".7\"/>");

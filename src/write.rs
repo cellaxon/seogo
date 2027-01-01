@@ -1616,6 +1616,9 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
     if let Some((n, what)) = parts::owner_of(&s, rc, &rel) {
         return Err(format!("{rel} is the {what} of {}, so it is no file of its own", n.id));
     }
+    if let Some(n) = first.drawn.as_ref().and_then(|_| parts::of_another(&s, rc, "", &parts::source_path(&rel))) {
+        return Err(format!("{}, where the SVG belongs, is registered already as {}; give yours another name", parts::source_path(&rel), n.id));
+    }
     let preview = first.preview.as_ref().map(|p| p.still(ws).then(|| p.entry()).ok_or(resources::CHANGED)).transpose()?;
     let (beside, made) = (parts::source_path(&rel), pictures::made(also.made, first.drawn.is_some())?);
     let source = first.drawn.as_ref().map(|d| (parts::SOURCE, (beside.as_str(), d.made.from.as_str(), d.source.len() as u64)));
@@ -1696,7 +1699,8 @@ pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Resul
     if let ([id], true) = (c.ids, face.is_some() || first.drawn.is_some()) {
         let s = ws.snapshot()?;
         let node = s.cfg.resources.as_ref().and_then(|rc| s.graph.node(&rc.node_type, id)).map(|i| &s.graph.nodes[i]);
-        let path = node.map(|n| n.get_str("path")).unwrap_or_default();
+        // (what is only to take its place is not there yet)
+        let path = c.replace_with.filter(|_| o.dry_run).map(String::from).or_else(|| Some(node?.get_str("path"))).unwrap_or_default();
         let plain = node.and_then(|n| crate::faces::plain_of(ws, &n.get_str("kind"), &n.get_str("owner")));
         crate::faces::look_at(ws, &mut v, &path, first.drawn.as_ref().map(|d| &d.webp[..]), face, plain);
     }
@@ -1848,21 +1852,33 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         plan.put(ws, &path, Some(data.clone()))?;
         // the SVG that the one before was drawn from goes with it
         let of = (txn::sha256(&data), data.len() as u64);
-        let before = parts::part_of(n, parts::SOURCE).map(|(p, _)| p.to_string());
+        let before = parts::own_source(ws, &s, rc, n);
         if let Some(d) = drawn {
-            let beside = before.unwrap_or_else(|| parts::source_path(&path));
-            if parts::part_of(n, parts::SOURCE).is_none() && accept::read(ws, &beside)?.is_some_and(|there| there != d.source) {
-                return Err(format!("{beside}, where the SVG belongs, is there already and is another file"));
+            let beside = before.clone().ok().flatten().unwrap_or_else(|| parts::source_path(&path));
+            if !matches!(before, Ok(Some(_))) && accept::read(ws, &beside)?.is_some_and(|there| there != d.source) {
+                let why = before.err().map(|why| format!(" ({why})")).unwrap_or_default();
+                return Err(format!(
+                    "{beside}, where the SVG belongs, is there already and is another file{why}; nothing was written. Register yours as a new one (resource_register with source)"
+                ));
             }
             plan.put(ws, &beside, Some(d.source.clone()))?;
             ev[parts::PARTS] = parts::with_source(n, Some((&beside, &d.made.from, d.source.len() as u64)), &of);
-        } else if let Some(beside) = before {
-            if ws.is_file(&beside) {
-                plan.put(ws, &beside, None)?;
+        } else if parts::part_of(n, parts::SOURCE).is_some() {
+            match before {
+                Ok(beside) => {
+                    if let Some(beside) = beside.filter(|p| ws.is_file(p)) {
+                        plan.put(ws, &beside, None)?;
+                    }
+                }
+                Err(why) => drop(plan.says.insert("note".into(), json!(why))),
             }
             ev[parts::PARTS] = parts::with_source(n, None, &of);
         }
-        // what was said of the one before
+        // what was said of the one before; whose work it is may still be so
+        if let Some(mut from) = n.fields.get(crate::pack::place::FROM).filter(|f| f.get("made").is_some()).cloned() {
+            from.as_object_mut().expect("it has a field").remove("made");
+            ev[crate::pack::place::FROM] = from;
+        }
         for k in [pictures::MADE, crate::faces::FACE] {
             if n.fields.contains_key(k) {
                 ev[k] = Value::Null;
@@ -1911,20 +1927,18 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         if let Some(parts) = parts {
             own[parts::PARTS] = parts;
         }
-        let other = |k: &str, v: &Value| n.fields.get(k).unwrap_or(&Value::Null) != v;
+        let other = |own: &Value, k: &str, v: &Value| own.get(k).or(n.fields.get(k)).unwrap_or(&Value::Null) != v;
         let hash = own.get("sha256").map_or_else(|| n.get_str("sha256"), value_str);
-        match c.made {
-            None => {}
-            Some(m) => {
-                let note = if m.is_empty() { Value::Null } else { pictures::note_of_made(m, &hash) };
-                if other(pictures::MADE, &note) {
-                    own[pictures::MADE] = note;
-                }
+        // (of a new file it is noted above)
+        if let Some(m) = c.made.filter(|_| c.replace_with.is_none()) {
+            let note = if m.is_empty() { Value::Null } else { pictures::note_of_made(m, &hash) };
+            if other(&own, pictures::MADE, &note) {
+                own[pictures::MADE] = note;
             }
         }
         if let Some(f) = c.face {
             let note = if f.is_empty() { Value::Null } else { crate::faces::note_of(crate::faces::square(f, None)?, &hash) };
-            if other(crate::faces::FACE, &note) {
+            if other(&own, crate::faces::FACE, &note) {
                 own[crate::faces::FACE] = note;
             }
         }
@@ -1981,8 +1995,8 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     // what is purged would stay in the log of answered writes
     let mut plan = if purge { Plan::default() } else { records_plan() };
     // two PCs may have registered one path each: then the file is not only this one's
-    let path = |n: &Node| util::nfc(&n.get_str("path")).to_lowercase();
-    let shared = s.graph.of_type(&rc.node_type).find(|(_, m)| m.id != n.id && m.get_str("status") != "purged" && path(m) == path(n)).map(|(_, m)| m.id.clone());
+    let shared = parts::of_another(&s, rc, &n.id, &n.get_str("path")).map(|m| m.id.clone());
+    let mut stays = None;
     let op = if purge && shared.is_none() { "purge" } else { "archive" };
     if purge {
         if n.get_str("mode") != "copy" {
@@ -2000,15 +2014,13 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
                 ));
             }
             plan.put(ws, &path, None)?;
-            // (another one may have been drawn from it too)
-            if let Some((source, _)) = parts::part_of(n, parts::SOURCE)
-                && ws.is_file(source)
-                && !s
-                    .graph
-                    .of_type(&rc.node_type)
-                    .any(|(_, m)| m.id != n.id && m.get_str("status") != "purged" && parts::paths_of(m).iter().any(|p| p == source))
-            {
-                plan.put(ws, source, None)?;
+            match parts::own_source(ws, &s, rc, n) {
+                Ok(source) => {
+                    if let Some(source) = source.filter(|p| ws.is_file(p)) {
+                        plan.put(ws, &source, None)?;
+                    }
+                }
+                Err(why) => stays = Some(why),
             }
         }
     }
@@ -2037,6 +2049,8 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
         r["note"] = json!(format!("the file {} stays, because {other} uses it too; {id} is archived", n.get_str("path")));
     } else if let Some((preview, _)) = parts::preview_of(n).filter(|(p, _)| purge && ws.is_file(p)) {
         r["note"] = json!(format!("its preview {preview} stays: seogo did not make it"));
+    } else if let Some(why) = stays {
+        r["note"] = json!(why);
     }
     Ok(r)
 }

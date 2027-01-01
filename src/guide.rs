@@ -977,10 +977,11 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         say(l, "photos.keep-off", &[("photo", &photo.name), ("store", &store)])
     };
     // (where an SVG would stay one, nobody is told to draw)
-    let draw = if crate::keep::draws(cfg, portrait) { format!("{}\n", say(l, "photos.draw", &[])) } else { String::new() };
+    let can_draw = crate::keep::draws(cfg, portrait) || crate::keep::takes(portrait);
+    let draw = if can_draw { format!("{}\n", say(l, "photos.draw", &[])) } else { String::new() };
     let expression = match kinds.expression {
         Some(k) => {
-            let drawn = if crate::keep::draws(cfg, portrait) { format!(" {}", say(l, "photos.expression-drawn", &[])) } else { String::new() };
+            let drawn = if can_draw { format!(" {}", say(l, "photos.expression-drawn", &[])) } else { String::new() };
             say(l, "photos.expression", &[("expression", &k.name), ("drawn", &drawn)])
         }
         // (by something else: then there is nothing to offer)

@@ -41,6 +41,10 @@ pub(crate) const LONGEST: Duration = Duration::from_secs(270);
 /// The same for an SVG, which is small: one that needs longer was made for that.
 const SVG_LIMIT: Duration = Duration::from_secs(5);
 
+/// How much memory an SVG may take, in MB. One of the usual kind needs less than a tenth of it, and a few
+/// letters in one (`stroke-dasharray`) can ask for all there is.
+const SVG_MEMORY: u64 = 512;
+
 /// The same for a small picture, which a person waits for.
 const SMALL_LIMIT: Duration = Duration::from_secs(3);
 
@@ -1008,6 +1012,9 @@ pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, 
         return Err(format!("the file is {len} bytes, over [resources] max_bytes = {most}"));
     }
     let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    if is_svg(&b) {
+        crate::child::at_most(crate::txn::fault::number("SEOGO_TEST_CONVERT_MB").unwrap_or(SVG_MEMORY) << 20);
+    }
     let (made, copy) = make(&b, open)?;
     crate::util::write_new_file(out, copy.as_deref().unwrap_or(&b)).map_err(|e| e.to_string())?;
     serde_json::to_string(&made).map_err(|e| e.to_string())
