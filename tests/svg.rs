@@ -570,9 +570,10 @@ fn the_panel_shows_the_square() {
     assert_eq!((whole.at(10, 50), whole.at(90, 50)), ('r', 'b'));
     let u = home(&pc, "village", "resource_update", json!({"id": v["id"], "face": [0, 0, 400]}));
     // the room card has the same small picture
-    let card = pc.run(&["--workspace", "village", "call", "context_bundle", "--json", r#"{"name": "room", "id": "01", "ids": ["0002"]}"#]);
+    let args = ["--workspace", "village", "call", "context_bundle", "--json", r#"{"name": "session", "id": "01", "ids": ["0002"]}"#];
+    let card = String::from_utf8(pc.command(&args).output().unwrap().stdout).unwrap();
     let small = u["look_at"]["small_face"].as_str().unwrap().rsplit('/').next().unwrap();
-    assert!(format!("{card:?}").contains(small), "{small}: {card:?}");
+    assert!(card.contains(small), "{small}: {card}");
     let f = face();
     assert_eq!((f.0, f.at(10, 50), f.at(90, 50)), (160, 'r', 'r'), "a small file is cut too");
 }
