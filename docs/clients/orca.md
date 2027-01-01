@@ -168,7 +168,7 @@ Ask in the chat: "Show me how this looks on my other computer." The bot needs th
 - **Pictures** come as files when the computers are connected in both directions (step 4), else through Orca's browser.
 - **To remove it,** ask it through your bot to stop what it started, then remove the bot in Orca. seogo has no command for it.
 
-Tried with Windows computers only. While that computer is locked, the helper works in the background and never takes the pointer or the keyboard (tried for a short time). It must be awake.
+Tried with Windows computers only. While that computer is locked, the helper works in the background and never takes the pointer or the keyboard (tried for 25 minutes). It must not go to sleep.
 
 ## Limits and fallbacks
 
