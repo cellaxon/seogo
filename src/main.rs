@@ -824,9 +824,6 @@ enum NewfaceCmd {
         /// The number of a picture that this one corrects, before anybody was shown it: it keeps that number.
         #[arg(long, value_name = "PICTURE")]
         instead: Option<u32>,
-        /// The user said yes to drawings beside the pictures of a program.
-        #[arg(long)]
-        mixed: bool,
     },
     /// Write the request for the program that makes the pictures: three faces, or all that is missing. It is
     /// handed over as `next` says; seogo starts nothing.
@@ -844,7 +841,8 @@ enum NewfaceCmd {
     /// Take in what came of the last request. What did not come needs --why.
     Take {
         number: u32,
-        /// limit, unavailable (not there, not signed in, not paid for), refused (for what it shows), slow or failed.
+        /// limit, unavailable (not there, not signed in, not paid for), refused (for what it shows), slow, failed, or
+        /// cancelled: the user does not want to wait for it.
         #[arg(long, value_parser = seogo::newface::WHYS)]
         why: Option<String>,
         /// How long the limit still lasts, e.g. 4h44m.
@@ -2004,9 +2002,9 @@ fn newface(mut ws: Workspace, again: &dyn Fn() -> Result<Workspace, String>, cmd
         NewfaceCmd::Set { number, looks, from, agent, style, person } => newface::set(&ws, number, &About { looks, from, agent, style, lang: None, person })?,
         NewfaceCmd::Ask { number, what, like, change } => newface::ask(&ws, number, &what, like, change.as_deref())?,
         NewfaceCmd::Take { number, why, wait } => newface::take(&ws, number, why.as_deref(), wait.as_deref())?,
-        NewfaceCmd::Add { number, pictures, text, face, made, instead, mixed } => {
+        NewfaceCmd::Add { number, pictures, text, face, made, instead } => {
             let face = face.into_iter().map(|f| f.0).collect();
-            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead, mixed })?
+            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead })?
         }
         NewfaceCmd::Choose { number, picture, text, face } => newface::choose(&ws, number, picture, text.as_deref(), face.as_ref().map(|f| &f.0[..]))?,
         NewfaceCmd::Skip { number, what } => newface::skip(&ws, number, &what)?,

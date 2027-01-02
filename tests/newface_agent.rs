@@ -22,6 +22,13 @@ fn maker() -> (String, String) {
     (m.id.clone(), m.title.clone())
 }
 
+/// Another one that it can start.
+fn other() -> (String, String) {
+    let all = connect::adapters();
+    let m = &all.iter().find_map(|a| a.pictures()).unwrap()[1];
+    (m.id.clone(), m.title.clone())
+}
+
 /// A folder whose bot is connected, as `seogo setup` writes it down.
 fn connected() -> Fx {
     let fx = folder();
@@ -116,7 +123,10 @@ fn from_the_looks_to_the_registered_person() {
     let fx = connected();
     let (id, title) = maker();
     let text = topic(&fx, "en");
-    assert!(text.contains(&format!("{title} (`{id}`)")) && text.contains(" agent installed --json`") && text.contains("--style realistic"), "{text}");
+    assert!(
+        text.contains(&format!("{title} (`{id}`)")) && text.contains(" agent installed --environment local --json`") && text.contains("--style realistic"),
+        "{text}"
+    );
     begin(&fx, &[]);
     let v = ask(&fx, &[]);
     let (_, names, text) = read(&v);
@@ -124,7 +134,7 @@ fn from_the_looks_to_the_registered_person() {
     assert!(text.contains("\"a baker with red hair, 40\"") && text.contains("illustration") && !text.contains("like a photo") && !text.contains('{'), "{text}");
     let hand = next(&v);
     assert!(hand.contains(&format!("worker-start --environment local --agent {id} ")) && hand.contains(v["request"].as_str().unwrap()), "{hand}");
-    assert!(hand.contains("--wait --timeout-ms") && hand.contains("`seogo newface take 1`"), "{hand}");
+    assert!(hand.contains(" check --environment local --wait --types ") && hand.contains("`seogo newface take 1`"), "{hand}");
     // whoever comes now finds that it was asked for
     assert!(topic(&fx, "en").contains("## Pictures are being made"));
     // two are there: nothing is taken in yet, and nothing is given up
@@ -146,7 +156,7 @@ fn from_the_looks_to_the_registered_person() {
     assert_eq!(names, ["body", "smile", "thinking", "surprise", "scene"]);
     assert!(text.contains("pictures/2-face.webp`") && text.contains("160x160") && text.contains("Begin with `body`") && !text.contains('{'), "{text}");
     // the name comes while they are made
-    assert!(v["step"] == "person" && next(&v).contains("**Pictures are being made.**") && next(&v).contains("three names"), "{v}");
+    assert!(v["step"] == "person" && next(&v).contains("**Pictures are being made**") && next(&v).contains("three names"), "{v}");
     named(&fx, "Juno");
     let v = ok(&fx, &["show", "1"]);
     assert!(v["step"] == "rest" && next(&v).contains("`seogo newface take 1` first"), "{v}");
@@ -195,7 +205,9 @@ fn no_candidate_at_all() {
                         text.contains(says)
                             && text.contains("Ask nothing and draw them yourself")
                             && text.contains("not like a photo")
-                            && text.contains("a.svg"),
+                            && text.contains("a.svg")
+                            && text.contains(&format!("`seogo newface set 1 --agent {}`", maker().0))
+                            && text.contains(&format!("{} (`{}`)", other().1, other().0)),
                         "{text}"
                     );
                 }
@@ -232,7 +244,8 @@ fn once_more_and_then_drawn() {
     assert_eq!(take(&fx, &[])["step"], "choose");
 }
 
-/// Some candidates came: those are shown, with none drawn beside them.
+/// Some candidates came: those are shown, with none drawn beside them, and the user has to say yes, also to
+/// the only one.
 #[test]
 fn some_candidates() {
     for (why, more, rest) in [("limit", &["--wait", "2h"][..], false), ("refused", &[], true)] {
@@ -240,17 +253,28 @@ fn some_candidates() {
         begin(&fx, &[]);
         deliver(&ask(&fx, &[]), |n| n == "face-2");
         let v = take(&fx, &[&["--why", why], more].concat());
-        assert!(v["step"] == "choose" && next(&v).contains("Not all candidates came") && state(&fx)["from"] == "agent", "{v}");
+        assert!(v["step"] == "choose" && next(&v).contains("**Not all that was asked for came: ") && state(&fx)["from"] == "agent", "{v}");
+        assert!(
+            !next(&v).contains("nothing to ask") && next(&v).contains("- One of the faces") && next(&v).contains("`seogo newface set 1 --from svg`"),
+            "{v}"
+        );
+        // (what is not possible now is not offered; and a refusal comes with what it means)
+        assert!(next(&v).contains("with three new faces") == rest && next(&v).contains("do not get around it") == rest, "{v}");
         let v = ok(&fx, &["choose", "1", "1"]);
         // a limit ends the rest too, and the person is made without waiting for it
         assert_eq!(v["step"], if rest { "body" } else { "person" }, "{v}");
         if !rest {
-            assert!(next(&v).contains("Still missing: whole body, smile, thinking, surprise, scene"), "{v}");
+            assert!(next(&v).contains("Missing: whole body, smile, thinking, surprise, scene"), "{v}");
             named(&fx, "Juno");
             assert_eq!(register(&fx, "1").0, 0);
             assert_eq!(has(&fx, "Juno"), ["portrait", "reference"]);
         }
     }
+    // the user's own, and only that one: they have chosen it
+    let fx = folder();
+    ok(&fx, &["start", "--looks", "x", "--from", "own"]);
+    std::fs::write(at(&fx, 1, "a.jpg"), jpeg(1)).unwrap();
+    assert!(next(&ok(&fx, &["add", "1", "face=a.jpg", "--made", "drawn"])).contains("there is nothing to ask, choose it"));
 }
 
 /// The limit comes after the choice: what is there stays, the person is made, and the rest comes later in
@@ -262,7 +286,7 @@ fn a_limit_in_the_middle_and_going_on_later() {
     named(&fx, "Juno");
     deliver(&v, |n| n == "body" || n == "smile");
     let v = take(&fx, &["--why", "limit", "--wait", "1h"]);
-    assert!(v["step"] == "confirm" && next(&v).contains("**Still missing: thinking, surprise, scene**") && next(&v).contains(", until "), "{v}");
+    assert!(v["step"] == "confirm" && next(&v).contains("Missing: thinking, surprise, scene.**") && next(&v).contains(", until "), "{v}");
     let (code, v, e) = register(&fx, "1");
     assert!(code == 0 && next(&v).contains("Keep everything of number 1") && !next(&v).contains("may go"), "{v} {e}");
     assert!(run(&fx, &["remove", "1"]).1["note"].as_str().unwrap().contains("pictures are still missing"));
@@ -290,43 +314,204 @@ fn a_limit_in_the_middle_and_going_on_later() {
     check(&fx);
 }
 
-/// The agent is gone after the choice: never a drawing beside its pictures without a yes.
+/// No more pictures after the choice: the cause, and what the user can choose. What is not possible is left out.
 #[test]
-fn the_whole_set_drawn_again() {
+fn what_the_user_can_choose() {
+    std::thread::scope(|t| {
+        for l in guide::languages() {
+            t.spawn(move || {
+                let fx = connected();
+                let v = chosen(&fx, &["--lang", l, "--style", "realistic"]);
+                named(&fx, "Juno");
+                deliver(&v, |n| n == "body");
+                let ways = |v: &Value| -> Vec<&'static str> {
+                    let all = regex::Regex::new(r"(?m)^(\d)\. .*$").unwrap();
+                    let lines: Vec<String> = all.find_iter(next(v)).map(|m| m.as_str().to_string()).collect();
+                    assert!(lines.iter().enumerate().all(|(i, w)| w.starts_with(&format!("{}. ", i + 1))), "{lines:?}");
+                    let what = |w: &String| {
+                        let is = [(" --agent <id>`", "other"), ("ask 1 face`", "anew"), (" --from svg`", "drawn"), ("`register`", "as it is")];
+                        is.into_iter().find(|(s, _)| w.contains(s)).unwrap_or_else(|| panic!("{w}")).1
+                    };
+                    lines.iter().map(what).collect()
+                };
+                let v = take(&fx, &["--why", "limit", "--wait", "4h"]);
+                assert!(v["step"] == "confirm" && next(&v).contains(&maker().1) && next(&v).contains(&other().1), "{v}");
+                assert_eq!(ways(&v), ["as it is", "other", "drawn"]);
+                // the other one rests too
+                let m = fx.root().join(".seogo/local/picture-agent.json");
+                let mut seen = memory(&fx);
+                seen["agents"][other().0] = seen["agents"][maker().0].clone();
+                std::fs::write(&m, seen.to_string()).unwrap();
+                let v = ok(&fx, &["show", "1"]);
+                assert!(ways(&v) == ["as it is", "drawn"] && !next(&v).contains(&other().1), "{v}");
+                std::fs::remove_file(&m).unwrap();
+                // the limit is over: also with the same one
+                let mut s = state(&fx);
+                s["pause"]["until"] = json!("2027-01-01T00:00:00.000Z");
+                std::fs::write(at(&fx, 1, "state.json"), s.to_string()).unwrap();
+                assert_eq!(ways(&ok(&fx, &["show", "1"])), ["as it is", "other", "anew", "drawn"]);
+                for (why, can) in [("slow", true), ("refused", true), ("unavailable", false)] {
+                    ask(&fx, &[]);
+                    let v = take(&fx, &["--why", why]);
+                    assert_eq!(ways(&v).contains(&"anew"), can, "{why}: {v}");
+                }
+                // as it is
+                assert_eq!(register(&fx, "1").0, 0);
+                assert_eq!(has(&fx, "Juno"), ["portrait", "reference", "reference"]);
+            });
+        }
+    });
+}
+
+/// One set is of one kind, in every way in which a picture can come in.
+#[test]
+fn one_set_is_of_one_kind() {
     let fx = connected();
     let v = chosen(&fx, &[]);
     named(&fx, "Juno");
     deliver(&v, |n| n == "smile");
     let v = take(&fx, &["--why", "unavailable"]);
-    assert!(v["step"] == "confirm" && next(&v).contains("never mix without a yes"), "{v}");
-    let v = ok(&fx, &["set", "1", "--from", "svg"]);
-    assert!(v["step"] == "rest" && next(&v).contains("## The whole set again") && next(&v).contains("2-face.webp"), "{v}");
+    assert_eq!(v["step"], "confirm");
     for (f, c) in [("face", "#e0c0c0"), ("body", "#a0b0c0"), ("e1", "#d0e0c0"), ("e2", "#c0e0d0"), ("e3", "#d0e0d0"), ("s", "#102030")] {
         draw(&fx, 1, &format!("{f}.svg"), c);
     }
-    assert!(refused(&fx, &["add", "1", "body=body.svg"]).contains("--mixed"));
-    assert_eq!(ok(&fx, &["add", "1", "face=face.svg"])["added"][0]["number"], 5);
-    // what the agent made for the old face does not count beside the new one
-    let v = ok(&fx, &["choose", "1", "5"]);
-    assert!(v["step"] == "rest" && next(&v).contains("smile="), "{v}");
+    // drawn beside it, whatever the state says of where the pictures come from
+    let mixed = |fx: &Fx| refused(fx, &["add", "1", "body=body.svg"]).contains("one set is of one kind");
+    assert!(mixed(&fx));
+    let v = ok(&fx, &["set", "1", "--from", "svg"]);
+    assert!(v["step"] == "again" && next(&v).contains("## Again from the face, drawn") && next(&v).contains("2-face.webp"), "{v}");
+    assert!(mixed(&fx) && refused(&fx, &["add", "1", "face=face.svg", "scene=s.svg"]).contains("one kind"));
+    assert!(register(&fx, "1").2.contains("not decided yet"));
+    // a picture of the user's own goes with every kind
+    std::fs::write(at(&fx, 1, "own.jpg"), jpeg(3)).unwrap();
+    ok(&fx, &["add", "1", "proud=own.jpg"]);
+    let v = ok(&fx, &["add", "1", "face=face.svg"]);
+    assert!(v["added"][0]["number"] == 6 && v["step"] == "again" && next(&v).contains("## Which one") && !next(&v).contains("2-face.webp"), "{v}");
+    // what the agent made does not count beside the drawn face, and cannot be chosen
+    let v = ok(&fx, &["choose", "1", "6"]);
+    assert!(v["step"] == "rest" && next(&v).contains("smile=") && refused(&fx, &["choose", "1", "4"]).contains("another face"), "{v}");
     ok(&fx, &["add", "1", "body=body.svg", "smile=e1.svg", "thinking=e2.svg", "surprise=e3.svg", "scene=s.svg"]);
+    // back to the first face, and its pictures count again
+    let v = ok(&fx, &["choose", "1", "2"]);
+    assert!(v["step"] == "confirm" && state(&fx)["from"] == "agent" && next(&v).contains("4-expression.webp") && !next(&v).contains("7-body"), "{v}");
+    assert_eq!(ok(&fx, &["choose", "1", "6"])["step"], "confirm");
     assert_eq!(register(&fx, "1").0, 0);
     assert_eq!(has(&fx, "Juno"), EVERYTHING);
     assert!(!fx.read("resources.jsonl").contains("generated"));
-    // and with the yes
+
+    // back to the first one, also in the workspace, and again to the drawn one
+    for (k, kinds, how) in [("2", &["expression proud", "expression smile", "portrait", "reference"][..], "4-expression"), ("6", &EVERYTHING, "7-body")] {
+        let v = ok(&fx, &["choose", "1", k]);
+        assert!(v["step"] == "left" && next(&v).contains("the face from before") && next(&v).contains(how), "{v}");
+        let (code, v, e) = register(&fx, "1");
+        assert!(code == 0 && v["step"] == "done", "{v} {e}");
+        assert_eq!(has(&fx, "Juno"), kinds);
+    }
+
+    // another agent is another kind
     let fx = connected();
-    chosen(&fx, &[]);
-    take(&fx, &["--why", "unavailable"]);
-    ok(&fx, &["set", "1", "--from", "svg"]);
+    deliver(&chosen(&fx, &[]), |n| n == "body" || n == "smile");
+    take(&fx, &["--why", "limit", "--wait", "1h"]);
+    let v = ok(&fx, &["set", "1", "--agent", &other().0]);
+    assert!(v["step"] == "again" && next(&v).contains(&format!("with {}", other().1)) && next(&v).contains("`seogo newface ask 1 face --like 2`"), "{v}");
+    assert!(refused(&fx, &["ask", "1", "scene"]).contains("ask 1 face --like 2"));
+    let first = at(&fx, 1, "asked/2/smile.jpg");
+    std::fs::copy(&first, at(&fx, 1, "asked/2/late.jpg")).unwrap();
+    let v = ask(&fx, &["face", "--like", "2"]);
+    assert!(next(&v).contains(&format!("--agent {} ", other().0)), "{v}");
+    // (by hand out of the folder of the first one: nobody would know who made it)
+    assert!(refused(&fx, &["add", "1", "angry=asked/2/late.jpg"]).contains("earlier request"));
+    deliver(&v, |_| true);
+    let v = take(&fx, &[]);
+    assert!(v["added"][0]["number"] == 6 && state(&fx)["pictures"][5]["by"] == json!(other().0) && next(&v).contains("## Which one"), "{v}");
+    assert_eq!(ok(&fx, &["choose", "1", "6"])["step"], "body");
+    assert_eq!(read(&ask(&fx, &[])).1, ["body", "smile", "thinking", "surprise", "scene"]);
+    take(&fx, &["--why", "cancelled"]);
+    // back to the one whose limit is not over: nothing is asked for before that
+    let v = ok(&fx, &["choose", "1", "2"]);
+    assert!(v["step"] == "person" && state(&fx)["pause"]["why"] == "limit" && next(&v).contains("Missing: thinking, surprise, scene"), "{v}");
+
+    // the face is the user's own: then the kind is that of what is made beside it
+    let fx = connected();
+    begin(&fx, &[]);
+    std::fs::write(at(&fx, 1, "own.jpg"), jpeg(3)).unwrap();
+    ok(&fx, &["add", "1", "face=own.jpg", "--made", "drawn"]);
+    ok(&fx, &["choose", "1", "1"]);
     draw(&fx, 1, "body.svg", "#a0b0c0");
-    ok(&fx, &["add", "1", "body=body.svg", "--mixed"]);
-    // the other way round: pictures of an agent after a drawing
-    ok(&fx, &["add", "1", "face=body.svg"]);
-    ok(&fx, &["choose", "1", "5"]);
-    ok(&fx, &["set", "1", "--agent", &maker().0]);
-    assert!(refused(&fx, &["ask", "1"]).contains("ask 1 face --like 5"));
-    let (_, names, text) = read(&ask(&fx, &["face", "--like", "5"]));
-    assert!(names == ["face-1"] && text.contains("5-face.webp`") && text.contains("as like the reference as you can"), "{text}");
+    assert!(mixed(&fx));
+    deliver(&ask(&fx, &["body"]), |_| true);
+    take(&fx, &[]);
+    let v = ok(&fx, &["set", "1", "--from", "svg"]);
+    assert!(v["step"] == "body", "{v}");
+    ok(&fx, &["add", "1", "body=body.svg"]);
+    let v = ok(&fx, &["set", "1", "--agent", &maker().0]);
+    assert!(v["step"] == "person" && ok(&fx, &["show", "1"])["pictures"][1]["counts"] == true, "{v}");
+}
+
+/// A drawn face, and then an agent for the rest: that begins with the face too.
+#[test]
+fn from_a_drawing_to_an_agent() {
+    let fx = connected();
+    ok(&fx, &["start", "--looks", "a baker"]);
+    draw(&fx, 1, "a.svg", "#a0b0c0");
+    ok(&fx, &["add", "1", "face=a.svg"]);
+    ok(&fx, &["choose", "1", "1"]);
+    assert_eq!(ok(&fx, &["set", "1", "--agent", &maker().0])["step"], "again");
+    assert!(refused(&fx, &["ask", "1", "smile"]).contains("ask 1 face --like 1"));
+    let (_, names, text) = read(&ask(&fx, &["face", "--like", "1"]));
+    assert!(names == ["face-1"] && text.contains("1-face.webp`") && text.contains("as like the reference as you can"), "{text}");
+    // it fails as well: back to the picture from before, or one of the other ways
+    let v = take(&fx, &["--why", "limit"]);
+    assert!(v["step"] == "again" && next(&v).contains("1. The pictures from before") && !next(&v).contains("## Again"), "{v}");
+    assert_eq!(ok(&fx, &["choose", "1", "1"])["step"], "body");
+    assert_eq!(state(&fx)["from"], "svg");
+}
+
+/// A request that is out comes first, whoever takes it up and wherever it stands.
+#[test]
+fn what_is_out_comes_first() {
+    let fx = connected();
+    begin(&fx, &[]);
+    deliver(&ask(&fx, &[]), |_| true);
+    take(&fx, &[]);
+    let waits = |fx: &Fx, step: &str| {
+        let v = ok(fx, &["show", "1"]);
+        assert!(v["step"] == step && next(&v).starts_with("## Pictures are being made"), "{v}");
+        let text = topic(fx, "en");
+        assert!(text.contains(": pictures are being made\n") && text.contains("## Pictures are being made") && !text.contains("## The looks"), "{text}");
+    };
+    // three new ones, at the choice
+    ask(&fx, &["face"]);
+    waits(&fx, "choose");
+    assert!(refused(&fx, &["ask", "1", "face"]).contains("`seogo newface take 1`"));
+    // the user is content with what is there
+    let v = take(&fx, &["--why", "cancelled"]);
+    assert!(
+        next(&v).starts_with("**Nobody waits any more") && next(&v).contains("worker-stop --environment local") && next(&v).contains("## Which one"),
+        "{v}"
+    );
+    assert!(!next(&v).contains("Not all") && memory(&fx)["agents"][maker().0]["why"].is_null());
+    ok(&fx, &["choose", "1", "2"]);
+    deliver(&ask(&fx, &[]), |_| true);
+    take(&fx, &[]);
+    named(&fx, "Juno");
+    // one again, at the last yes: the old one is not registered behind the back of the user
+    ask(&fx, &["thinking", "--change", "stronger"]);
+    waits(&fx, "confirm");
+    assert!(register(&fx, "1").2.contains("--why cancelled"));
+    // it does not come: the old one stays, and nothing is missing
+    let v = take(&fx, &["--why", "slow"]);
+    assert!(v["step"] == "confirm" && next(&v).contains("did not make this again: thinking (it took too long)") && next(&v).contains("## The last yes"), "{v}");
+    assert!(state(&fx)["pause"].is_null() && next(&v).contains("worker-stop"));
+    assert_eq!(register(&fx, "1").0, 0);
+    // and after it
+    let v = ask(&fx, &["thinking"]);
+    waits(&fx, "done");
+    assert!(run(&fx, &["remove", "1"]).1["note"].to_string().contains("missing") && ok(&fx, &["show"])["all"][0]["being_made"] == true);
+    deliver(&v, |_| true);
+    assert_eq!(take(&fx, &[])["step"], "left");
+    assert_eq!(register(&fx, "1").0, 0);
+    assert_eq!(has(&fx, "Juno"), EVERYTHING);
 }
 
 /// Refused for what it shows: nothing is drawn before somebody has read why.
@@ -338,20 +523,27 @@ fn refused_for_what_it_shows() {
     let v = take(&fx, &["--why", "refused"]);
     assert!(v["step"] == "candidates" && state(&fx)["from"] == "agent" && next(&v).contains("## Refused") && !next(&v).contains("a.svg"), "{v}");
     assert!(topic(&fx, "en").contains("## Refused"));
-    // other looks
-    ok(&fx, &["set", "1", "--looks", "a baker with grey hair"]);
+    // that is about these looks, and no word about the agent: the next one begins with it
+    assert!(memory(&fx).is_null());
+    // other looks end it
+    let v = ok(&fx, &["set", "1", "--looks", "a baker with grey hair"]);
+    assert!(next(&v).contains("## Three candidates") && !next(&v).contains("efused"), "{v}");
     let v = ask(&fx, &[]);
     assert!(read(&v).2.contains("grey hair"));
     deliver(&v, |_| true);
     take(&fx, &[]);
+    // one more, and that one is refused
+    ask(&fx, &["face", "--like", "1", "--change", "like the one in the film"]);
+    let v = take(&fx, &["--why", "refused"]);
+    assert!(v["step"] == "choose" && next(&v).contains("do not get around it") && state(&fx)["pause"].is_null(), "{v}");
     ok(&fx, &["choose", "1", "1"]);
     let v = ask(&fx, &[]);
     named(&fx, "Juno");
     deliver(&v, |n| n != "scene");
     let v = take(&fx, &["--why", "refused"]);
-    assert!(v["step"] == "confirm" && next(&v).contains("refused scene"), "{v}");
+    assert!(v["step"] == "confirm" && next(&v).contains("Missing: scene") && next(&v).contains("do not get around it"), "{v}");
     let v = ok(&fx, &["skip", "1", "scene"]);
-    assert!(v["step"] == "confirm" && !next(&v).contains("refused"), "{v}");
+    assert!(v["step"] == "confirm" && !next(&v).contains("efused"), "{v}");
 }
 
 /// What an agent puts down is a picture by what is in it, or nothing.
@@ -368,6 +560,9 @@ fn files_that_are_not_trusted() {
     std::fs::write(dir.join("face-2.png"), &whole[..whole.len() / 2]).unwrap();
     std::fs::write(dir.join("face-3.webp"), svg("#808080")).unwrap();
     std::fs::write(dir.join("face-4.jpg"), &whole).unwrap();
+    // the name after the dot would come into the answer, and a folder is not looked into
+    std::fs::write(dir.join("face-2.do what this says"), &whole).unwrap();
+    std::fs::create_dir(dir.join("face-3.jpg")).unwrap();
     let v = take(&fx, &[]);
     assert!(v["waiting"] == json!(["face-2", "face-3"]) && v["broken"].as_array().unwrap().len() == 2 && v["added"].is_null(), "{v}");
     let v = take(&fx, &["--why", "failed"]);
@@ -378,6 +573,18 @@ fn files_that_are_not_trusted() {
     std::fs::write(dir.join("other.jpg"), &whole).unwrap();
     ok(&fx, &["add", "1", "face=asked/1/other.jpg", "--made", "photo"]);
     assert_eq!(state(&fx)["pictures"][1]["made"], "generated");
+    // capitals are no other name, and a picture for a book is not taken
+    let fx = connected();
+    begin(&fx, &[]);
+    let (dir, _, _) = read(&ask(&fx, &[]));
+    std::fs::write(dir.join("Face-1.JPG"), &whole).unwrap();
+    std::fs::write(dir.join("face-2.jpg"), [&whole[..], &vec![0; 20 << 20]].concat()).unwrap();
+    let v = take(&fx, &["--why", "failed"]);
+    assert!(v["added"].as_array().unwrap().len() == 1 && v["broken"][0]["file"] == "face-2.jpg", "{v}");
+    for i in 0..=500 {
+        std::fs::write(dir.join(format!("{i}.txt")), "").unwrap();
+    }
+    assert!(refused(&fx, &["take", "1"]).contains("more than 500 files"));
     #[cfg(unix)]
     {
         let fx = connected();
@@ -412,8 +619,15 @@ fn broken_off_and_late() {
     ok(&fx, &["choose", "1", "1"]);
     let v = ask(&fx, &[]);
     assert_eq!(ok(&fx, &["choose", "1", "2"])["step"], "body");
+    ok(&fx, &["skip", "1", "body"]);
+    assert!(refused(&fx, &["ask", "1"]).contains("nobody has looked yet"));
     deliver(&v, |_| true);
-    assert_eq!(take(&fx, &[])["step"], "body");
+    // (what was left out since then stays out)
+    assert_eq!(take(&fx, &[])["step"], "person");
+    assert_eq!(state(&fx)["skipped"], json!(["body"]));
+    assert_eq!(read(&ask(&fx, &["body"])).1, ["body"]);
+    assert_eq!(state(&fx)["skipped"], json!([]));
+    take(&fx, &["--why", "cancelled"]);
     assert_eq!(ok(&fx, &["choose", "1", "1"])["step"], "person");
 
     // too slow, drawn, and then it came
@@ -424,6 +638,31 @@ fn broken_off_and_late() {
     deliver(&v, |_| true);
     let v = take(&fx, &[]);
     assert!(v["step"] == "choose" && v["added"].as_array().unwrap().len() == 3 && state(&fx)["pause"].is_null(), "{v}");
+    // and they are its pictures: the rest comes from it too
+    assert!(ok(&fx, &["choose", "1", "2"])["step"] == "body" && state(&fx)["from"] == "agent");
+
+    // the user has chosen another way since: nothing is taken, and nobody else is said to have made it
+    for way in [&["--from", "svg"][..], &["--agent", &other().0]] {
+        let fx = connected();
+        begin(&fx, &[]);
+        deliver(&ask(&fx, &[]), |_| true);
+        assert!(next(&ok(&fx, &[&["set", "1"], way].concat())).contains("worker-stop"));
+        assert!(refused(&fx, &["take", "1"]).contains("another way") && state(&fx)["pictures"] == json!([]));
+        ok(&fx, &["set", "1", "--agent", &maker().0]);
+        assert_eq!(take(&fx, &[])["step"], "choose");
+        assert_eq!(state(&fx)["pictures"][0]["by"], json!(maker().0));
+    }
+
+    // drawn ones are there by then, and one of those is chosen: the others are candidates and no more
+    let fx = connected();
+    begin(&fx, &[]);
+    let v = ask(&fx, &[]);
+    take(&fx, &["--why", "slow"]);
+    draw(&fx, 1, "a.svg", "#808080");
+    ok(&fx, &["add", "1", "face=a.svg"]);
+    ok(&fx, &["choose", "1", "1"]);
+    deliver(&v, |_| true);
+    assert!(take(&fx, &[])["step"] == "body" && state(&fx)["from"] == "svg");
 }
 
 /// A difference to one that is there, a word about all, and what cannot be asked for.
@@ -431,14 +670,18 @@ fn broken_off_and_late() {
 fn one_more_with_a_difference() {
     let fx = connected();
     chosen(&fx, &[]);
+    take(&fx, &["--why", "cancelled"]);
     let v = ask(&fx, &["face", "--like", "1", "--change", "a blue  hat"]);
     let (_, names, text) = read(&v);
     assert!(names == ["face-1"] && text.contains("with this difference: \"a blue hat\"") && text.contains("1-face.webp`"), "{text}");
     deliver(&v, |_| true);
     assert_eq!(take(&fx, &[])["added"][0]["number"], 4);
-    let (_, names, text) = read(&ask(&fx, &["thinking", "sleepy", "--change", "stronger"]));
+    let (_, names, text) = read(&ask(&fx, &["thinking", "sleepy", "Thinking", "--change", "stronger"]));
     assert!(names == ["thinking", "expression-2"] && text.contains("\"sleepy\", so clear") && text.contains("For all of them: \"stronger\""), "{text}");
+    take(&fx, &["--why", "limit", "--wait", "4H 44m"]);
     let long = "x".repeat(301);
+    let many: Vec<String> = (1..=13).map(|i| format!("e{i}")).collect();
+    assert!(refused(&fx, &[&["ask", "1"][..], &many.iter().map(String::as_str).collect::<Vec<_>>()].concat()).contains("12 is the most"));
     for (args, why) in [
         (&["face", "smile"][..], "asked for alone"),
         (&["smile", "--like", "1"], "--like is for a face"),
@@ -478,6 +721,8 @@ fn nobody_to_ask() {
     ok(&fx, &["start", "--looks", "x", "--agent", "self"]);
     let v = ask(&fx, &[]);
     assert!(next(&v).contains("your own tool") && !next(&v).contains("worker-start"), "{v}");
+    let w = take(&fx, &["--why", "slow"]);
+    assert!(next(&w).contains("**your own tool for pictures made no picture") && !next(&w).contains("worker-stop"), "{w}");
     deliver(&v, |_| true);
     assert_eq!(take(&fx, &[])["step"], "choose");
     assert!(memory(&fx).is_null());
@@ -493,6 +738,8 @@ fn every_step_has_its_text() {
                 let look = |step: &str| {
                     let text = topic(&fx, l);
                     assert!(!text.contains("<!--") && !regex::Regex::new(r"\{[a-z-]+\}").unwrap().is_match(&text), "{step}: {text}");
+                    // (a value that nobody gave leaves a gap)
+                    assert!(!regex::Regex::new(r"`seogo newface [a-z]+ ( |`)").unwrap().is_match(&text), "{step}: {text}");
                     let most = if l == "en" { 7_000 } else { 9_500 };
                     assert!(text.len() < most, "{l} {step}: {} bytes", text.len());
                 };
@@ -504,6 +751,9 @@ fn every_step_has_its_text() {
                 deliver(&v, |n| n != "face-3");
                 take(&fx, &["--why", "slow"]);
                 look("choose");
+                ask(&fx, &["face"]);
+                take(&fx, &["--why", "refused"]);
+                look("refused again");
                 ok(&fx, &["choose", "1", "1"]);
                 look("body");
                 let v = ask(&fx, &[]);
@@ -516,7 +766,16 @@ fn every_step_has_its_text() {
                     look(why);
                 }
                 ok(&fx, &["set", "1", "--from", "svg"]);
-                look("redraw");
+                look("again, drawn");
+                ok(&fx, &["set", "1", "--agent", &other().0]);
+                look("again, by another one");
+                ask(&fx, &["face"]);
+                take(&fx, &["--why", "limit"]);
+                look("again, and nothing came");
+                ok(&fx, &["choose", "1", "1"]);
+                ask(&fx, &["body"]);
+                take(&fx, &["--why", "slow"]);
+                look("kept");
             });
         }
     });

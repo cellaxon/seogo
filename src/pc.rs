@@ -8,7 +8,7 @@ pub fn utc_offset_hours() -> Option<i32> {
 }
 
 #[cfg(windows)]
-fn offset_minutes() -> Option<i32> {
+pub(crate) fn offset_minutes() -> Option<i32> {
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut z = TIME_ZONE_INFORMATION::default();
     // SAFETY: the call only fills the struct it gets
@@ -22,7 +22,7 @@ fn offset_minutes() -> Option<i32> {
 }
 
 #[cfg(not(windows))]
-fn offset_minutes() -> Option<i32> {
+pub(crate) fn offset_minutes() -> Option<i32> {
     let out = std::process::Command::new("date").arg("+%z").stdin(std::process::Stdio::null()).output().ok()?;
     minutes(std::str::from_utf8(&out.stdout).ok()?.trim())
 }

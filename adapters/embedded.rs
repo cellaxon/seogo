@@ -30,7 +30,7 @@ pub struct Texts {
     /// (`src/guide.rs`), between `<!-- name -->` lines. Empty when it reaches none.
     pub computers: &'static str,
     /// How a target has pictures made by another agent, for the topic `newface` (`src/newface/agent.rs`):
-    /// the parts `find`, `hand-over` and `wait`. Empty without `[pictures]` in its `adapter.toml`.
+    /// the parts `find`, `other`, `hand-over`, `wait` and `stop`. Empty without `[pictures]` in its `adapter.toml`.
     pub pictures: &'static str,
 }
 

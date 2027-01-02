@@ -657,7 +657,7 @@ pub struct Plan {
 
 /// Whether a value means itself between double quotation marks, in every shell: people copy
 /// the commands that seogo shows. (PowerShell takes curly marks for the straight ones.)
-fn in_quotes(v: &str) -> bool {
+pub(crate) fn in_quotes(v: &str) -> bool {
     let bad = |c: char| c.is_control() || "\"`$%!&|<>^;\u{2028}\u{2029}".contains(c) || matches!(c, '\u{201C}'..='\u{201F}');
     !v.starts_with('-') && !v.contains(bad) && !v.ends_with('\\') && !v.contains("\\\\")
 }
