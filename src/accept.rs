@@ -182,7 +182,7 @@ pub(crate) fn reading<T>(most: Duration, f: impl FnOnce(Option<Instant>) -> T) -
     if let Some(g) = &g {
         g.set_until(stop + g.limit);
     }
-    let r = f(g.is_some().then_some(stop));
+    let r = crate::calllog::phase("read.files", || f(g.is_some().then_some(stop)));
     if let Some(g) = &g {
         g.set_until(Instant::now() + g.limit);
     }
