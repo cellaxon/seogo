@@ -84,7 +84,7 @@ Nothing is missing. Ask what the user wants to do.
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
-- `other-pc`: use another computer too: work there, see how something looks there, or a copy of this folder
+- `other-pc`: use another computer too: work there, see how something looks there, send one of the people here there, or a copy of this folder
 - `pack`: take in or give away a world with its people, and make a backup or bring one back (`seogo pack`, `seogo backup`, `seogo restore`)
 <!-- check -->
 ## Correct errors
@@ -766,9 +766,9 @@ Do not open the texts of a pack and do not sum them up on your own. When the use
 5. `seogo sync` on each computer commits what is there and merges the changes of the other. The first time, say so and ask.
 6. So that what the other computers push comes by itself: `seogo setup --receive 30` shows what it means. It brings rules and settings of the others without a question, and it does not push. After a yes run the command that `next` names.
 <!-- other-pc.none -->
-When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there?
+When the user has not said it, ask one question first: should work be done on the other computer, or should a copy of this folder be there? With "send Ben to the laptop" do not ask: that is no copy, but done through a bot, as written below.
 
-**Work there, asked for from here,** and seeing how something looks there is done through a bot in {clients}, and seogo knows of none that is connected to this folder. When the user has one, connect it first (topic `connect`) and ask for this topic again. When you are such a bot yourself, without seogo having connected you, go on with topic `other-pc-look`.
+**Work there, asked for from here,** seeing how something looks there, and sending one of the people here there are done through a bot in {clients}, and seogo knows of none that is connected to this folder. When the user has one, connect it first (topic `connect`) and ask for this topic again. When you are such a bot yourself, without seogo having connected you, go on with topic `other-pc-look`.
 <!-- other-pc.copy -->
 **A copy of this folder there** is for somebody who has no computer that can stay on, has to work offline, or wants a copy: topic `other-pc-copy`. A folder of its own there, with a repository of its own, is fine too.
 <!-- about -->

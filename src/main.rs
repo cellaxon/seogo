@@ -282,6 +282,27 @@ enum Cmd {
         /// Language of the text (default: $SEOGO_LANG, else en).
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
         lang: Option<String>,
+        /// (`other-pc-role`, as the steps say it) write the whole message for the helper on another computer
+        /// into a file of this PC; the value is the name of the bot that sends it. Prints JSON.
+        #[arg(long, hide = true, value_name = "BOT")]
+        from: Option<String>,
+        /// Who goes along: the helper speaks as them.
+        #[arg(long, hide = true, requires = "from")]
+        person: Option<String>,
+        /// Whoever is there comes home.
+        #[arg(long, hide = true, requires = "from", conflicts_with = "person")]
+        home: bool,
+        /// The name label, when it is not the label of the person here.
+        #[arg(long, hide = true, requires = "person")]
+        label: Option<String>,
+        /// In which languages the person answers, when a rule says it and not their own text.
+        #[arg(long, hide = true, requires = "person")]
+        speaks: Option<String>,
+        /// A text that goes along with the card, one of `left_here` in the answer (repeat it for several).
+        #[arg(long, hide = true, requires = "person")]
+        doc: Vec<String>,
+        #[arg(long, hide = true, requires = "person")]
+        no_face: bool,
     },
     /// Somebody new, with pictures, from the looks to the registered person: what an agent runs for the topic
     /// `newface` of the guide. Nothing is in the workspace before `register`. Prints JSON, with what comes `next`.
@@ -1722,7 +1743,19 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Guide { topic, lang } => {
+        Cmd::Guide { topic, lang, from: Some(from), person, home, label, speaks, doc, no_face } => {
+            if topic.as_deref() != Some("other-pc-role") {
+                return Err("--from belongs to `seogo guide other-pc-role`".into());
+            }
+            let who = match &person {
+                Some(name) => seogo::helper::Who::Person { name, label: label.as_deref(), speaks: speaks.as_deref(), docs: &doc, face: !no_face },
+                None if home => seogo::helper::Who::Nobody,
+                None => seogo::helper::Who::AsItIs,
+            };
+            print(&seogo::helper::message(&workspace()?, lang.as_deref(), &from, &who)?);
+            Ok(0)
+        }
+        Cmd::Guide { topic, lang, .. } => {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }

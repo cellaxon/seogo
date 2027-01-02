@@ -1147,10 +1147,20 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     };
     let v = s.call("resource_register", with(json!({"id": "0001", "path": "media", "fields": {"scene": "cafe"}}))).unwrap();
     assert_eq!((&v["registered"], &v["left"]), (&json!(2), &json!(0)), "{v}");
-    // the log says where the time went
-    let log = std::fs::read_dir(fx.dir.path().join("logs")).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect::<String>();
-    let of = |l: &str| serde_json::from_str::<Value>(l).ok().filter(|l| l["tool"] == "resource_register");
-    let steps = log.lines().find_map(of).unwrap()["steps"].clone();
+    // the log says where the time went; its line is written beside the answer, so it may come a little later
+    let of = |l: &str| serde_json::from_str::<Value>(l).ok().filter(|l| l["tool"] == "resource_register" && l["steps"].is_object());
+    let logged = || {
+        let files = std::fs::read_dir(fx.dir.path().join("logs")).ok()?;
+        files.filter_map(|f| std::fs::read_to_string(f.ok()?.path()).ok()).find_map(|log| log.lines().find_map(of))
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let steps = loop {
+        match logged() {
+            Some(l) => break l["steps"].clone(),
+            None => assert!(std::time::Instant::now() < end, "no line in the call log"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
     assert!(steps["read.files"]["ms"].as_f64().unwrap() >= 3000.0, "{steps}");
     // one big file as well
     fx.write("big/4.png", "4");

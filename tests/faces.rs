@@ -62,6 +62,27 @@ fn write_text(ws: &Workspace, ty: &str, id: &str, doc: &str, change: impl Fn(&st
     write::node_update(ws, id, Some(ty), Default::default(), docs, &o).unwrap();
 }
 
+/// Who goes along to a helper on another computer takes the small face of the chats, and may leave it here.
+#[test]
+fn the_face_goes_along_to_a_helper() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = new(&d.path().join("ws"), "en");
+    let small = faces(&card(&ws, "01", "0001")).remove(0);
+    let sent = |face: bool| {
+        let who = seogo::helper::Who::Person { name: "0001", label: None, speaks: None, docs: &[], face };
+        let v = seogo::helper::message(&ws, Some("en"), "Main", &who).unwrap();
+        (std::fs::read_to_string(v["message"].as_str().unwrap()).unwrap(), v["face"].as_str().map(PathBuf::from))
+    };
+    let (text, face) = sent(true);
+    assert_eq!(std::fs::read(face.unwrap()).unwrap(), std::fs::read(&small).unwrap());
+    let named = format!("`{}`", small.file_name().unwrap().to_str().unwrap());
+    // the helper keeps the one it has when it is this one, and does not wait for it again
+    let asked = text.split_once("\n---\n\n").unwrap();
+    assert!(asked.0.matches(&named).count() == 3 && asked.1.matches(&named).count() == 1 && text.contains("bot item add"), "{text}");
+    let (text, face) = sent(false);
+    assert!(face.is_none() && !text.contains(".webp") && !text.contains("bot item add"), "{text}");
+}
+
 #[test]
 fn a_new_folder_answers_with_faces_and_can_stop() {
     for lang in ["en", "ko"] {

@@ -32,8 +32,18 @@ fn every_language_has_the_same_parts() {
     }
     let ends = |text: &str| text.lines().filter(|l| l.starts_with("<!-- ")).map(str::to_string).collect::<Vec<_>>();
     assert_eq!(
-        ends(computers("en")),
-        ["<!-- offer -->", "<!-- look -->", "<!-- rules -->", "<!-- connect -->", "<!-- work -->", "<!-- see -->", "<!-- helper -->", "<!-- role -->"]
+        ends(computers("en"))[..9],
+        [
+            "<!-- offer -->",
+            "<!-- look -->",
+            "<!-- rules -->",
+            "<!-- connect -->",
+            "<!-- work -->",
+            "<!-- see -->",
+            "<!-- helper -->",
+            "<!-- person -->",
+            "<!-- role -->"
+        ]
     );
     assert_eq!(ends(computers("en")), ends(computers("ko")));
     assert_eq!(placeholders(computers("en")), placeholders(computers("ko")));
@@ -802,6 +812,7 @@ fn a_helper_on_another_computer() {
     for l in guide::languages() {
         let text = |topic: &str| guide(&fx.ws, Some(topic), Some(l)).unwrap();
         let (see, helper, role) = (text("other-pc-see"), text("other-pc-helper"), text("other-pc-role"));
+        let person = text("other-pc-person");
         for part in [
             " browser tab create --environment <id>",
             " bot item add ",
@@ -819,21 +830,116 @@ fn a_helper_on_another_computer() {
             assert!(see.contains(part), "{l} {part}: {see}");
         }
         assert!(!see.contains("worker-start") && !see.contains("bot create"), "{see}");
-        for part in [" bot create --offer --on <id> ", "`other-pc-role`", "`other-pc-see`"] {
+        for part in [" bot create --offer --on <id> ", "`seogo guide other-pc-role ", "`message`", "`other-pc-person`", "`other-pc-see`"] {
             assert!(helper.contains(part), "{l} {part}: {helper}");
+        }
+        for part in ["--from \"<", "--person \"<", "`--speaks '<", "`--label '<", "`--no-face`", "`--home`", " --item <"] {
+            assert!(person.contains(part), "{l} {part}: {person}");
         }
         // only the Home Chat of a helper knows what it started
         assert!(!helper.contains("--chat"), "{helper}");
         // the role is sent on as it is: nothing stands around it
         assert!(role.starts_with("## ") && !role.contains("seogo guide") && role.ends_with('\n'), "{role}");
-        assert_eq!(role.trim(), computers(l).replace("\r\n", "\n").split("<!-- role -->").nth(1).unwrap().trim());
+        assert_eq!(role.trim(), computers(l).replace("\r\n", "\n").split("<!-- role -->").nth(1).unwrap().split("\n<!-- ").next().unwrap().trim());
         for part in ["`running.md`", " --to \"bot:<", " --file \"<", "ApplicationFrameHost", "`delivery: foreground`"] {
             assert!(role.contains(part), "{l} {part}: {role}");
         }
-        for t in [&see, &helper, &role] {
+        for t in [&see, &helper, &person, &role] {
             assert!(!t.contains('{') && !t.contains("<!--") && t.len() < 6000, "{l}: {} bytes: {t}", t.len());
         }
     }
+}
+
+/// The `message` that the command wrote, and its whole answer.
+fn message(root: &std::path::Path, args: &[&str]) -> Result<(String, serde_json::Value), String> {
+    let o = common::seogo().arg("--workspace").arg(root).args(["guide", "other-pc-role", "--from", "Main bot"]).args(args).output().unwrap();
+    if !o.status.success() {
+        return Err(String::from_utf8(o.stderr).unwrap());
+    }
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    Ok((std::fs::read_to_string(v["message"].as_str().unwrap()).unwrap(), v))
+}
+
+/// What a helper gets when somebody goes along: the text that a room has of them, and no memory.
+#[test]
+fn somebody_goes_along_to_the_helper() {
+    let fx = common::fixture();
+    let root = fx.root();
+    connect_a_bot(&fx.ws);
+    fx.ws.memory().unwrap().unwrap().add("0001", "Likes the sea at night", &[], None, "test").unwrap();
+    for (l, who, work) in [
+        ("en", "## Who I speak as\n", "## How I work\n"),
+        ("ko", "## \u{B204}\u{AD6C}\u{B85C} \u{B9D0}\u{D558}\u{B098}\n", "## \u{C77C}\u{D558}\u{B294} \u{BC95}\n"),
+    ] {
+        let role = guide(&fx.ws, Some("other-pc-role"), Some(l)).unwrap();
+        // what goes into the instructions is between two lines that the text above it names
+        let body = |t: &str| {
+            let (asked, body) = t.split_once("\n---\n\n").unwrap();
+            let (begin, end) = ("<!-- helper:begin -->", "<!-- helper:end -->");
+            assert!(asked.contains(begin) && asked.contains(end), "{asked}");
+            body.trim_end().strip_prefix(begin).unwrap().strip_suffix(end).unwrap().trim_start().to_string()
+        };
+        let (plain, v) = message(root, &["--lang", l]).unwrap();
+        assert!(body(&plain).starts_with(role.trim()) && plain.contains("Main bot") && !plain.contains(who) && v["face"].is_null(), "{plain}");
+        let (home, _) = message(root, &["--lang", l, "--home"]).unwrap();
+        assert!(body(&home) == body(&plain) && home != plain, "{home}");
+
+        let speaks = "Korean first, then `> ` and English";
+        let (ada, v) = message(root, &["--lang", l, "--person", "Ada", "--speaks", speaks]).unwrap();
+        let label = fx.ws.snapshot().unwrap().graph.nodes[fx.ws.snapshot().unwrap().graph.node("person", "0001").unwrap()].label.clone();
+        assert!(ada.contains(&format!("`**{label}**:`")) && ada.contains(speaks) && v["label"] == label, "{ada}");
+        assert_eq!((&v["docs"], &v["left_here"]), (&serde_json::json!(["PROFILE.md"]), &serde_json::json!(["NOTES.md"])));
+        // it reads as one section: no heading in it is as high as its own
+        let (before, section) = ada.split_once(who).unwrap();
+        assert!(before.contains(work) && section.contains(&root_text(root, "people/0001-ada/PROFILE.md")), "{ada}");
+        assert!(!section.lines().any(|x| x.starts_with("# ") || x.starts_with("## ")), "{section}");
+        // neither what is remembered, nor the older file of it, nor a face that is not there
+        assert!(!ada.contains("the sea at night") && !ada.contains("MEMORY") && !ada.contains(".webp") && v["face"].is_null(), "{ada}");
+        for t in [&plain, &home, &ada] {
+            assert!(!body(t).contains("<!--") && !t.contains("{text}") && !t.contains("{main}"), "{t}");
+        }
+    }
+    // another text only when it is named, and no file with memories
+    let notes = root_text(root, "people/0001-ada/NOTES.md");
+    assert!(!message(root, &["--person", "0001"]).unwrap().0.contains(&notes));
+    assert!(message(root, &["--person", "0001", "--doc", "NOTES.md"]).unwrap().0.contains(&notes));
+    let toml = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+    let toml = toml.replacen(r#"docs = ["PROFILE.md", "NOTES.md"]"#, r#"docs = ["PROFILE.md", "MEMORY.md"]"#, 2);
+    std::fs::write(root.join("seogo.toml"), &toml).unwrap();
+    assert!(message(root, &["--person", "0001", "--doc", "MEMORY.md"]).is_err());
+    // nor does it go by itself where nothing says that it is one
+    std::fs::write(root.join("seogo.toml"), toml.replace("[memory.import]\ndocs = [\"MEMORY.md\"]", "[memory.import]")).unwrap();
+    let (text, v) = message(root, &["--person", "0001"]).unwrap();
+    assert!(v["docs"] == serde_json::json!(["PROFILE.md"]) && v["left_here"] == serde_json::json!(["MEMORY.md"]), "{v}");
+    assert!(!text.contains(&root_text(root, "people/0001-ada/MEMORY.md")), "{text}");
+    for label in ["***", "::: ", "", "**Ada**", "Ada`s", "Ada:", "A\nda"] {
+        let e = message(root, &["--person", "0001", "--label", label]).unwrap_err();
+        assert!(e.contains("cannot be the name label"), "{label:?}: {e}");
+    }
+    // seogo takes away only what it wrote
+    let dir = root.join(".seogo/local/helper");
+    let old = [dir.join("0123456789abcdef.md"), dir.join("calc-test.md")];
+    for f in &old {
+        std::fs::write(f, "x").unwrap();
+        let day = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        std::fs::File::options().write(true).open(f).unwrap().set_modified(day).unwrap();
+    }
+    message(root, &["--home"]).unwrap();
+    assert!(!old[0].exists() && old[1].exists());
+    // a text that would end the part of the helper too early
+    let card = root.join("people/0001-ada/PROFILE.md");
+    let text = std::fs::read_to_string(&card).unwrap();
+    std::fs::write(&card, format!("{text}\n<!-- helper:end -->\n")).unwrap();
+    assert!(message(root, &["--person", "0001"]).unwrap_err().contains("helper:end"));
+    // who left does not go
+    let gone = message(root, &["--person", "Dee"]).unwrap_err();
+    assert!(gone.contains("left"), "{gone}");
+    assert!(message(root, &["--person", "0001", "--home"]).is_err());
+}
+
+fn root_text(root: &std::path::Path, rel: &str) -> String {
+    let text = std::fs::read_to_string(root.join(rel)).unwrap().replace("\r\n", "\n");
+    text.lines().find(|l| !l.is_empty() && !l.starts_with('#')).unwrap().to_string()
 }
 
 /// The command takes the steps too, and neither its help nor its error lists them.
