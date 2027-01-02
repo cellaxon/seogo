@@ -152,15 +152,12 @@ fn a_portrait_that_was_not_drawn_here() {
                     for way in [&["add", "1", "smile=smile.svg"][..], &["add", "1", "face=smile.svg"]] {
                         assert!(refused(&fx, way).contains("photo of a real person"));
                     }
-                    ok(&fx, &["set", "1", "--agent", "self"]);
-                    for what in [&["ask", "1", "face"][..], &["ask", "1", "smile"]] {
-                        assert!(refused(&fx, what).contains("photo of a real person"));
-                    }
+                    assert!(refused(&fx, &["set", "1", "--agent", "self"]).contains("photo of a real person"));
                 } else {
                     assert!(v["step"] == "done" && next(&v).contains("Missing: whole body, smile, thinking, surprise, scene"), "{v}");
                     assert!(refused(&fx, &["add", "1", "smile=smile.svg"]).contains("one set is of one kind"));
                     let v = ok(&fx, &["set", "1", "--agent", "self"]);
-                    assert!(v["step"] == "again" && next(&v).contains("is here already") && next(&v).contains("ask 1 face --like 1"), "{v}");
+                    assert!(v["step"] == "again" && next(&v).contains("2. It stays as it is") && next(&v).contains("ask 1 face --like 1"), "{v}");
                     // as it is
                     let v = ok(&fx, &["choose", "1", "1"]);
                     assert!(v["step"] == "done" && state(&fx)["from"] == "own", "{v}");
@@ -210,7 +207,7 @@ fn two_sets() -> (Fx, String, Vec<String>) {
     std::fs::remove_dir_all(at(&fx, 1, "")).unwrap();
     std::fs::remove_file(fx.root().join(".seogo/local/newface/next")).unwrap();
     let v = begin(&fx, &id, &["--agent", "self"]);
-    assert!(v["step"] == "again" && next(&v).contains("face --like 1") && next(&v).contains("is here already"), "{v}");
+    assert!(v["step"] == "again" && next(&v).contains("face --like 1") && next(&v).contains("Ask first, unless"), "{v}");
     let request = |v: &Value, from: usize| {
         let dir = std::path::PathBuf::from(v["request"].as_str().unwrap());
         let text = std::fs::read_to_string(&dir).unwrap();
@@ -250,11 +247,23 @@ fn another_set_and_back() {
     assert_eq!(files(&fx, &id), new);
 }
 
+/// What was left out of the new set comes back with the old one.
+#[test]
+fn back_to_more_than_the_new_one_has() {
+    let (fx, id, old) = two_sets();
+    ok(&fx, &["skip", "1", "scene", "smile"]);
+    done(&fx);
+    assert_eq!(files(&fx, &id).len(), old.len() - 2);
+    ok(&fx, &["choose", "1", "1"]);
+    done(&fx);
+    assert_eq!(files(&fx, &id), old);
+}
+
 /// Broken off in the middle: that is said, and the same command goes on, whoever gives it.
 #[test]
 fn another_set_broken_off() {
     std::thread::scope(|t| {
-        for (point, mixed) in [("txn_staged", false), ("txn_committed", false), ("newface_picture#2", true), ("txn_committed#5", true)] {
+        for (point, mixed) in [("txn_staged", false), ("txn_committed", true), ("newface_picture#2", true), ("txn_committed#5", true)] {
             t.spawn(move || {
                 let (fx, id, old) = two_sets();
                 let mut c = running::command(&fx);

@@ -431,7 +431,7 @@ fn one_set_is_of_one_kind() {
     let v = ok(&fx, &["choose", "1", "2"]);
     assert!(v["step"] == "person" && state(&fx)["pause"]["why"] == "limit" && next(&v).contains("Missing: thinking, surprise, scene"), "{v}");
 
-    // the face is the user's own: then the kind is that of what is made beside it
+    // the face is the user's own: nothing is made beside it, and the whole set anew begins with a question
     let fx = connected();
     begin(&fx, &[]);
     std::fs::write(at(&fx, 1, "own.jpg"), jpeg(3)).unwrap();
@@ -439,13 +439,12 @@ fn one_set_is_of_one_kind() {
     ok(&fx, &["choose", "1", "1"]);
     draw(&fx, 1, "body.svg", "#a0b0c0");
     assert!(mixed(&fx));
-    deliver(&ask(&fx, &["body"]), |_| true);
-    take(&fx, &[]);
-    let v = ok(&fx, &["set", "1", "--from", "svg"]);
-    assert!(v["step"] == "body", "{v}");
-    ok(&fx, &["add", "1", "body=body.svg"]);
     let v = ok(&fx, &["set", "1", "--agent", &maker().0]);
-    assert!(v["step"] == "person" && ok(&fx, &["show", "1"])["pictures"][1]["counts"] == true, "{v}");
+    assert!(v["step"] == "again" && next(&v).contains("Ask first, unless") && next(&v).contains("this picture go to that service"), "{v}");
+    assert!(refused(&fx, &["ask", "1", "body"]).contains("one kind"));
+    deliver(&ask(&fx, &["face", "--like", "1"]), |_| true);
+    take(&fx, &[]);
+    assert_eq!(ok(&fx, &["choose", "1", "2"])["step"], "body");
 }
 
 /// A drawn face, and then an agent for the rest: that begins with the face too.
