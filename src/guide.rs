@@ -72,7 +72,7 @@ pub(crate) fn say(language: &str, part: &str, values: &[(&str, &str)]) -> String
 }
 
 /// The same from any text with parts.
-fn fill(text: &str, part: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(text: &str, part: &str, values: &[(&str, &str)]) -> String {
     let lines: Vec<&str> = text.lines().skip_while(|l| name(l) != Some(part)).skip(1).take_while(|l| name(l).is_none()).collect();
     util::render_template(lines.join("\n").trim(), |k| values.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 }

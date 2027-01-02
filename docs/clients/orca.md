@@ -65,6 +65,8 @@ right; seogo never turns it on for you.
 - **Pictures** are the registered portraits, always the plain face; [expressions](../config.md#expressions) are only for answers in a chat. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the persona in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
 - **Somebody new** ("make me somebody new", [how](../config.md#somebody-new)) is in the list with their picture as soon as they are registered.
+- **Pictures by another agent.** For somebody new the bot can have [the pictures made](../config.md#pictures-by-another-agent) by Antigravity or Codex, when Orca lists it as installed (`orca agent installed`) and you are signed in there. Both were seen to make pictures; a whole persona was made with Antigravity so far. Grok, which Orca can start too, was not tried. Claude draws SVG itself. The bot starts the other agent once for each request
+  with `orca orchestration worker-start`, and it closes on its own; one that is too slow, or that you do not want to wait for, it stops with `worker-stop`. It counts against your plan there: with Antigravity we had about 13 pictures before a limit of some hours, and a whole set is 8.
 - **Groups** in the list of everybody are the first room of each persona, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
 - **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
 - **Without the server** the panel shows what is in the files and says that the server is off and how to start it, also after a click on a face.

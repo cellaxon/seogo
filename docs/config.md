@@ -1182,15 +1182,17 @@ registered where it lies keep an SVG as it is. What is in the file counts, not i
 - **The source goes with its picture**: into the archive and back, to a new name or another computer, into git or not, into a [backup](#backups), and away when the picture is deleted for good. `replace_with` a new SVG replaces both; with another picture the SVG goes. An SVG that somebody changed beside the picture, or that is registered elsewhere too, stays, and the answer says so. Answers name it in `source` (`absolute_path`, `exists`,
   and `old` when the picture is another one than was made of it). It is no file of its own, and a [pack](#a-pack-for-others) has only the picture.
 
-<a id="somebody-new"></a>**Somebody new, with pictures.** Say "make me somebody new", and the agent reads `seogo guide newface`, which gives it one step at a time: the looks, three candidates, the whole body and a name, the expressions smile, thinking and surprise, a scene, and the last yes. It draws the pictures as SVG, or takes yours.
+<a id="somebody-new"></a>**Somebody new, with pictures.** Say "make me somebody new", and the agent reads `seogo guide newface`, which gives it one step at a time: the looks, three candidates, the whole body and a name, the expressions smile, thinking and surprise, a scene, and the last yes. It draws the pictures as SVG, has them made by [another agent](#pictures-by-another-agent) that can, or takes yours.
 It needs a program that can run commands and a chat that shows pictures; without these it makes the persona as before (`seogo guide person`).
 
 The agent runs `seogo newface`, and you need not. Each command writes down where things are and answers with what comes `next`:
 
 | command | what it does |
 |---|---|
-| `start --looks "..."` | begins with somebody and gives the number. `--from own`: the pictures are yours. |
+| `start --looks "..."` | begins with somebody and gives the number. `--from own`: the pictures are yours. `--agent <id>`: that agent makes them (`self`: the one you talk to has a tool for it), with `--style illustration` or `realistic`. |
 | `add <n> face=a.svg smile=b.svg` | takes pictures in, for `face`, `body`, `scene` or the name of an expression: SVG, WebP, PNG or JPEG, all of them or none. The answer has a webp of each to look at and to show. `--face`, `--text` and `--made` as in `resource_register`, once for all or once for each; a face that is no SVG needs `--made`. `--instead <picture>`: a correction that keeps the number. |
+| `ask <n> [<which>]` | writes the request for the agent that makes the pictures: three faces, or all that is missing. `--like <picture> --change "..."`: one face after that one. |
+| `take <n>` | takes in what came of it. `--why` says why something did not: `limit` (with `--wait 4h44m`), `unavailable`, `refused`, `slow`, `failed` or `cancelled` (you do not want to wait). |
 | `choose <n> <picture>` | takes this one: a candidate, or an earlier try. Without it the last one counts, and of the candidates none. |
 | `skip <n> body` | leaves it out: `body`, `scene`, the names of expressions, or `face` for no pictures at all. `expressions`: those of the three that are not there; the ones that are there stay. |
 | `set <n> --person person.json` | the fields and texts of the persona, as `node_create` takes them, checked at once. |
@@ -1200,8 +1202,22 @@ The agent runs `seogo newface`, and you need not. Each command writes down where
 
 - **Until the last yes nothing is in the folder.** Everything lies in `.seogo/local/newface/<n>/`, on this computer only. What was not chosen stays there until you say that it may go; `seogo doctor` says how much it is.
 - **`register` makes the same calls that an agent would make**, one after the other (`node_create`, then `resource_register` for each picture), with the rights and the `room_token` of the room, through the running server when there is one. When it stops in the middle, the same command goes on, also when somebody else gives it, and nothing is there twice. A picture that is added later is registered in the same way.
-- **The face decides.** What was drawn after another face does not count any more when you choose a new one, and counts again when you go back.
-- **Limits:** 200 pictures for each, 20 in one command, and no more expressions than a room card has. The drawings are illustrations. Of a real person, whose pictures you give with `--made photo`, nothing is drawn.
+- **The face decides.** What was made after another face does not count any more when you choose a new one, and counts again when you go back. What of it is registered goes into the archive, or comes back, with the next `register`.
+- **Limits:** 200 pictures for each, 20 in one command, and no more expressions than a room card has. The drawings are illustrations; for somebody made up who looks like a photo it takes an agent for pictures. Of a real person, whose pictures you give with `--made photo`, nothing is drawn.
+
+<a id="pictures-by-another-agent"></a>**Pictures by another agent.** Some agents can make pictures, and the one you talk to can have them make yours: illustrations, or realistic pictures of somebody made up.
+This needs a bot that is [connected](clients/orca.md) in a program that starts other agents; which ones it asks is in the adapter of that program. Without one, your agent draws.
+
+- **Who makes them.** What you say comes first ("pictures with ...", "draw them yourself"). Then a tool of the agent itself, then the agent that made pictures on this computer before, then the first of the adapter's list that is installed. Your agent says once who makes them, before the first picture: it counts against your plan with that service, and the description of the looks goes there.
+- **What it is told.** seogo writes the request, and the agent hands that file over. It has the looks, the style and the paths of the reference pictures, and nothing about you, your folder's people or your memories. The path itself shows where your folder lies. seogo starts nothing and uses no network.
+- **What it can see.** The other agent runs under your account, as all your agents do, and begins in the folder of the bot. The request tells it to use only the files that it names; that is an instruction and no lock.
+- **One set is of one kind:** drawn here, or made by one agent. Another kind begins again with the face: one after the chosen picture, or new ones. The pictures from before stay, count no more beside the new face, and count again when you go back to theirs, also after the registration. Pictures of your own go with every kind.
+- **When no picture comes at all,** your agent draws the candidates, without a question. It says why, and that another agent can try or the same one later. When only some come, you choose one of them, also when it is the only one, or one of those ways.
+- **When no more come after you chose a face,** you hear the cause, and until when a limit lasts if that is known. You can use the person as they are, which is the advice: the plain face stands in for an expression that is missing, and the same agent can make the rest later. Or you begin again: from the chosen picture with another agent, from the start with the same one, or from the start as a drawing.
+  What is not possible at that moment is not offered, and nothing is made anew or registered before you answer. What an agent refuses for the same reasons as seogo is neither drawn nor asked for in other words.
+- **While pictures are made** you find the name. Everything else waits for them, and nobody is registered with the old one, unless you say that you do not want to wait. Your agent waits three minutes and then stops the other one.
+- **What comes back is not trusted.** seogo takes only the files that it asked for, up to 20 MB each, looks at what is in a file and not at its name, makes a webp of it without the notes of its maker, and writes down `made = "generated"`, whatever anybody says. That also takes out the signed mark of some services (C2PA) that a picture was made by AI, which is why `made` is always kept.
+- **What this computer remembers** is in `.seogo/local/picture-agent.json`: for each agent when a picture last came, and when and why one did not. No account and no text. Delete it at any time.
 
 <a id="face-and-made"></a>**The face, and how a picture was made.** Two things that `resource_register` and `resource_update` take for a picture:
 

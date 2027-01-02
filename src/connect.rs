@@ -68,6 +68,9 @@ pub struct Adapter {
     compact: compact::Hooks,
     pub(crate) panel: Panel,
     picture: Picture,
+    /// The agents that make pictures, where it starts some that can.
+    #[serde(default)]
+    pictures: Option<Pictures>,
     /// What opens a link.
     pub(crate) link: Openers,
     #[serde(skip)]
@@ -81,6 +84,17 @@ impl Adapter {
     pub fn computers(&self, lang: &str) -> (&'static str, &str) {
         let texts = self.texts.iter().find(|t| t.lang == lang).unwrap_or(&self.texts[0]);
         (texts.computers, &self.targets.command[0])
+    }
+
+    /// The agents that it can start and that make pictures, the first choice first. None: it has none.
+    pub fn pictures(&self) -> Option<&[Maker]> {
+        self.pictures.as_ref().map(|p| &p.agents[..])
+    }
+
+    /// How one of them is found, asked and waited for, and the name of its command.
+    pub fn picture_texts(&self, lang: &str) -> (&'static str, &str) {
+        let texts = self.texts.iter().find(|t| t.lang == lang).unwrap_or(&self.texts[0]);
+        (texts.pictures, &self.targets.command[0])
     }
 
     /// The files of its panel; the one the program reads first is the last.
@@ -116,6 +130,20 @@ pub(crate) struct Panel {
     pub show: Vec<String>,
     /// The link to the place where a person turns it on.
     pub settings: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Pictures {
+    agents: Vec<Maker>,
+}
+
+/// An agent that makes pictures.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Maker {
+    pub id: String,
+    pub title: String,
 }
 
 /// The picture of a target ([`picture`]).
@@ -629,7 +657,7 @@ pub struct Plan {
 
 /// Whether a value means itself between double quotation marks, in every shell: people copy
 /// the commands that seogo shows. (PowerShell takes curly marks for the straight ones.)
-fn in_quotes(v: &str) -> bool {
+pub(crate) fn in_quotes(v: &str) -> bool {
     let bad = |c: char| c.is_control() || "\"`$%!&|<>^;\u{2028}\u{2029}".contains(c) || matches!(c, '\u{201C}'..='\u{201F}');
     !v.starts_with('-') && !v.contains(bad) && !v.ends_with('\\') && !v.contains("\\\\")
 }
