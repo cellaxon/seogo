@@ -26,7 +26,24 @@ fn open(root: &Path, later: bool) -> (Arc<Workspace>, Option<Arc<Saver>>) {
 
 /// Times of the wiki log are the same: what is compared was written at different ones.
 fn timeless(text: &str) -> String {
-    regex::Regex::new(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} ").unwrap().replace_all(text, "- 2026-01-02 08:19 ").into_owned()
+    let whole = regex::Regex::new(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} ").unwrap();
+    // (a snippet of a search may begin or end within one)
+    let cut = regex::Regex::new(r"\u{2026}[-0-9: ]+|[-0-9: ]+\u{2026}").unwrap();
+    cut.replace_all(&whole.replace_all(text, "- 2026-01-02 08:19 "), "\u{2026}").into_owned()
+}
+
+/// Two that were written one after the other, with the next minute in between.
+#[test]
+fn the_time_of_a_line_does_not_count() {
+    for (a, b) in [
+        ("- 2027-01-02 07:02 create [A](a.md)", "- 2027-01-02 07:03 create [A](a.md)"),
+        ("\u{2026}02 create [A](a.md)", "\u{2026}03 create [A](a.md)"),
+        ("[A](a.md) - 2027-01-02 07:02\u{2026}", "[A](a.md) - 2027-01-02 07:03\u{2026}"),
+    ] {
+        assert_eq!(timeless(a), timeless(b));
+    }
+    assert_ne!(timeless("\u{2026}02 create [A](a.md)"), timeless("\u{2026}02 create [B](a.md)"));
+    assert_ne!(timeless("\u{2026}02 create [A](a.md)"), timeless("\u{2026}02 update [A](a.md)"));
 }
 
 /// The files of the wiki.

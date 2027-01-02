@@ -23,6 +23,8 @@ pub enum Who<'a> {
         /// In which languages they answer, when a rule says it: rules do not go along.
         speaks: Option<&'a str>,
         face: bool,
+        /// When an automation of the helper sends what waits to be told, once a day (`21:00`).
+        daily: Option<&'a str>,
     },
 }
 
@@ -47,10 +49,13 @@ pub fn message(ws: &Workspace, lang: Option<&str>, from: &str, who: &Who) -> Res
     let (yes, old) = match who {
         Who::AsItIs => (say("message-work", &[]), "message-work-old"),
         Who::Nobody => {
-            more.push(say("message-before", &[]));
+            more.extend([say("message-before", &[]), say("message-after-home", &[])]);
             (say("message-home", &[]), "message-both-old")
         }
-        Who::Person { name, label, speaks, face } => {
+        Who::Person { name, label, speaks, face, daily } => {
+            if let Some(t) = daily.filter(|t| t.len() != 5 || crate::schedule::parse_hhmm(t).is_err()) {
+                return Err(format!("--daily must be a time like 21:00, got {t}"));
+            }
             let s = ws.snapshot()?;
             let (cfg, g) = (&s.cfg, &s.graph);
             let n = &g.nodes[bundle::resolve(g, name, &persona::people_types(cfg))?];
@@ -69,7 +74,8 @@ pub fn message(ws: &Workspace, lang: Option<&str>, from: &str, who: &Who) -> Res
             let its_face = file.as_ref().map(|f| format!("\n{}", say("who-face", &[("file", f), ("name", &faces::plain_name(&shown))]))).unwrap_or_default();
             let values = [("label", label), ("main", &main), ("speaks", &speaks), ("face", &its_face), ("text", &about)];
             text += &format!("\n\n{}", say("who", &values));
-            more.push(say("message-before", &[]));
+            more.extend([say("message-before", &[]), say("message-after", &[])]);
+            more.extend(daily.map(|t| say("message-daily", &[("time", t)])));
             more.extend(file.as_ref().map(|f| say("message-face", &[("file", f)])));
             out = serde_json::json!({
                 "person": bundle::target_json(n),

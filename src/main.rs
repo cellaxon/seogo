@@ -300,6 +300,9 @@ enum Cmd {
         speaks: Option<String>,
         #[arg(long, hide = true, requires = "person")]
         no_face: bool,
+        /// Once a day at this time an automation of the helper sends what waits to be told.
+        #[arg(long, hide = true, requires = "person", value_name = "HH:MM")]
+        daily: Option<String>,
     },
     /// Somebody new, with pictures, from the looks to the registered person: what an agent runs for the topic
     /// `newface` of the guide. Nothing is in the workspace before `register`. Prints JSON, with what comes `next`.
@@ -1740,12 +1743,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Guide { topic, lang, from: Some(from), person, home, label, speaks, no_face } => {
+        Cmd::Guide { topic, lang, from: Some(from), person, home, label, speaks, no_face, daily } => {
             if topic.as_deref() != Some("other-pc-role") {
                 return Err("--from belongs to `seogo guide other-pc-role`".into());
             }
             let who = match &person {
-                Some(name) => seogo::helper::Who::Person { name, label: label.as_deref(), speaks: speaks.as_deref(), face: !no_face },
+                Some(name) => seogo::helper::Who::Person { name, label: label.as_deref(), speaks: speaks.as_deref(), face: !no_face, daily: daily.as_deref() },
                 None if home => seogo::helper::Who::Nobody,
                 None => seogo::helper::Who::AsItIs,
             };

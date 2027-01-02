@@ -69,7 +69,7 @@ fn the_face_goes_along_to_a_helper() {
     let ws = new(&d.path().join("ws"), "en");
     let small = faces(&card(&ws, "01", "0001")).remove(0);
     let sent = |face: bool| {
-        let who = seogo::helper::Who::Person { name: "0001", label: None, speaks: None, face };
+        let who = seogo::helper::Who::Person { name: "0001", label: None, speaks: None, face, daily: None };
         let v = seogo::helper::message(&ws, Some("en"), "Main", &who).unwrap();
         (std::fs::read_to_string(v["message"].as_str().unwrap()).unwrap(), v["face"].as_str().map(PathBuf::from))
     };
