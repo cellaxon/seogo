@@ -25,6 +25,8 @@ pub enum Who<'a> {
         /// Texts that go along with the card, by name.
         docs: &'a [String],
         face: bool,
+        /// When an automation of the helper sends what waits to be told, once a day (`21:00`).
+        daily: Option<&'a str>,
     },
 }
 
@@ -57,10 +59,13 @@ pub fn message(ws: &Workspace, lang: Option<&str>, from: &str, who: &Who) -> Res
     let yes = match who {
         Who::AsItIs => say("message-work", &[]),
         Who::Nobody => {
-            more.push(say("message-before", &[("keep", "")]));
+            more.extend([say("message-before", &[]), say("message-after-home", &[]), say("message-no-daily", &[])]);
             say("message-home", &[])
         }
-        Who::Person { name, label, speaks, docs, face } => {
+        Who::Person { name, label, speaks, docs, face, daily } => {
+            if let Some(t) = daily.filter(|t| !is_time(t)) {
+                return Err(format!("--daily must be a time like 21:00, got {t:?}"));
+            }
             let s = ws.snapshot()?;
             let (cfg, g) = (&s.cfg, &s.graph);
             let types = persona::people_types(cfg);
@@ -88,7 +93,8 @@ pub fn message(ws: &Workspace, lang: Option<&str>, from: &str, who: &Who) -> Res
             let values = [("label", label), ("main", &main), ("speaks", &speaks), ("face", &its_face), ("text", &about)];
             text += &format!("\n\n{}", say("who", &values));
             let keep = file.as_ref().map(|f| format!(" {}", say("message-keep", &[("file", f)]))).unwrap_or_default();
-            more.push(say("message-before", &[("keep", &keep)]));
+            more.extend([say("message-before", &[]), say("message-after", &[("keep", &keep)]), say("message-no-daily", &[])]);
+            more.extend(daily.map(|t| say("message-daily", &[("time", t)])));
             more.extend(file.as_ref().map(|f| say("message-face", &[("file", f)])));
             out = serde_json::json!({
                 "person": bundle::target_json(n),
@@ -132,6 +138,12 @@ pub fn message(ws: &Workspace, lang: Option<&str>, from: &str, who: &Who) -> Res
     out["message"] = util::slash_path(&file).into();
     out["bytes"] = whole.len().into();
     Ok(out)
+}
+
+/// Two digits, a colon, two digits: it stands in a command that the helper runs.
+fn is_time(t: &str) -> bool {
+    let shape = t.len() == 5 && t.bytes().enumerate().all(|(i, b)| if i == 2 { b == b':' } else { b.is_ascii_digit() });
+    shape && crate::schedule::parse_hhmm(t).is_ok()
 }
 
 fn one_line(what: &str, text: &str) -> Result<String, String> {

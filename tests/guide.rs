@@ -32,7 +32,7 @@ fn every_language_has_the_same_parts() {
     }
     let ends = |text: &str| text.lines().filter(|l| l.starts_with("<!-- ")).map(str::to_string).collect::<Vec<_>>();
     assert_eq!(
-        ends(computers("en"))[..9],
+        ends(computers("en"))[..10],
         [
             "<!-- offer -->",
             "<!-- look -->",
@@ -42,6 +42,7 @@ fn every_language_has_the_same_parts() {
             "<!-- see -->",
             "<!-- helper -->",
             "<!-- person -->",
+            "<!-- back -->",
             "<!-- role -->"
         ]
     );
@@ -812,7 +813,7 @@ fn a_helper_on_another_computer() {
     for l in guide::languages() {
         let text = |topic: &str| guide(&fx.ws, Some(topic), Some(l)).unwrap();
         let (see, helper, role) = (text("other-pc-see"), text("other-pc-helper"), text("other-pc-role"));
-        let person = text("other-pc-person");
+        let (person, back) = (text("other-pc-person"), text("other-pc-back"));
         for part in [
             " browser tab create --environment <id>",
             " bot item add ",
@@ -833,8 +834,20 @@ fn a_helper_on_another_computer() {
         for part in [" bot create --offer --on <id> ", "`seogo guide other-pc-role ", "`message`", "`other-pc-person`", "`other-pc-see`"] {
             assert!(helper.contains(part), "{l} {part}: {helper}");
         }
-        for part in ["--from \"<", "--person \"<", "`--speaks '<", "`--label '<", "`--no-face`", "`--home`", " --item <"] {
+        for part in ["--from \"<", "--person \"<", "`--speaks '<", "`--label '<", "`--no-face`", "`--daily ", "`other-pc-back`", " --item <"] {
             assert!(person.contains(part), "{l} {part}: {person}");
+        }
+        for part in [
+            "`memory_list`",
+            "`memory_add`",
+            "`request_id`",
+            "`request_id was already used`",
+            "`private`",
+            " orchestration reply --id <",
+            "`--home`",
+            "`To tell`",
+        ] {
+            assert!(back.contains(part), "{l} {part}: {back}");
         }
         // only the Home Chat of a helper knows what it started
         assert!(!helper.contains("--chat"), "{helper}");
@@ -844,7 +857,7 @@ fn a_helper_on_another_computer() {
         for part in ["`running.md`", " --to \"bot:<", " --file \"<", "ApplicationFrameHost", "`delivery: foreground`"] {
             assert!(role.contains(part), "{l} {part}: {role}");
         }
-        for t in [&see, &helper, &person, &role] {
+        for t in [&see, &helper, &person, &back, &role] {
             assert!(!t.contains('{') && !t.contains("<!--") && t.len() < 6000, "{l}: {} bytes: {t}", t.len());
         }
     }
@@ -895,7 +908,31 @@ fn somebody_goes_along_to_the_helper() {
         assert!(!section.lines().any(|x| x.starts_with("# ") || x.starts_with("## ")), "{section}");
         // neither what is remembered, nor the older file of it, nor a face that is not there
         assert!(!ada.contains("the sea at night") && !ada.contains("MEMORY") && !ada.contains(".webp") && v["face"].is_null(), "{ada}");
-        for t in [&plain, &home, &ada] {
+        // nothing is changed there while something waits to be told; the files of the talks go with the way home
+        for t in [&ada, &home] {
+            let (before, _) = t.split_once("\n---\n").unwrap();
+            assert!(before.contains("`to-tell.md`") && before.contains("`told.md`") && !before.contains("automations create"), "{t}");
+        }
+        // without --daily one that is there goes, also with somebody else
+        assert!(
+            ada.contains("automations remove")
+                && home.contains("automations remove")
+                && section.contains("`to-tell.md`")
+                && section.contains("--to \"bot:Main bot\""),
+            "{home} {section}"
+        );
+        assert!(!plain.contains("`told.md`"), "{plain}");
+        let (daily, _) = message(root, &["--lang", l, "--person", "Ada", "--daily", "21:30"]).unwrap();
+        for part in [
+            " --trigger daily --time 21:30 ",
+            " --missed-run-grace-minutes 1440 ",
+            " --precheck ",
+            "`findstr /r [0-9]-[0-9] to-tell.md`",
+            "`grep -q [0-9]-[0-9] to-tell.md`",
+        ] {
+            assert!(daily.contains(part), "{part}: {daily}");
+        }
+        for t in [&plain, &home, &ada, &daily] {
             assert!(!body(t).contains("<!--") && !t.contains("{text}") && !t.contains("{main}"), "{t}");
         }
     }
@@ -935,6 +972,9 @@ fn somebody_goes_along_to_the_helper() {
     let gone = message(root, &["--person", "Dee"]).unwrap_err();
     assert!(gone.contains("left"), "{gone}");
     assert!(message(root, &["--person", "0001", "--home"]).is_err());
+    for t in ["9", "25:00", "21:00\"", "9:00", "+9:00", "9:000", " 9:00", "9:00\n", "09:+0"] {
+        assert!(message(root, &["--person", "0001", "--daily", t]).unwrap_err().contains("--daily"), "{t}");
+    }
 }
 
 fn root_text(root: &std::path::Path, rel: &str) -> String {

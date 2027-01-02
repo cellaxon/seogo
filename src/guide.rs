@@ -43,8 +43,17 @@ pub const TOPICS: &[&str] = &[
 ];
 
 /// Steps of `other-pc`, which names them when they are needed. They are no topics of their own in any list.
-pub const STEPS: &[&str] =
-    &["other-pc-look", "other-pc-connect", "other-pc-work", "other-pc-see", "other-pc-helper", "other-pc-person", "other-pc-role", "other-pc-copy"];
+pub const STEPS: &[&str] = &[
+    "other-pc-look",
+    "other-pc-connect",
+    "other-pc-work",
+    "other-pc-see",
+    "other-pc-helper",
+    "other-pc-person",
+    "other-pc-back",
+    "other-pc-role",
+    "other-pc-copy",
+];
 
 /// Longest text of the workspace (an error) shown, in characters.
 const MAX_CHARS: usize = 300;
@@ -120,7 +129,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "photos" => photos(ws, l)?,
         "faces" => faces(ws, l)?,
         "other-pc" => other_pc(ws, l),
-        "other-pc-look" | "other-pc-connect" | "other-pc-work" | "other-pc-see" | "other-pc-helper" | "other-pc-person" | "other-pc-role" => {
+        "other-pc-look" | "other-pc-connect" | "other-pc-work" | "other-pc-see" | "other-pc-helper" | "other-pc-person" | "other-pc-back" | "other-pc-role" => {
             let all = reaching();
             let a = connected(ws, &all).or(all.first()).ok_or("no program reaches other computers")?;
             let text = on_computers(a, l, topic.trim_start_matches("other-pc-"));

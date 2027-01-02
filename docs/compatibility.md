@@ -153,8 +153,9 @@ Added in 0.6.3: nothing. No setting, no command and no format is new, and 0.6.2 
 Added in 0.6.4: `--compact-hook` for `seogo setup`, the command `seogo hook claude`, `have=[]` for `context_bundle`, and `<folder>-<hash>.compact-hook-off.txt` beside the record of the connections (per computer, outside the workspace; 0.6.3 passes over it).
 No setting and no format is new, and 0.6.3 reads every folder.
 
-Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work`, `other-pc-see`, `other-pc-helper`, `other-pc-person`, `other-pc-role` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
-With `--from <bot>` the command `seogo guide other-pc-role` writes the message for a helper into `.seogo/local/helper/` (per computer; one older than a day is deleted when the next is written); `--person`, `--home`, `--label`, `--speaks`, `--doc` and `--no-face` belong to it. In the instructions of the helper this text stands between the lines `<!-- helper:begin -->` and `<!-- helper:end -->`. No setting and no format is new for it.
+Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work`, `other-pc-see`, `other-pc-helper`, `other-pc-person`, `other-pc-back`, `other-pc-role` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
+With `--from <bot>` the command `seogo guide other-pc-role` writes the message for a helper into `.seogo/local/helper/` (per computer; one older than a day is deleted when the next is written); `--person`, `--home`, `--label`, `--speaks`, `--doc`, `--no-face` and `--daily <HH:MM>` belong to it. In the instructions of the helper this text stands between the lines `<!-- helper:begin -->` and `<!-- helper:end -->`. No setting and no format is new for it.
+`to-tell.md` and `told.md` are notes of the helper in its own folder on the other computer; seogo does not read them.
 The section in the instructions of a connected bot has one point more; `seogo setup` shows it, and `seogo setup --apply` writes it.
 
 Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
