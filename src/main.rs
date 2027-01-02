@@ -298,6 +298,9 @@ enum Cmd {
         /// In which languages the person answers, when a rule says it and not their own text.
         #[arg(long, hide = true, requires = "person")]
         speaks: Option<String>,
+        /// A text that goes along with the card, one of `left_here` in the answer (repeat it for several).
+        #[arg(long, hide = true, requires = "person")]
+        doc: Vec<String>,
         #[arg(long, hide = true, requires = "person")]
         no_face: bool,
     },
@@ -1740,12 +1743,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Guide { topic, lang, from: Some(from), person, home, label, speaks, no_face } => {
+        Cmd::Guide { topic, lang, from: Some(from), person, home, label, speaks, doc, no_face } => {
             if topic.as_deref() != Some("other-pc-role") {
                 return Err("--from belongs to `seogo guide other-pc-role`".into());
             }
             let who = match &person {
-                Some(name) => seogo::helper::Who::Person { name, label: label.as_deref(), speaks: speaks.as_deref(), face: !no_face },
+                Some(name) => seogo::helper::Who::Person { name, label: label.as_deref(), speaks: speaks.as_deref(), docs: &doc, face: !no_face },
                 None if home => seogo::helper::Who::Nobody,
                 None => seogo::helper::Who::AsItIs,
             };

@@ -69,15 +69,16 @@ fn the_face_goes_along_to_a_helper() {
     let ws = new(&d.path().join("ws"), "en");
     let small = faces(&card(&ws, "01", "0001")).remove(0);
     let sent = |face: bool| {
-        let who = seogo::helper::Who::Person { name: "0001", label: None, speaks: None, face };
+        let who = seogo::helper::Who::Person { name: "0001", label: None, speaks: None, docs: &[], face };
         let v = seogo::helper::message(&ws, Some("en"), "Main", &who).unwrap();
         (std::fs::read_to_string(v["message"].as_str().unwrap()).unwrap(), v["face"].as_str().map(PathBuf::from))
     };
     let (text, face) = sent(true);
     assert_eq!(std::fs::read(face.unwrap()).unwrap(), std::fs::read(&small).unwrap());
     let named = format!("`{}`", small.file_name().unwrap().to_str().unwrap());
-    // where it lies in the section, and where the helper puts it
-    assert!(text.matches(&named).count() == 2 && text.contains("bot item add"), "{text}");
+    // the helper keeps the one it has when it is this one, and does not wait for it again
+    let asked = text.split_once("\n---\n\n").unwrap();
+    assert!(asked.0.matches(&named).count() == 3 && asked.1.matches(&named).count() == 1 && text.contains("bot item add"), "{text}");
     let (text, face) = sent(false);
     assert!(face.is_none() && !text.contains(".webp") && !text.contains("bot item add"), "{text}");
 }

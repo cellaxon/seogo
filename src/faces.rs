@@ -428,7 +428,7 @@ fn whose(rel: &str) -> String {
     if name.is_empty() { "face".into() } else { name }
 }
 
-fn is_hash(s: &str, n: usize) -> bool {
+pub(crate) fn is_hash(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
