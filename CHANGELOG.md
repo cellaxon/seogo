@@ -2,29 +2,38 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.7.0 (2027-01-02)
 
-- **"Make me somebody new."** Say that in a chat, and your agent leads you there in about five questions: what they should look like, which of three drawings it should be, a name that fits the face, and one last yes to everything. It draws the whole body, three expressions and a scene as well, or takes pictures of your own. Skip what you don't want, ask for
-  changes at any point, and stop and go on another day. Nothing is in your folder before that last yes ([more](docs/config.md#somebody-new)).
+Pictures for your personas. Say "make me somebody new", and your agent leads from the looks to somebody who is registered, with a face, the whole body, expressions and a scene. The personas you have can get pictures too, and answer with a face that fits.
+No new setting, and 0.6.4 reads every folder.
+
+### Changes to make
+
+- **On every upgrade:** `seogo update`, or the usual line of the installer ([README](README.md#quick-start)). Then let the rooms reconnect. A server that was started by hand is left alone; restart it yourself.
+  `min_seogo` can stay as it is.
+- **Going back to 0.6.4:** `seogo update --back`. Nothing has to be undone first ([more](docs/compatibility.md#going-back-from-070-to-064)).
+- **With a bot in Orca that is connected already:** run `seogo setup`, then `seogo setup --apply`, once. The instructions of the bot get one new point, about your other computers. An upgrade alone does not change them.
+- **For expressions in a folder that you have:** it needs a place for them, a few lines in `seogo.toml`. Ask for expressions in the chat, and the agent offers it, or [add them yourself](docs/config.md#the-kind-for-expressions). New folders have it. Until somebody has an expression nothing changes in the answers.
+- **If you have a kind with the name `expression` already,** or give an SVG as `source` for a portrait, a reference or a photo: both work differently now ([more](docs/compatibility.md#mixed-versions)).
+
+### <a id="everything-070"></a>Everything
+
+- **"Make me somebody new."** Say that in a chat, and your agent leads you there in about five questions: what they should look like, which of three candidates it should be, a name that fits the face, and one last yes to everything. They get the whole body, three expressions and a scene as well. Skip what you don't want, ask for
+  changes at any point, and stop and go on another day. Nothing is in your folder before that last yes. It needs an agent that can run commands, and a chat that shows pictures ([more](docs/config.md#somebody-new)).
 - **Pictures for the people you have.** "Make pictures for Ben" or "expressions for everybody who has none" makes only what is missing, after the portrait that is there. "Make the drawings into real pictures" makes a whole new set beside the old one and puts it in place after your yes; the old one is kept, and comes back when you say so.
   For a real person nothing is drawn or made: only the pictures you give are used ([more](docs/config.md#pictures-for-somebody-here)).
-- **Your own pictures, all at once.** Give a whole set in any order. Your agent says for each one what it is good for and how well it fits, good, usable or weak, and asks once; "3 is surprise" or "leave 5 out" is enough to change it ([more](docs/config.md#pictures-of-your-own)).
-  The first interview says once that pictures can be made, when the chat can show them.
-- **Pictures by an agent that can make them.** With a bot in Orca, the pictures of somebody new can come from Antigravity or Codex on your computer: an illustration, or a realistic picture of somebody made up, with the same face in the whole body, the expressions and the scene. Your bot finds out which one is there and says who makes them before the first picture.
-  One set is of one kind, never a mix. When a limit is reached before the first picture, it draws the candidates itself; after that it says why, and you use what is there and get the rest later, or begin again with another agent or as a drawing. seogo itself starts nothing and uses no network ([more](docs/config.md#pictures-by-another-agent)).
-- **An agent can draw a persona.** One that can write SVG draws somebody whom you made up when you ask for it: seogo makes a webp of it, which chats and the panel show, and keeps the SVG beside it for later changes. The agent looks at the picture before you see it. A script, text, a picture or an address in an SVG is refused,
-  with its place ([more](docs/config.md#pictures-from-an-svg)).
-- **A persona answers with a face that fits.** Somebody with a portrait can have expressions, such as smile, thinking and surprise. The room card names them, and whoever answers takes one when the mood is clear, otherwise the plain face. For a persona that an agent drew, only the eyes, brows and mouth change. They are on for whoever has some;
-  "leave out the expressions" turns them off for a room or everywhere, and the faces stay ([more](docs/config.md#expressions)). New folders have a place for them; in yours the bot offers it. Nothing changes before you register one.
-- **The small face shows the face.** With `face` you or your agent choose the part of a portrait that chats and the panel show small. Without it nothing changes ([more](docs/config.md#face-and-made)).
-- **How a picture was made** is kept with it (`made`: `drawn`, `generated` or `photo`), and `seogo pack export` does not ask for it again.
-- **Going back to 0.6.4** needs no step before ([more](docs/compatibility.md#going-back-from-070-to-064)). `resource_update` and `resource_register` have the new arguments `face` and `made`; an SVG given as `source` for a portrait or a reference becomes a webp now, where it was copied as it is.
-- **Several computers:** the docs, and agents that ask `workspace_guide(topic="other-pc")`, now recommend one computer with the bot, the folder and seogo, from which the bot starts work on the others through Orca's remote connection ([more](docs/clients/orca.md#several-computers)). One repository on several computers stays supported.
-- **The bot leads you there.** Say "I want to use my other computer, too" in the chat: the bot looks for itself which computers are connected and what is missing, and gives one step at a time, from the connection to a small first job there that only reads.
-  You can stop and go on another day. The access link goes into Orca's settings and never into the chat. At the end of the first interview a bot in Orca says once that this is possible.
-  The steps are parts of the topic `other-pc` of `workspace_guide` and `seogo guide`; no setting and no format is new.
+- **Your own pictures, all at once.** Give a whole set in any order, for somebody new or somebody who is here. Your agent says for each one what it is good for and how well it fits, good, usable or weak, and asks once; "3 is surprise" or "leave 5 out" is enough to change it ([more](docs/config.md#pictures-of-your-own)).
+- **Who makes the pictures.** An agent that can write SVG draws them: illustrations, no photos. seogo makes a webp of each, which chats and the panel show, and keeps the SVG beside it for later changes. A script, text, a picture or an address in an SVG is refused, with its place ([more](docs/config.md#pictures-from-an-svg)).
+  With a bot in Orca they can come from Antigravity or Codex on your computer instead, also as realistic pictures of somebody made up. Your bot says who makes them before the first picture: it counts against your plan with that service, and the description of the looks goes there. One set is of one kind, never a mix.
+  When a limit is reached before the first picture, your agent draws the candidates itself; after that it says why, and you use what is there and get the rest later, or begin again another way. seogo itself starts nothing and uses no network ([more](docs/config.md#pictures-by-another-agent)).
+- **A persona answers with a face that fits.** Somebody with a portrait can have expressions, such as smile, thinking and surprise. The room card names them, and whoever answers takes one when the mood is clear, otherwise the plain face. They are on for whoever has some;
+  "leave out the expressions" turns them off for a room or everywhere, and the faces stay ([more](docs/config.md#expressions)).
+- **The small face shows the face.** With `face` you or your agent choose the part of a portrait that chats and the panel show small, and `made` keeps how a picture was made (`drawn`, `generated` or `photo`), so `seogo pack export` does not ask for it again. Both are new arguments of `resource_register` and `resource_update` ([more](docs/config.md#face-and-made)).
+- The first interview says once that pictures can be made, when the chat can show them.
+- **"I want to use my other computer, too."** Say that to a bot in Orca: it looks for itself which computers are connected and what is missing, and gives one step at a time, up to a small first job there that only reads. The way that the docs recommend now is one computer with the bot, the folder and seogo, from which the bot
+  starts work on the others through Orca's remote connection. One repository on several computers stays supported. The access link goes into Orca's settings and never into the chat ([more](docs/clients/orca.md#several-computers)).
 - **"Show me how it looks on my other computer."** The bot opens a web page there and shows you the picture. For desktop programs it can propose a helper, a bot that lives on that computer, does there what your bot asks, and sends pictures back. Nobody has to have one. Its rules are instructions, no lock ([more](docs/clients/orca.md#see-how-it-looks-there)).
-  The instructions of a bot have one new point for it: for a bot that is connected already, run `seogo setup`, then `seogo setup --apply`, once.
+- **The notices of the libraries** in the programs are in the repository and in every download: `THIRD-PARTY-LICENSES.txt`.
 
 ## 0.6.4 (2026-12-30)
 

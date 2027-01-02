@@ -120,7 +120,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.6.4, with a `deprecated` note, and go away in a later version | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.7.0, with a `deprecated` note, and go away in a later version | n/a |
 
 Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
 
@@ -200,7 +200,7 @@ answers `invalid_argument` (unknown field).
 
 ### Going back from 0.7.0 to 0.6.4
 
-`seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
+`seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first, also with [answered writes](write-guarantees.md#writes-that-are-answered-first) turned on.
 
 - A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`. When the old name stands in the SVG, e.g. in a remark, `node_rename` of 0.6.4 writes the new one there; the picture stays as it is.
 - Somebody who is [not finished](config.md#somebody-new), and the way back to a [set of pictures from before](config.md#pictures-for-somebody-here), wait in `.seogo/local/newface/`; 0.6.4 does not know the command. With 0.7.0 it goes on.
