@@ -343,7 +343,7 @@ Copyright (c) 2026 CELLAXON Inc. and seogo contributors.
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-어느 쪽을 택할지는 사용자의 선택입니다.
+어느 쪽을 택할지는 사용자의 선택입니다. 프로그램에 든 라이브러리는 저마다 라이선스가 있습니다: [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). 내려받는 묶음에도 들어 있습니다.
 
 별도로 명시하지 않는 한, Apache-2.0 라이선스에서 정의하는 바에 따라 여러분이 이 저작물에
 포함되도록 의도적으로 제출한 모든 기여는 추가 조건 없이 위와 같이 이중 라이선스됩니다.

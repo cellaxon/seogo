@@ -1147,6 +1147,11 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     };
     let v = s.call("resource_register", with(json!({"id": "0001", "path": "media", "fields": {"scene": "cafe"}}))).unwrap();
     assert_eq!((&v["registered"], &v["left"]), (&json!(2), &json!(0)), "{v}");
+    // the log says where the time went
+    let log = std::fs::read_dir(fx.dir.path().join("logs")).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect::<String>();
+    let of = |l: &str| serde_json::from_str::<Value>(l).ok().filter(|l| l["tool"] == "resource_register");
+    let steps = log.lines().find_map(of).unwrap()["steps"].clone();
+    assert!(steps["read.files"]["ms"].as_f64().unwrap() >= 3000.0, "{steps}");
     // one big file as well
     fx.write("big/4.png", "4");
     let v = s.call("resource_register", with(json!({"id": "0001", "path": "big/4.png"}))).unwrap();
