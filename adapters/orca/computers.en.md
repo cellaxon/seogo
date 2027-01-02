@@ -129,7 +129,7 @@ Read the file `message`. When something private about the user or somebody else 
 
 **4. Remember** who is there, in the memory about the helper (step 5 of `other-pc-helper`), not in a new one.
 
-**Somebody else, home, or again.** Each changes the instructions of the helper, so ask for a yes that says who and what. Somebody else, or their text or face here is another one now: steps 2 to 4 again, the new text takes the place of the old one. Home, also when they left here: the command with `--home` instead of `--person`. The section and the face go, the way of working stays. In all of them the message also asks what the user wanted to pass on to you; keep that as if it was said here, and tell the user. Then correct the memory.
+**Somebody else, home, or again.** Each changes the instructions of the helper again. "Sora instead of Ben" or "bring Ben home" is the wish, not yet the yes: say in a sentence who and what goes in or out of the instructions, end your turn and send only after the yes. Somebody else, or their text or face here is another one now: steps 2 to 4 again, the new text takes the place of the old one. Home, also when they left here: the command with `--home` instead of `--person`. The section and the face go, the way of working stays. In all of them the message also asks what the user wanted to pass on to you; keep that as if it was said here, and tell the user. Then correct the memory.
 
 Speak of a computer by its name; no address, link or id of it goes into an answer, a file or a memory.
 <!-- role -->
