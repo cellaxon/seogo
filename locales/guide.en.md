@@ -264,7 +264,7 @@ Then `seogo newface start --lang {lang} --looks "<the looks in one line, with th
 <!-- newface.there -->
 ## Somebody who is here already
 
-"Make pictures for Ben", "expressions for everybody who has none", "here are pictures of Ben", "a new look for Ben": `seogo newface show` says under `people` who has what. Read their card and texts first (`node_get`), and tell the user in one sentence what they look like by these. Then `seogo newface start --id <id> --lang {lang} --looks "<the looks in one line>"{room}`. The portrait that they have is the chosen face, only what is missing is made, and no name and no card is asked for.
+"Make pictures for Ben", "expressions for everybody who has none", "here are pictures of Ben", "a new look for Ben": `seogo newface show` says under `people` who has what. Read their card and texts first (`node_get`), and tell the user in one sentence what they look like by these. Then `seogo newface start --id <id> --lang {lang} --looks "<the looks in one line, and what they do, for the scene>"{room}`. The portrait that they have is the chosen face, only what is missing is made, and no name and no card is asked for.
 - They have no portrait: with the option from above, for three candidates as for somebody new.
 - Only what is missing: no option. When the portrait is not `drawn here`, the answer says what to ask.
 - The whole set anew ("real pictures out of the drawings"): with the option from above, or `--from svg` for drawings. The portrait is the reference, and the old set stays until the last yes. The same kind again with another look: make a new face first, `seogo newface ask <n> face --like <k> --change "<what>"` or a drawing that you `add`; after a yes `choose` it, and the rest follows.
