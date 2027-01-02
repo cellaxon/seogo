@@ -186,6 +186,11 @@ impl Picture {
     fn source(&self) -> &str {
         self.svg.as_ref().unwrap_or(&self.file)
     }
+
+    /// The same with a name of its own, by what is in it ([`name_is_taken`]).
+    fn named_apart(&self) -> String {
+        crate::resources::named_by_content(self.source(), &self.sha256)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -638,7 +643,7 @@ pub(crate) fn is_taken(root: &Path, path: &Path) -> bool {
     let parts: Vec<_> = rel.iter().filter_map(|p| p.to_str()).collect();
     let [n, TAKEN, file] = parts[..] else { return false };
     let Ok(s) = n.parse().map_err(|_| String::new()).and_then(|n| load(&root, n)) else { return false };
-    s.pictures.iter().any(|p| p.file == file || p.svg.as_deref() == Some(file))
+    s.pictures.iter().any(|p| p.file == file || p.svg.as_deref() == Some(file) || p.named_apart() == file)
 }
 
 // ------------------------------------------------------------------ the commands
@@ -1244,6 +1249,17 @@ fn now_there(ws: &Workspace, id: &str) -> Option<(std::sync::Arc<crate::store::S
     Some((s, i))
 }
 
+/// Whether they have another file of this kind with the name of this picture. (The numbers begin again when a
+/// record was deleted, and the files from then are still there.)
+fn name_is_taken(ws: &Workspace, kind: &ResourceKind, owner: &str, p: &Picture) -> bool {
+    let Ok(s) = ws.snapshot() else { return false };
+    let Some(rc) = &s.cfg.resources else { return false };
+    let is = |n: &crate::graph::Node| {
+        n.get_str("kind") == kind.name && n.get_str("owner") == owner && Path::new(&n.get_str("path")).file_stem() == Path::new(&p.file).file_stem()
+    };
+    s.graph.of_type(&rc.node_type).any(|(_, n)| is(n))
+}
+
 /// Whether the workspace has this file in use. None: it does not know it.
 fn in_use(ws: &Workspace, id: &str) -> Option<bool> {
     let s = ws.snapshot().ok()?;
@@ -1349,7 +1365,7 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
             _ => (places.expression, Some(p.what.as_str())),
         };
         let kind = kind.ok_or("its kind is gone from seogo.toml")?;
-        let source = format!("{}/{TAKEN}/{}", rel(n), p.source());
+        let mut source = format!("{}/{TAKEN}/{}", rel(n), p.source());
         let known = s.was.get(&State::was_key(&key, p.n)).filter(|id| in_use(ws, id).is_some()).cloned();
         let came = match known.or_else(|| found(ws, kind, &owner, &p.sha256, name)) {
             Some(id) => Ok(Came::Id(id)),
@@ -1357,6 +1373,11 @@ pub fn register(ws: &Workspace, n: u32, who: &Who, call: Call) -> Result<Value, 
                 Ok(Came::No(format!("the file of picture {} is not there, or is another one now. Add it again, or leave it out", p.n)))
             }
             None => {
+                if !kind.one_each() && name_is_taken(ws, kind, &owner, &p) {
+                    let other = format!("{}/{TAKEN}/{}", rel(n), p.named_apart());
+                    std::fs::copy(ws.root.join(&source), ws.root.join(&other)).map_err(|e| format!("{other}: {e}"))?;
+                    source = other;
+                }
                 let mut args = json!({"id": owner, "kind": kind.name, "source": source, "text": text_of(&s, &key, &p), "checked": true});
                 if let Some(made) = &p.made {
                     args["made"] = json!(made);

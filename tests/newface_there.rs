@@ -393,6 +393,22 @@ fn own_pictures_for_somebody_who_is_here() {
     assert_eq!(has(&fx, "Ben"), ["expression smile", "portrait", "reference"]);
 }
 
+/// The record of the first set was deleted, so the numbers begin again: the files of both sets have room.
+#[test]
+fn another_set_after_the_record_is_gone() {
+    let (fx, id, before) = two_sets();
+    done(&fx);
+    std::fs::remove_dir_all(fx.root().join(".seogo/local/newface")).unwrap();
+    begin(&fx, &id, &["--from", "svg"]);
+    let k = state(&fx)["next"].as_u64().unwrap();
+    draw(&fx, 1, "again.svg", "#204060");
+    ok(&fx, &["add", "1", "face=again.svg"]);
+    ok(&fx, &["choose", "1", &k.to_string()]);
+    rest(&fx, "2040");
+    done(&fx);
+    assert_eq!(has(&fx, "Ben").len(), before.len());
+}
+
 /// All of them or none, whatever is among them.
 #[test]
 fn a_file_that_cannot_be_read() {
