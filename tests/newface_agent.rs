@@ -274,7 +274,7 @@ fn some_candidates() {
     let fx = folder();
     ok(&fx, &["start", "--looks", "x", "--from", "own"]);
     std::fs::write(at(&fx, 1, "a.jpg"), jpeg(1)).unwrap();
-    assert!(next(&ok(&fx, &["add", "1", "face=a.jpg", "--made", "drawn"])).contains("there is nothing to ask, choose it"));
+    assert_eq!(ok(&fx, &["add", "1", "face=a.jpg", "--made", "drawn"])["step"], "person");
 }
 
 /// The limit comes after the choice: what is there stays, the person is made, and the rest comes later in
@@ -431,7 +431,7 @@ fn one_set_is_of_one_kind() {
     let v = ok(&fx, &["choose", "1", "2"]);
     assert!(v["step"] == "person" && state(&fx)["pause"]["why"] == "limit" && next(&v).contains("Missing: thinking, surprise, scene"), "{v}");
 
-    // the face is the user's own: then the kind is that of what is made beside it
+    // the face is the user's own: nothing is made beside it, and the whole set anew begins with a question
     let fx = connected();
     begin(&fx, &[]);
     std::fs::write(at(&fx, 1, "own.jpg"), jpeg(3)).unwrap();
@@ -439,13 +439,12 @@ fn one_set_is_of_one_kind() {
     ok(&fx, &["choose", "1", "1"]);
     draw(&fx, 1, "body.svg", "#a0b0c0");
     assert!(mixed(&fx));
-    deliver(&ask(&fx, &["body"]), |_| true);
-    take(&fx, &[]);
-    let v = ok(&fx, &["set", "1", "--from", "svg"]);
-    assert!(v["step"] == "body", "{v}");
-    ok(&fx, &["add", "1", "body=body.svg"]);
     let v = ok(&fx, &["set", "1", "--agent", &maker().0]);
-    assert!(v["step"] == "person" && ok(&fx, &["show", "1"])["pictures"][1]["counts"] == true, "{v}");
+    assert!(v["step"] == "again" && next(&v).contains("Ask first, unless") && next(&v).contains("this picture go to that service"), "{v}");
+    assert!(refused(&fx, &["ask", "1", "body"]).contains("one kind"));
+    deliver(&ask(&fx, &["face", "--like", "1"]), |_| true);
+    take(&fx, &[]);
+    assert_eq!(ok(&fx, &["choose", "1", "2"])["step"], "body");
 }
 
 /// A drawn face, and then an agent for the rest: that begins with the face too.
@@ -785,7 +784,7 @@ fn every_step_has_its_text() {
 #[test]
 fn no_agent_is_named_in_the_core() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![root.join("src/newface.rs"), root.join("src/newface/agent.rs")];
+    let mut files = vec![root.join("src/newface.rs"), root.join("src/newface/agent.rs"), root.join("src/newface/own.rs"), root.join("src/newface/there.rs")];
     files.extend(["guide.en.md", "guide.ko.md", "picture-request.md"].map(|f| root.join("locales").join(f)));
     let all = connect::adapters();
     let makers: Vec<_> = all.iter().filter_map(|a| a.pictures()).flatten().collect();

@@ -756,6 +756,10 @@ struct Square(Vec<u32>);
 impl std::str::FromStr for Square {
     type Err = String;
     fn from_str(s: &str) -> Result<Square, String> {
+        // (this picture needs none)
+        if s == "-" {
+            return Ok(Square(Vec::new()));
+        }
         let all: Result<Vec<u32>, _> = s.split(',').map(|n| n.trim().parse()).collect();
         all.ok().filter(|a| a.len() == 3).map(Square).ok_or_else(|| "give x,y,side in thousandths of the width, e.g. 250,90,500".into())
     }
@@ -767,13 +771,23 @@ fn what_and_file(s: &str) -> Result<(String, String), String> {
     Ok((what.trim().into(), file.trim().into()))
 }
 
+/// `3=smile`
+fn number_and_what(s: &str) -> Result<(u32, String), String> {
+    let (n, what) = s.split_once('=').ok_or("give the number of the picture and its place, e.g. 3=smile")?;
+    Ok((n.trim().parse().map_err(|_| format!("{n:?} is no number of a picture"))?, what.trim().into()))
+}
+
 #[derive(Subcommand)]
 enum NewfaceCmd {
     /// Begin with somebody: gives the number for the other commands.
     Start {
-        /// What they look like, in one line.
+        /// Somebody who is in the workspace already, by their id: what they have counts, and only what is missing
+        /// is made. The same again goes on with them.
         #[arg(long)]
-        looks: String,
+        id: Option<String>,
+        /// What they look like, in one line.
+        #[arg(long, required_unless_present = "id")]
+        looks: Option<String>,
         /// Where the pictures come from: the agent draws them (svg, the default), the user puts them in (own), or
         /// a program for pictures makes them (agent, with --agent).
         #[arg(long, value_parser = seogo::newface::WAYS)]
@@ -809,21 +823,34 @@ enum NewfaceCmd {
     /// Take pictures in (SVG, WebP, PNG or JPEG), and get the WebP to look at and to show.
     Add {
         number: u32,
-        /// What it is for and the file: face, body, scene or the name of an expression, e.g. face=a.svg.
+        /// What it is for and the file: face, body, scene, the name of an expression, photo (an extra one) or none
+        /// (kept aside), e.g. face=a.svg.
         #[arg(required = true, value_parser = what_and_file, value_name = "WHAT=FILE")]
         pictures: Vec<(String, String)>,
         /// What it shows: once for all pictures, or once for each in their order.
         #[arg(long)]
         text: Vec<String>,
-        /// The square that shows the face: x,y,side in thousandths; once for all pictures, or once for each.
+        /// The square that shows the face: x,y,side in thousandths, or - for none; once for all pictures, or once for each.
         #[arg(long, value_name = "X,Y,SIDE")]
         face: Vec<Square>,
-        /// drawn, generated or photo.
+        /// drawn, generated or photo: once for all pictures, or once for each.
         #[arg(long)]
-        made: Option<String>,
+        made: Vec<String>,
+        /// Pictures of the user whose places the agent found: none counts before `place`, after a yes.
+        #[arg(long)]
+        suggested: bool,
         /// The number of a picture that this one corrects, before anybody was shown it: it keeps that number.
         #[arg(long, value_name = "PICTURE")]
         instead: Option<u32>,
+    },
+    /// After the yes to the places that were suggested. With what the user changed, e.g. 3=surprise 5=none.
+    Place {
+        number: u32,
+        #[arg(value_parser = number_and_what, value_name = "PICTURE=WHAT")]
+        changes: Vec<(u32, String)>,
+        /// How all of them were made, when it was not known before: drawn, generated or photo.
+        #[arg(long)]
+        made: Option<String>,
     },
     /// Write the request for the program that makes the pictures: three faces, or all that is missing. It is
     /// handed over as `next` says; seogo starts nothing.
@@ -1995,17 +2022,20 @@ fn newface(mut ws: Workspace, again: &dyn Fn() -> Result<Workspace, String>, cmd
     use seogo::newface::{self, About, Who};
     ws.hold_memory = false;
     let v = match cmd {
-        NewfaceCmd::Start { looks, from, agent, style, lang, room } => {
+        NewfaceCmd::Start { id, looks, from, agent, style, lang, room } => {
             let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
-            newface::start(&ws, &About { looks: Some(looks), from, agent, style, lang, person: None }, room.as_deref())?
+            newface::start(&ws, &About { id, looks, from, agent, style, lang, person: None }, room.as_deref())?
         }
-        NewfaceCmd::Set { number, looks, from, agent, style, person } => newface::set(&ws, number, &About { looks, from, agent, style, lang: None, person })?,
+        NewfaceCmd::Set { number, looks, from, agent, style, person } => {
+            newface::set(&ws, number, &About { id: None, looks, from, agent, style, lang: None, person })?
+        }
         NewfaceCmd::Ask { number, what, like, change } => newface::ask(&ws, number, &what, like, change.as_deref())?,
         NewfaceCmd::Take { number, why, wait } => newface::take(&ws, number, why.as_deref(), wait.as_deref())?,
-        NewfaceCmd::Add { number, pictures, text, face, made, instead } => {
+        NewfaceCmd::Add { number, pictures, text, face, made, suggested, instead } => {
             let face = face.into_iter().map(|f| f.0).collect();
-            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, instead })?
+            newface::add(&ws, number, &pictures, &newface::Take { text, face, made, suggested, instead })?
         }
+        NewfaceCmd::Place { number, changes, made } => newface::place(&ws, number, &changes, made.as_deref())?,
         NewfaceCmd::Choose { number, picture, text, face } => newface::choose(&ws, number, picture, text.as_deref(), face.as_ref().map(|f| &f.0[..]))?,
         NewfaceCmd::Skip { number, what } => newface::skip(&ws, number, &what)?,
         NewfaceCmd::Show { number } => newface::show(&ws, number)?,

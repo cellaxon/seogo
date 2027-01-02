@@ -157,7 +157,7 @@ fn adapter(ws: &Workspace) -> Option<connect::Adapter> {
 
 /// How the user knows it.
 pub(super) fn title(ws: &Workspace, l: &str, id: &str) -> String {
-    if id == SELF || id == WAYS[0] {
+    if [SELF, WAYS[0], WAYS[1], OTHER].contains(&id) {
         return guide::say(l, &format!("newface.by.{id}"), &[]);
     }
     let known = adapter(ws).and_then(|a| Some(a.pictures()?.iter().find(|p| p.id == id)?.title.clone()));
@@ -190,6 +190,17 @@ pub(super) fn style(name: &str) -> Result<String, String> {
     if STYLES.contains(&name) { Ok(name.into()) } else { Err(format!("--style {name:?}: use one of {}", STYLES.join(", "))) }
 }
 
+/// Of a real person nothing is drawn or made, so nobody is asked for it either.
+pub(super) fn may_make(s: &State, from: &str) -> Result<(), String> {
+    if s.is_real() && from != WAYS[1] {
+        return Err(format!(
+            "the portrait of {} is a photo of a real person: nothing is drawn or made for them. Tell the user so; more pictures of their own are taken (--from own)",
+            s.number
+        ));
+    }
+    Ok(())
+}
+
 /// The pictures come from there now. True: a request was out, and nobody waits for it any more.
 pub(super) fn turn(s: &mut State, from: String, agent: Option<String>) -> bool {
     (s.from, s.agent, s.pause, s.tries) = (from, agent, None, 0);
@@ -199,6 +210,10 @@ pub(super) fn turn(s: &mut State, from: String, agent: Option<String>) -> bool {
 /// The face decides: after picture `k` was chosen, what is still to come is of its kind. True as in [`turn`].
 pub(super) fn follow(ws: &Workspace, s: &mut State, k: u32) -> bool {
     let Some(kind) = s.picture(k).filter(|p| p.what == FACE).and_then(Picture::kind).map(String::from) else { return false };
+    // (back to a portrait that nobody can make more of)
+    if kind == OTHER {
+        return s.way() != WAYS[1] && turn(s, WAYS[1].into(), None);
+    }
     if s.way() == WAYS[1] || kind == s.way_kind() {
         return false;
     }
@@ -224,8 +239,11 @@ pub(super) fn other_looks(s: &mut State) {
 }
 
 pub(super) fn one_kind(ws: &Workspace, s: &State) -> String {
-    let (set, n) = (s.kind().unwrap_or(WAYS[0]), s.number.to_string());
-    guide::say(&s.lang, "newface.one-kind", &[("n", &n), ("title", &title(ws, &s.lang, set))])
+    let n = s.number.to_string();
+    let own = s.face().is_some_and(Picture::is_own);
+    let set = if own { WAYS[1] } else { s.kind().unwrap_or(WAYS[0]) };
+    let part = if s.kind() == Some(OTHER) { "newface.one-kind.other" } else { "newface.one-kind" };
+    guide::say(&s.lang, part, &[("n", &n), ("title", &title(ws, &s.lang, set))])
 }
 
 // ------------------------------------------------------------------ the request
@@ -247,7 +265,7 @@ pub fn ask(ws: &Workspace, n: u32, what: &[String], like: Option<u32>, different
     let (_, places) = places(&cfg)?;
     let different = different.map(line).transpose()?;
     let named = what.iter().map(|w| what_of(w)).collect::<Result<Vec<String>, String>>()?;
-    let (s, ()) = change(&ws.root, n, |s| {
+    let (s, ()) = change(ws, &places, n, |s| {
         if !s.by_agent() {
             return Err(format!("the pictures of {n} come from {}; `seogo newface set {n} --agent <id>` changes that", s.from));
         }
@@ -278,6 +296,9 @@ pub fn ask(ws: &Workspace, n: u32, what: &[String], like: Option<u32>, different
             return Err(guide::say(&s.lang, "newface.no-place", &[("what", &label(&s.lang, w))]));
         }
         let faces = wants.iter().any(|w| w == FACE);
+        if s.is_real() && (!faces || s.done.contains_key(PERSON)) {
+            return Err(format!("the portrait of {n} is a photo of a real person: nothing is made for them"));
+        }
         if (faces && wants.len() > 1) || (like.is_some() && !faces) {
             return Err("a face is asked for alone, and --like is for a face".into());
         }
@@ -305,10 +326,17 @@ fn wanted(what: &str, file: &str) -> Wanted {
     Wanted { what: what.into(), file: file.into(), n: None, more: Map::new() }
 }
 
-/// The path of a picture that may be a reference. Of a real person nothing is made.
+/// The path of a picture that may be a reference. Of a real person nothing is made, and what nobody said goes to
+/// no other service.
 fn reference(ws: &Workspace, s: &State, p: &Picture) -> Result<String, String> {
     if p.made.as_deref() == Some(PHOTO) {
         return Err(format!("picture {} is a photo of a real person: nothing is made after it", p.n));
+    }
+    if p.made.is_none() {
+        return Err(format!(
+            "nobody wrote down how picture {} was made, and nothing is made after a photo of a real person: `seogo newface show {}` says what to ask",
+            p.n, s.number
+        ));
     }
     Ok(util::slash_path(&ws.root.join(rel(s.number)).join(TAKEN).join(&p.file)))
 }
@@ -345,7 +373,8 @@ fn others(ws: &Workspace, s: &State, wants: &[String], change: Option<&str>) -> 
         let (file, text) = match w.as_str() {
             BODY => (BODY.to_string(), part(BODY, &[])),
             SCENE => {
-                let body = match s.now(BODY).filter(|_| !new_body) {
+                // (one of which nobody said how it was made is left out: the face is enough)
+                let body = match s.now(BODY).filter(|b| !new_body && b.made.is_some()) {
                     Some(b) => part("scene.body", &[("body", &reference(ws, s, b)?)]),
                     None if new_body => part("scene.new-body", &[]),
                     None => String::new(),
@@ -496,7 +525,7 @@ pub fn take(ws: &Workspace, n: u32, why: Option<&str>, wait: Option<&str>) -> Re
     if until.is_some() && why != Some(LIMIT) {
         return Err("--wait goes with --why limit".into());
     }
-    let s = load(&ws.root, n)?;
+    let s = opened(ws, &places, n)?;
     let asked = s.asked.clone().ok_or_else(|| format!("nothing was asked for; `seogo newface show {n}` says what comes next"))?;
     other_way(&s, &asked)?;
     let dir = txn::local_folder(&ws.root, &[FOLDER, &n.to_string(), ASKED, &asked.number.to_string()], false)?;
@@ -528,13 +557,13 @@ pub fn take(ws: &Workspace, n: u32, why: Option<&str>, wait: Option<&str>) -> Re
         let next = guide::say(&s.lang, "newface.not-yet", &[("n", &n.to_string()), ("files", &waiting.join(", ")), ("wait", &handed(ws, &s, "wait")?)]);
         return Ok(json!({"ok": true, "number": n, "step": s.step(&places).name(), "waiting": waiting, "broken": broken, "next": next}));
     }
-    let (s, ids) = change(&ws.root, n, |s| {
+    let (s, ids) = change(ws, &places, n, |s| {
         // (somebody else may have taken them in, or asked for others, since the files were read)
         let Some(now) = s.asked.clone().filter(|a| a.number == asked.number) else { return Err("there is a newer request; call again".into()) };
         other_way(s, &now)?;
         new.retain(|(file, _)| now.files.iter().any(|w| w.file == *file && w.n.is_none()));
         let stems: Vec<String> = new.iter().map(|(f, _)| f.clone()).collect();
-        let ids = put(ws, s, std::mem::take(&mut new).into_iter().map(|(_, p)| p).collect(), None, Some(now.face))?;
+        let ids = put(ws, s, std::mem::take(&mut new).into_iter().map(|(_, p)| p).collect(), None, Some(now.face), false)?;
         let asked = s.asked.as_mut().ok_or("nothing was asked for")?;
         asked.open = false;
         for (file, id) in stems.iter().zip(&ids) {
@@ -661,8 +690,13 @@ fn remember(root: &Path, id: &str, worked: bool, why: Option<&str>, until: Optio
     util::replace_file(&txn::local_folder(root, &[], true)?.join(MEMORY), text.as_bytes())
 }
 
+/// How the pictures are made, for whoever begins with them.
+pub(super) fn way_text(ws: &Workspace, l: &str) -> String {
+    guide::say(l, "newface.way", &[("agents", &choices(ws, l))])
+}
+
 /// Which programs can be asked here, for the one place where the way is chosen.
-pub(super) fn choices(ws: &Workspace, l: &str) -> String {
+fn choices(ws: &Workspace, l: &str) -> String {
     let Some(a) = adapter(ws) else { return guide::say(l, "newface.way.none", &[]) };
     let all = a.pictures().unwrap_or_default();
     let m = memory(&ws.root);

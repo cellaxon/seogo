@@ -1183,14 +1183,16 @@ registered where it lies keep an SVG as it is. What is in the file counts, not i
   and `old` when the picture is another one than was made of it). It is no file of its own, and a [pack](#a-pack-for-others) has only the picture.
 
 <a id="somebody-new"></a>**Somebody new, with pictures.** Say "make me somebody new", and the agent reads `seogo guide newface`, which gives it one step at a time: the looks, three candidates, the whole body and a name, the expressions smile, thinking and surprise, a scene, and the last yes. It draws the pictures as SVG, has them made by [another agent](#pictures-by-another-agent) that can, or takes yours.
-It needs a program that can run commands and a chat that shows pictures; without these it makes the persona as before (`seogo guide person`).
+It needs a program that can run commands and a chat that shows pictures; without these it makes the persona as before (`seogo guide person`). For somebody who is here already, or with pictures of your own, [see below](#pictures-for-somebody-here).
 
 The agent runs `seogo newface`, and you need not. Each command writes down where things are and answers with what comes `next`:
 
 | command | what it does |
 |---|---|
 | `start --looks "..."` | begins with somebody and gives the number. `--from own`: the pictures are yours. `--agent <id>`: that agent makes them (`self`: the one you talk to has a tool for it), with `--style illustration` or `realistic`. |
-| `add <n> face=a.svg smile=b.svg` | takes pictures in, for `face`, `body`, `scene` or the name of an expression: SVG, WebP, PNG or JPEG, all of them or none. The answer has a webp of each to look at and to show. `--face`, `--text` and `--made` as in `resource_register`, once for all or once for each; a face that is no SVG needs `--made`. `--instead <picture>`: a correction that keeps the number. |
+| `start --id <id>` | pictures for somebody who is here. With `--from` or `--agent`: a whole new set. |
+| `add <n> face=a.svg smile=b.svg` | takes pictures in, for `face`, `body`, `scene`, the name of an expression, `photo` (an extra photo) or `none` (put aside): SVG, WebP, PNG or JPEG, all of them or none. The answer has a webp of each to look at and to show. `--face`, `--text` and `--made` as in `resource_register`, once for all or once for each; a face that is no SVG needs `--made`. `--face -`: no square. `--instead <picture>`: a correction that keeps the number. `--suggested`: the places are the agent's idea and count after your yes. |
+| `place <n> 3=surprise 5=none` | your yes to the suggested places, with what you changed. `--made`: how all of them were made. |
 | `ask <n> [<which>]` | writes the request for the agent that makes the pictures: three faces, or all that is missing. `--like <picture> --change "..."`: one face after that one. |
 | `take <n>` | takes in what came of it. `--why` says why something did not: `limit` (with `--wait 4h44m`), `unavailable`, `refused`, `slow`, `failed` or `cancelled` (you do not want to wait). |
 | `choose <n> <picture>` | takes this one: a candidate, or an earlier try. Without it the last one counts, and of the candidates none. |
@@ -1204,6 +1206,21 @@ The agent runs `seogo newface`, and you need not. Each command writes down where
 - **`register` makes the same calls that an agent would make**, one after the other (`node_create`, then `resource_register` for each picture), with the rights and the `room_token` of the room, through the running server when there is one. When it stops in the middle, the same command goes on, also when somebody else gives it, and nothing is there twice. A picture that is added later is registered in the same way.
 - **The face decides.** What was made after another face does not count any more when you choose a new one, and counts again when you go back. What of it is registered goes into the archive, or comes back, with the next `register`.
 - **Limits:** 200 pictures for each, 20 in one command, and no more expressions than a room card has. The drawings are illustrations; for somebody made up who looks like a photo it takes an agent for pictures. Of a real person, whose pictures you give with `--made photo`, nothing is drawn.
+
+<a id="pictures-for-somebody-here"></a>**Pictures for somebody who is here.** "Make pictures for Ben", "expressions for everybody who has none": the same way, with the steps done that are done. The portrait is the chosen face, and only what is missing is made. Nobody asks for a name, and the card stays as it is. Whoever has no portrait gets three candidates first. People who left get none.
+
+- **What goes with the portrait.** One drawn here gets drawings; one of an agent for pictures, as long as this computer knows which one it was, gets pictures of that agent. Beside any other one nothing would be of the same kind, so you are asked: the whole set anew after this portrait, as it is, or more pictures of your own.
+- **A real person.** When nobody wrote down how the portrait was made (`made`), you are asked once. For a photo only pictures that you give are taken in, and every command that would draw or make one is refused with the reason.
+- **A whole new set** ("make the drawings into real pictures", "a new look for Ben"). The portrait is the reference for the new face. The set that Ben has stays in use until your last yes; then `register` puts the new one in its place and archives the old one.
+  To get it back, say so: `seogo newface choose <n> <old face>` and `register`, and the very same files are in use again. Keep the number `<n>` for that. When `register` is broken off, `show` says that there are pictures of both, and the same command goes on.
+- **Several people** come one after the other, with the number of pictures said first.
+
+<a id="pictures-of-your-own"></a>**Pictures of your own.** Give one or a whole set at once, in the chat, as paths or as a folder; your files stay as they are. Your agent opens each picture, finds its place, and shows one list with numbers: face, whole body, which expression, scene, an extra photo, or none.
+Each has a grade in a word, good, usable or weak, with the reason. You say yes, or "3 is surprise", "leave 5 out", "take 2 as the face". Until then nothing that was there changes. A picture for a place that you name goes there without a grade; you only hear when it is too small for it. The picture that had the place before is put aside and kept.
+
+- **The grade is the agent's view.** seogo measures only the size: a face has at least 512 pixels at the shorter side and 200 for the head, a whole body or a scene 480, an extra photo 320, an expression 160 and 100 for the head. Smaller is called weak and is still taken, and nothing is made larger.
+- **What you do not have** is said once and not made beside yours: the plain face stands in for an expression. When you ask for it, you choose: a whole new set in one kind after your picture, as it is, or more pictures of your own.
+- **A place that is taken:** the new picture replaces the one before, which goes into the archive. A reference or a photo that somebody registered for something else, like a coat, is never archived.
 
 <a id="pictures-by-another-agent"></a>**Pictures by another agent.** Some agents can make pictures, and the one you talk to can have them make yours: illustrations, or realistic pictures of somebody made up.
 This needs a bot that is [connected](clients/orca.md) in a program that starts other agents; which ones it asks is in the adapter of that program. Without one, your agent draws.
