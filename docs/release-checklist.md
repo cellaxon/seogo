@@ -43,6 +43,9 @@ Run these in a clean checkout of `main`.
   cargo run --locked -- --version      # seogo <new>
   ```
 
+- [ ] **The notices of the libraries.** With the newest stable Rust: `python scripts/licenses.py`, and commit `THIRD-PARTY-LICENSES.txt` when it
+  changed. CI sees whether the libraries fit `Cargo.lock`, but not that the part about the standard library is from an older Rust.
+
 - [ ] **The CHANGELOG says what a person must do**, for example "restart the servers with this
   version", and names what cannot be undone.
 

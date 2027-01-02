@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 # where cargo puts it: a program that an earlier build left in ./target is not the one to test
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 $dir = if (Test-Path "$target/$t/release/seogo.exe") { "$target/$t/release" } else { "$target/release" }
-Copy-Item "$dir/seogo.exe", "$dir/seogow.exe", README.md, LICENSE-MIT, LICENSE-APACHE -Destination $stage
+Copy-Item "$dir/seogo.exe", "$dir/seogow.exe", README.md, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.txt -Destination $stage
 Compress-Archive -Path $stage -DestinationPath (Join-Path $pkg "seogo-$t.zip")
 Remove-Item -Recurse -Force $stage
 $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $pkg "seogo-$t.zip")).Hash.ToLowerInvariant()

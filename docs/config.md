@@ -1947,6 +1947,7 @@ clone.
   milliseconds and count per named step inside the server (`wait.thread`,
   `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
   another call's reload; `write.lock`, `write.check` (the check before a write),
+  `read.files` (the files that a write is about, before it begins, such as pictures to be registered),
   `snapshot.in_memory`, `write.catch_up`, `publish.wait`, `write.files` and `disk.sync` (flushing files to disk) in a write;
   `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
   `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git

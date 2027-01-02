@@ -25,6 +25,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   The steps are parts of the topic `other-pc` of `workspace_guide` and `seogo guide`; no setting and no format is new.
 - **"Show me how it looks on my other computer."** The bot opens a web page there and shows you the picture. For desktop programs it can propose a helper, a bot that lives on that computer, does there what your bot asks, and sends pictures back. Nobody has to have one. Its rules are instructions, no lock ([more](docs/clients/orca.md#see-how-it-looks-there)).
   The instructions of a bot have one new point for it: for a bot that is connected already, run `seogo setup`, then `seogo setup --apply`, once.
+- The call log says how long a call read files before its write (`read.files`): one call registers as many files of a folder or a list as it can read in 20 seconds, and this time was in no step.
+- **The notices of the libraries** in the programs are in the repository and in every download: `THIRD-PARTY-LICENSES.txt`.
 
 ## 0.6.4 (2026-12-30)
 
