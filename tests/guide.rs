@@ -913,11 +913,23 @@ fn somebody_goes_along_to_the_helper() {
             let (before, _) = t.split_once("\n---\n").unwrap();
             assert!(before.contains("`to-tell.md`") && before.contains("`told.md`") && !before.contains("automations create"), "{t}");
         }
-        assert!(home.contains("automations remove") && section.contains("`to-tell.md`") && section.contains("--to \"bot:Main bot\""), "{home} {section}");
+        // without --daily one that is there goes, also with somebody else
+        assert!(
+            ada.contains("automations remove")
+                && home.contains("automations remove")
+                && section.contains("`to-tell.md`")
+                && section.contains("--to \"bot:Main bot\""),
+            "{home} {section}"
+        );
         assert!(!plain.contains("`told.md`"), "{plain}");
         let (daily, _) = message(root, &["--lang", l, "--person", "Ada", "--daily", "21:30"]).unwrap();
-        for part in [" --trigger daily --time 21:30 ", " --missed-run-grace-minutes 1440 ", " --precheck ", "`findstr . to-tell.md`", "`grep -q . to-tell.md`"]
-        {
+        for part in [
+            " --trigger daily --time 21:30 ",
+            " --missed-run-grace-minutes 1440 ",
+            " --precheck ",
+            "`findstr /r [0-9]-[0-9] to-tell.md`",
+            "`grep -q [0-9]-[0-9] to-tell.md`",
+        ] {
             assert!(daily.contains(part), "{part}: {daily}");
         }
         for t in [&plain, &home, &ada, &daily] {
@@ -960,7 +972,7 @@ fn somebody_goes_along_to_the_helper() {
     let gone = message(root, &["--person", "Dee"]).unwrap_err();
     assert!(gone.contains("left"), "{gone}");
     assert!(message(root, &["--person", "0001", "--home"]).is_err());
-    for t in ["9", "25:00", "21:00\"", "9:00"] {
+    for t in ["9", "25:00", "21:00\"", "9:00", "+9:00", "9:000", " 9:00", "9:00\n", "09:+0"] {
         assert!(message(root, &["--person", "0001", "--daily", t]).unwrap_err().contains("--daily"), "{t}");
     }
 }

@@ -28,8 +28,10 @@ fn open(root: &Path, later: bool) -> (Arc<Workspace>, Option<Arc<Saver>>) {
 fn timeless(text: &str) -> String {
     let whole = regex::Regex::new(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} ").unwrap();
     // (a snippet of a search may begin or end within one)
-    let cut = regex::Regex::new(r"\u{2026}[-0-9: ]+|[-0-9: ]+\u{2026}").unwrap();
-    cut.replace_all(&whole.replace_all(text, "- 2026-01-02 08:19 "), "\u{2026}").into_owned()
+    let begin = regex::Regex::new(r"\u{2026}[-0-9: ]*[0-9] ([a-z]+ \[)").unwrap();
+    let end = regex::Regex::new(r"- [0-9]{4}-[-0-9: ]*\u{2026}").unwrap();
+    let text = whole.replace_all(text, "- 2026-01-02 08:19 ");
+    end.replace_all(&begin.replace_all(&text, "\u{2026}$1"), "- \u{2026}").into_owned()
 }
 
 /// Two that were written one after the other, with the next minute in between.
@@ -44,6 +46,7 @@ fn the_time_of_a_line_does_not_count() {
     }
     assert_ne!(timeless("\u{2026}02 create [A](a.md)"), timeless("\u{2026}02 create [B](a.md)"));
     assert_ne!(timeless("\u{2026}02 create [A](a.md)"), timeless("\u{2026}02 update [A](a.md)"));
+    assert_ne!(timeless("It costs 40\u{2026}"), timeless("It costs 99\u{2026}"));
 }
 
 /// The files of the wiki.
