@@ -203,7 +203,7 @@ answers `invalid_argument` (unknown field).
 `seogo update --back`, or install 0.6.4 and restart the servers. Nothing has to be undone first.
 
 - A picture from an SVG is a webp like every other. The SVG beside it goes along when a name changes, and is in every backup, also in one with `--pictures none`. `resource_delete` with `purge` leaves it behind, and `replace_with` does not change it; 0.7.0 then says that the source is `old`. When the old name stands in the SVG, e.g. in a remark, `node_rename` of 0.6.4 writes the new one there; the picture stays as it is.
-- Somebody new who is [not finished](config.md#somebody-new) waits in `.seogo/local/newface/`; 0.6.4 does not know the command. With 0.7.0 it goes on.
+- Somebody who is [not finished](config.md#somebody-new), and the way back to a [set of pictures from before](config.md#pictures-for-somebody-here), wait in `.seogo/local/newface/`; 0.6.4 does not know the command. With 0.7.0 it goes on.
 - The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
 - `seogo pack export` asks again how a picture was made.
 - The section in the instructions of a bot has a newer version; 0.6.4 leaves it as it is and says so. It names the topic `other-pc`, which 0.6.4 has too, without the steps for another computer. A helper on another computer is a bot of Orca and stays.

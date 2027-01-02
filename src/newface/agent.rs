@@ -157,7 +157,7 @@ fn adapter(ws: &Workspace) -> Option<connect::Adapter> {
 
 /// How the user knows it.
 pub(super) fn title(ws: &Workspace, l: &str, id: &str) -> String {
-    if id == SELF || id == WAYS[0] {
+    if [SELF, WAYS[0], OTHER].contains(&id) {
         return guide::say(l, &format!("newface.by.{id}"), &[]);
     }
     let known = adapter(ws).and_then(|a| Some(a.pictures()?.iter().find(|p| p.id == id)?.title.clone()));
@@ -199,6 +199,10 @@ pub(super) fn turn(s: &mut State, from: String, agent: Option<String>) -> bool {
 /// The face decides: after picture `k` was chosen, what is still to come is of its kind. True as in [`turn`].
 pub(super) fn follow(ws: &Workspace, s: &mut State, k: u32) -> bool {
     let Some(kind) = s.picture(k).filter(|p| p.what == FACE).and_then(Picture::kind).map(String::from) else { return false };
+    // (back to a portrait that nobody can make more of)
+    if kind == OTHER {
+        return s.way() != WAYS[1] && turn(s, WAYS[1].into(), None);
+    }
     if s.way() == WAYS[1] || kind == s.way_kind() {
         return false;
     }
@@ -278,6 +282,9 @@ pub fn ask(ws: &Workspace, n: u32, what: &[String], like: Option<u32>, different
             return Err(guide::say(&s.lang, "newface.no-place", &[("what", &label(&s.lang, w))]));
         }
         let faces = wants.iter().any(|w| w == FACE);
+        if s.is_real() && (!faces || s.done.contains_key(PERSON)) {
+            return Err(format!("the portrait of {n} is a photo of a real person: nothing is made for them"));
+        }
         if (faces && wants.len() > 1) || (like.is_some() && !faces) {
             return Err("a face is asked for alone, and --like is for a face".into());
         }
@@ -309,6 +316,12 @@ fn wanted(what: &str, file: &str) -> Wanted {
 fn reference(ws: &Workspace, s: &State, p: &Picture) -> Result<String, String> {
     if p.made.as_deref() == Some(PHOTO) {
         return Err(format!("picture {} is a photo of a real person: nothing is made after it", p.n));
+    }
+    if p.there && p.made.is_none() {
+        return Err(format!(
+            "nobody wrote down how picture {} was made, and nothing is made after a photo of a real person: `seogo newface show {}` says what to ask",
+            p.n, s.number
+        ));
     }
     Ok(util::slash_path(&ws.root.join(rel(s.number)).join(TAKEN).join(&p.file)))
 }
@@ -534,7 +547,7 @@ pub fn take(ws: &Workspace, n: u32, why: Option<&str>, wait: Option<&str>) -> Re
         other_way(s, &now)?;
         new.retain(|(file, _)| now.files.iter().any(|w| w.file == *file && w.n.is_none()));
         let stems: Vec<String> = new.iter().map(|(f, _)| f.clone()).collect();
-        let ids = put(ws, s, std::mem::take(&mut new).into_iter().map(|(_, p)| p).collect(), None, Some(now.face))?;
+        let ids = put(ws, s, std::mem::take(&mut new).into_iter().map(|(_, p)| p).collect(), None, Some(now.face), false)?;
         let asked = s.asked.as_mut().ok_or("nothing was asked for")?;
         asked.open = false;
         for (file, id) in stems.iter().zip(&ids) {
@@ -661,8 +674,13 @@ fn remember(root: &Path, id: &str, worked: bool, why: Option<&str>, until: Optio
     util::replace_file(&txn::local_folder(root, &[], true)?.join(MEMORY), text.as_bytes())
 }
 
+/// How the pictures are made, for whoever begins with them.
+pub(super) fn way_text(ws: &Workspace, l: &str) -> String {
+    guide::say(l, "newface.way", &[("agents", &choices(ws, l))])
+}
+
 /// Which programs can be asked here, for the one place where the way is chosen.
-pub(super) fn choices(ws: &Workspace, l: &str) -> String {
+fn choices(ws: &Workspace, l: &str) -> String {
     let Some(a) = adapter(ws) else { return guide::say(l, "newface.way.none", &[]) };
     let all = a.pictures().unwrap_or_default();
     let m = memory(&ws.root);

@@ -655,7 +655,7 @@ fn the_interview_ends_with_the_pictures() {
     let text = || guide(&ws, Some("interview"), Some("en")).unwrap();
     assert!(text().contains("There are pictures in the folder `photos/`") && text().contains("Seven questions at most"));
     std::fs::remove_dir_all(d.path().join("photos")).unwrap();
-    assert!(text().contains("Only when the user said that they have pictures") && !text().contains("There are pictures in"));
+    assert!(text().contains("only when the user said that they have pictures") && !text().contains("There are pictures in"));
 }
 
 /// The rules about people come with every state, in every language.

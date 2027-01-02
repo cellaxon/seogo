@@ -274,7 +274,7 @@ fn some_candidates() {
     let fx = folder();
     ok(&fx, &["start", "--looks", "x", "--from", "own"]);
     std::fs::write(at(&fx, 1, "a.jpg"), jpeg(1)).unwrap();
-    assert!(next(&ok(&fx, &["add", "1", "face=a.jpg", "--made", "drawn"])).contains("there is nothing to ask, choose it"));
+    assert_eq!(ok(&fx, &["add", "1", "face=a.jpg", "--made", "drawn"])["step"], "person");
 }
 
 /// The limit comes after the choice: what is there stays, the person is made, and the rest comes later in
@@ -785,7 +785,7 @@ fn every_step_has_its_text() {
 #[test]
 fn no_agent_is_named_in_the_core() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = vec![root.join("src/newface.rs"), root.join("src/newface/agent.rs")];
+    let mut files = vec![root.join("src/newface.rs"), root.join("src/newface/agent.rs"), root.join("src/newface/own.rs"), root.join("src/newface/there.rs")];
     files.extend(["guide.en.md", "guide.ko.md", "picture-request.md"].map(|f| root.join("locales").join(f)));
     let all = connect::adapters();
     let makers: Vec<_> = all.iter().filter_map(|a| a.pictures()).flatten().collect();

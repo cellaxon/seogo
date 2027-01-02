@@ -72,14 +72,14 @@ Nothing is missing. Ask what the user wants to do.
 - `interview`: a few questions in the first conversation that set this folder up together
 - `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
-- `newface`: somebody new with pictures, from the looks to the finished person ("make me somebody new")
+- `newface`: somebody new with pictures ("make me somebody new"), and pictures for somebody who is here: made, or the user's own
 - `room`: add, change or close a room
 - `members`: who is in which room
 - `rules`: rules, how people talk, and what a long chat keeps
 - `memory`: what is remembered
 - `private`: what stays on this computer and out of git
 - `personal`: when a person is asked something about themselves that is not written down
-- `photos`: portraits, references and other pictures of people
+- `photos`: portraits, references and other pictures of people, in a chat that cannot run commands or show pictures; else `newface`
 - `faces`: the small picture above an answer, turning it off and on
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
@@ -123,9 +123,9 @@ Before you say that it is done, go through the summary: is every item written do
 
 {samples}
 <!-- interview.pictures -->
-Only when the user said that they have pictures of these people, add one line: you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question; without pictures say nothing of it.
+When you can run commands here and this chat shows pictures, add one line: that you can make pictures for the new people next, or sort those that the user has (topic `newface`). It is one offer and not a question: leave it out when somebody said it in this chat already, or the user wants none. Else, only when the user said that they have pictures: you can sort them next, with a portrait for each person (topic `photos`).
 <!-- interview.pictures-there -->
-There are pictures in the folder `photos/`: add one line that you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question.
+There are pictures in the folder `photos/`: add one line that you can sort them next, with a portrait for each person (topic `newface` when you can run commands here and this chat shows pictures, else `photos`), or make new ones. It is one offer and not a question: leave it out when somebody said it in this chat already, or the user wants none.
 <!-- interview.facts -->
 Written down already about this world and the user: {facts}. Leave out every question whose answer is there (what this place is for, the world, who the user is, what to call them), and say in one line what is settled.
 <!-- interview.no-facts -->
@@ -198,7 +198,7 @@ This folder has no place for a world yet, and no tool makes one. When the user w
 <!-- person -->
 ## Add a person
 
-This is the short way, without pictures. "Make me somebody new", without a word about who that is, or a wish for somebody with a picture or a face: read the topic `newface` instead, when you can run commands here and this chat shows pictures.
+This is the short way, without pictures. When you can run commands here and this chat shows pictures, read the topic `newface` instead: it makes somebody new with them. Stay here when the user wants no pictures, and in the first interview, where the summary says who comes.
 
 1. Ask, one at a time: the name, what they do, the language they speak, and how they talk. When the user leaves something to you, make a suggestion and say that it is one.
 2. Write two short texts.
@@ -210,10 +210,12 @@ This is the short way, without pictures. "Make me somebody new", without a word 
 4. Show the name, the role and the card, and ask whether that is right. Change what the user wants and show it again.
 5. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
 6. Ask in which rooms they should be. This workspace's rooms show how that is written: do it the same way, after a yes.
+
+When the user did not speak of pictures, say once in one line that they can have some, now or later (topic `newface`). Not in the interview: that says it at its end.
 <!-- person.friends -->
 **Bori and Dduktak**, the dog and the beaver who come with a new folder, can come later too. Run `seogo pack import {pack} --set bori.rooms=<id of a room> --set dduktak.rooms=<id of a room>` in this folder (`--without bori` or `--without dduktak` for only one of them). It changes nothing yet: say who would come and into which room, and after a yes run it again with `--confirm <code>`.
 <!-- newface -->
-# Somebody new, with pictures
+# Pictures for somebody, new or here already
 
 For whoever leads the user through it, any person of this folder. Answer in your own voice and in the user's language.
 
@@ -226,7 +228,7 @@ For whoever leads the user through it, any person of this folder. Answer in your
 - "Again", "a little different", "number 2, but with a blue hat": make it again in the way the pictures are made here: as a new file that you `add`, or `seogo newface ask <n> <which> --change "<what>"` when another agent makes them (a face with `--like <its number>`). Show only the new one. It gets a new number, and the old ones stay.
 - "The one before": `seogo newface choose <n> <number>`.
 - "Skip", "without it": `seogo newface skip <n> body`, or `scene`, `expressions`, the names of some expressions, or `face` for no pictures at all.
-- "Here is a picture": copy it into the folder of this person and `add` it with `--made drawn`, `generated` or `photo`. `photo` is for a real person: of them nothing is drawn. Ask when you do not know.
+- "Here is a picture", beside those that are made here: copy it into the folder of this person and `add` it with `--made drawn`, `generated` or `photo`. `photo` is for a real person: of them nothing is drawn. Ask when you do not know. Several, or a whole set: `seogo newface set <n> --from own` says how.
 - "Later", "stop": everything is kept. Say that they only need to say so to go on, tomorrow or in another chat; then this topic says where it stands.
 - "Forget it": `seogo newface remove <n>`.
 
@@ -257,6 +259,26 @@ First settle how the pictures are made (below), then ask what they should look l
 {way}
 
 Then `seogo newface start --lang {lang} --looks "<the looks in one line, with the age of a human; no name, and nothing about the user or their work>"{room}`, with the option from above.{missing}
+
+{there}
+<!-- newface.there -->
+## Somebody who is here already
+
+"Make pictures for Ben", "expressions for everybody who has none", "here are pictures of Ben", "a new look for Ben": `seogo newface show` says under `people` who has what. Read their card and texts first (`node_get`), and tell the user in one sentence what they look like by these. Then `seogo newface start --id <id> --lang {lang} --looks "<the looks in one line>"{room}`. The portrait that they have is the chosen face, only what is missing is made, and no name and no card is asked for.
+- They have no portrait: with the option from above, for three candidates as for somebody new.
+- Only what is missing: no option. When the portrait is not `drawn here`, the answer says what to ask.
+- The whole set anew ("real pictures out of the drawings"): with the option from above, or `--from svg` for drawings. The portrait is the reference, and the old set stays until the last yes. The same kind again with another look: make a new face first, `seogo newface ask <n> face --like <k> --change "<what>"` or a drawing that you `add`; after a yes `choose` it, and the rest follows.
+- Pictures that the user has: `--from own`.
+- Several people: one after the other, each up to its own yes and with a look at every picture. Say first how many pictures that is in all: three expressions, a whole body and a scene for each, three more for who has no portrait, one more for a new set. The limit of an agent is often about 13.
+<!-- newface.there.other -->
+## The portrait of {name}
+
+Missing: {missing}. The portrait was not drawn here, and who made it is not written down. So nothing that is made now would be of its kind, and one set is of one kind. Say that in one sentence and ask once, with these numbers. When the user asked for a whole new set already, do 1 without the question.
+1. The whole set made anew after this portrait, so that all pictures go together: `seogo newface set {n}` with the option from below (for drawings `--from svg`).
+2. It stays as it is: the plain face stands in for an expression. Nothing to do.
+3. The user has more pictures of them: `seogo newface set {n} --from own`.
+
+{way}
 <!-- newface.way -->
 **How the pictures are made.** The first that fits:
 1. What the user said. "Draw them yourself": 4. Pictures of their own, or from a program that they run themselves: `--from own`. A certain agent ("pictures with ..."): `--agent <its id>`, also when it is not in 3.
@@ -301,10 +323,6 @@ Has the user heard that {title} makes the pictures, that they count against thei
 ## Three candidates
 
 Tell the user in one sentence that you are making three, and with what. `seogo newface ask {n}` writes the request and says how it goes on.
-<!-- newface.candidates.own -->
-Ask for pictures of the face, seen from the front, one or a few; the full body and others can come along. The user gives the paths or sends them. Copy them into `{dir}`. WebP, PNG and JPEG are taken. Looks: {looks}.
-
-`seogo newface add {n} face=<file> face=<file> --made <drawn, generated or photo> --text "<what it shows>"`. For other pictures `body=`, `scene=` or the name of an expression in the place of `face`. When a small face does not show the head well: `seogo newface choose {n} <number> --face <x,y,side>`, the square around the head, in thousandths of the width.
 <!-- newface.choose -->
 ## Which one
 
@@ -337,8 +355,6 @@ Draw the chosen one (`{dir}{svg}`) from head to foot: `{dir}body.svg`, `viewBox=
 Open the chosen picture and draw the same person from head to foot, as like as you can: `{dir}body.svg`, `viewBox="0 0 800 1400"`, upright, from the front, both feet in the picture, a plain background. Shapes, paths and gradients, with attributes and no `style`, up to 64 KB and 500 elements.
 
 `seogo newface add {n} body=body.svg --text "<the clothes and the build>"`.
-<!-- newface.body.own -->
-When the user gave a picture of the whole body, `seogo newface add {n} body=<file>`. When they have none, `seogo newface skip {n} body`; it can come later.
 <!-- newface.body.agent -->
 ## The other pictures, and the name
 
@@ -381,6 +397,51 @@ Somebody new: three faces like that, which clearly differ, with `face=a.svg face
 The chosen picture is of another kind, and one set is of one kind, so the face comes first. The pictures from before stay, and `seogo newface choose {n} {k}` goes back to them.
 
 Has the user heard that {title} makes the pictures now, that they count against their plan there, and that the looks go to that service? If not, write it now as a sentence of its own. Then keep the person, unless the user wants somebody new: `seogo newface ask {n} face --like {k}`. Somebody new: `seogo newface ask {n} face`.
+<!-- newface.again-there -->
+**{name} is here already, and has a set.** Begin a new one only when the user asked for that, or said yes to it. When they only want what is missing, ask first: the whole set anew after this portrait, or as it is? As it is: `seogo newface choose {n} {k}`. The set that they have stays in use until the last yes.
+<!-- newface.origin -->
+## How was the portrait of {name} made?
+
+{pictures}
+
+Nobody wrote it down, and for a real person nothing is drawn or made. Show it and ask once: is it a photo of a real person, a drawing, or from a program for pictures? Write the answer down: `resource_update` with `id="{id}"`, `made="photo"`, `"drawn"` or `"generated"`, and `actor` = your name. Then `seogo newface start --id {person}` goes on. For a photo it takes only more pictures of that person: do not offer a made-up face for them.
+<!-- newface.own -->
+## Pictures of the user's own
+
+One or a whole set, in any order: files in the chat, paths, a folder. When there are none yet, ask once for all that they have: the face from the front, the whole body, expressions, others. Copy them into `{dir}`; the user's files stay as they are.{real}
+
+**The user said what they are for** ("this one is the smile"): that counts, and you judge nothing. Only when a picture clearly shows something else, say so in one sentence, and still do it. `seogo newface add {n} smile=<file> --made <drawn, generated or photo> --text "<what it shows>"`.
+
+**Else you sort them.** Open each picture once; names of files say nothing. The places:
+- `face`: from the front, upright, head and upper body, calm. `body`: from head to shoes. An expression, by its name in the user's language: smile, thinking, surprise, or what it is, like sad or angry. `scene`: them at something, in a place.{extra} `none`: it fits nowhere, or shows somebody else.
+- One picture for each place. Two for the same one: the better one gets it, the other is `none`.
+- Several people: each has a number of their own. Sort by what the cards say of the looks and by the portraits that are there. Who a real person is you never say from the face: the user says whose pictures they are. What is not clear you ask in the one question at the end.
+- Small ready avatars are taken as they are. Make nothing larger.
+
+Then all in one command: `seogo newface add {n} --suggested face=<file> body=<file> smile=<file>`, with `--made` (drawn, generated, or photo for a real person), `--text "<what it shows>"` and `--face <x,y,side>`, each once for all or once for each in the same order. `--face` is the square around the head, in thousandths: x and side of the width, y of the height; `--face -` where the whole picture is not about the face. Nothing counts before the user's yes. You do not know how they were made? Do not ask yet: take `photo` for what looks like a photo, else `generated`, and ask it in the one question with the list.
+<!-- newface.own.real -->
+The portrait is a photo of a real person: only their own pictures are taken, and nothing is drawn or made for them. Do not offer them a made-up face either; whoever wants one makes somebody new.
+<!-- newface.own.extra -->
+`photo`: every other good picture of them, as an extra photo.
+<!-- newface.own.missing -->
+Not there: {what}. Say that once, if the user has not heard it, and that the plain face stands in for an expression. Do not offer to make these beside the user's own.
+<!-- newface.places -->
+## The places of these pictures
+
+{pictures}
+
+Open each one, and its `small_face` for the face and the expressions. Show the user one list with all of them: the number, the place, the grade with its reason in a few words, and below it the picture. The grades are words, never percent or points:
+- **good**: every point of its place holds. **usable**: one point is a little off, and the picture still does its work. **weak**: a point clearly fails, or the list above says that it is too small.
+- face: straight from the front, upright, head and upper body, calm, nobody else in it. Body: from head to shoes, from the front. Expression: still clear at 160x160; the same person and the same framing as the face. Scene and extra photo: the person can be recognised.
+- All of them: sharp, no text, no frame, and the same kind of picture as the face. Another kind, like a drawing beside photos, is always weak: name it.
+
+With a weak one say in one sentence what would be better; the user may still take it. With `none` say why it fits nowhere. Of two for one place say why this one. "Replaces" means that the picture from before is kept, in the archive.{keep}{missing}
+
+Ask one question: is it right so? What you could not tell belongs into it, also whether they are photos of a real person (the answer: `--made photo`, `drawn` or `generated`). Then `seogo newface place {n}`, with only what the user changes, like `3=surprise 5=none 2=face`. A change is a yes to the others. The step in the answer comes at once; do not ask about these pictures again.
+<!-- newface.places.replaces -->
+replaces {k}
+<!-- newface.places.face -->
+There is a new face, so the expressions from before (numbers {numbers}) go into the archive with the old one: say so. When the user wants to keep one beside the new face, name it too, by its number and its expression: `seogo newface place {n} <number>=smile`.
 <!-- newface.self -->
 **Make them** with your own tool, exactly as this file says, and put the results where it says: `{file}`
 <!-- newface.take -->
@@ -457,6 +518,8 @@ The program that starts other agents is not connected here any more. `seogo newf
 your own tool for pictures
 <!-- newface.by.svg -->
 you, as a drawing
+<!-- newface.by.other -->
+somebody who is not written down
 <!-- newface.one-kind -->
 one set is of one kind: drawn here, or made by one agent. The chosen face of {n} is by {title}. Begin again with the face and choose it, and the rest follows from that one
 <!-- newface.still-out -->
@@ -489,8 +552,6 @@ for some hours, it did not say how long
 **Expressions: {names}.** Open the chosen picture and draw the same person with each of them, seen from the front: `viewBox="0 0 1000 1000"`, the head within x 250 to 750 and y 90 to 590, shapes, paths and gradients, no `style`. Draw the first one well, then change only eyes, brows and mouth for the others.
 
 `seogo newface add {n} {args} --face 250,90,500`
-<!-- newface.expressions.own -->
-**Expressions: {names}.** Ask once whether the user has pictures of the same person with them, or with others. `seogo newface add {n} <name>=<file>` for each. For those that they do not have: `seogo newface skip {n} expressions`.
 <!-- newface.scene.svg -->
 **A scene.** The same person at something that fits them, in the place where they would be: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, half of the body or all of it, in a light that fits, with a few things that tell about them. Take the parts of the head from `{dir}{svg}` in a group with a `transform`. Up to 64 KB and 500 elements in all.
 
@@ -499,8 +560,6 @@ for some hours, it did not say how long
 **A scene.** The same person at something that fits them, in the place where they would be: `{dir}scene.svg`, `viewBox="0 0 1200 900"`, half of the body or all of it, with a few things that tell about them. Shapes, paths and gradients, with attributes and no `style`, up to 64 KB and 500 elements.
 
 `seogo newface add {n} scene=scene.svg --text "<what is to be seen, where, and the mood>"`
-<!-- newface.scene.own -->
-**Another picture**, for example at work or outside: ask once, together with the expressions. `seogo newface add {n} scene=<file> --text "<what it shows>"`, or `seogo newface skip {n} scene`.
 <!-- newface.confirm -->
 ## The last yes
 
@@ -508,7 +567,7 @@ Show everything of {name} on one screen: the chosen picture, the whole body, eac
 
 {pictures}
 
-Ask whether {name} should come as they are, or what should be different. A change: `add` a new picture, or write the person again with `seogo newface set {n} --person person.json`, and show what is new. Only after a clear yes to this screen:
+{missing} Ask whether {name} should come as they are, or what should be different. A change: `add` a new picture, or write the person again with `seogo newface set {n} --person person.json`, and show what is new. Only after a clear yes to this screen:
 
 `seogo newface register {n} --actor "<your name>"{room}`
 <!-- newface.room-option -->
@@ -522,13 +581,21 @@ What is left: {left}.
 
 {pictures}
 
-The yes that the user gave counts for what they saw; show what is new since then, and ask only for that.{old} `seogo newface register {n} --actor "<your name>"{room}` goes on where it stopped, and nothing is there twice. When one picture is the reason, `add` it again or `skip` it. When an answer has `waits`, do what it says, and add `--confirm <code>`.
+A yes that the user gave counts for what they saw, also for the places of their pictures: then ask nothing. Show what they have not seen yet on one screen, and ask only for that.{old}{missing} `seogo newface register {n} --actor "<your name>"{room}` goes on where it stopped, and nothing is there twice. When one picture is the reason, `add` it again or `skip` it. When an answer has `waits`, do what it says, and add `--confirm <code>`.
 <!-- newface.left.old -->
 There are pictures of the face from before in the folder: they go into the archive with this, and come back when the user goes back to that face. Say so in half a sentence.
+<!-- newface.left.mix -->
+**{name} has pictures of the new set and of the old one at the moment**, because this was broken off. Finish it first, without a question: `register`, as below. When you speak of it, say so.
 <!-- newface.done -->
 ## {name} is here
 
 {name} has the number `{id}`. Call `workspace_check`. Then let {name} say hello in one or two sentences, in their own voice, with their picture.{rooms}{later}{spare}
+<!-- newface.done.there -->
+## The pictures of {name} are there
+
+Call `workspace_check`. Then show in one or two lines what {name} has now, and let {name} say a sentence in their own voice, with their picture.{rooms}{later}{spare}
+<!-- newface.done.before -->
+The set from before is kept in the archive. Say in one sentence that it can come back; then `seogo newface choose {n} {k}` and `register`. Keep number {n} for that, and do not offer to delete anything of it.
 <!-- newface.done.rooms -->
 They are in no room yet, so do not load a room with them. Ask in which rooms they should be; topic `members` says how that is written.
 <!-- newface.later -->
@@ -543,10 +610,18 @@ face
 whole body
 <!-- newface.is.scene -->
 scene
+<!-- newface.is.photo -->
+extra photo
+<!-- newface.is.none -->
+aside
 <!-- newface.is.expressions -->
 expressions
 <!-- newface.three -->
 smile, thinking, surprise
+<!-- newface.at.places -->
+the user's pictures are sorted; the yes to the places is missing
+<!-- newface.at.origin -->
+it is not known how the portrait was made
 <!-- newface.at.candidates -->
 the candidates are to be made
 <!-- newface.at.choose -->
@@ -865,15 +940,16 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 
 One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
 
+**You can run commands here and this chat shows pictures?** Then a portrait, a whole body, a scene and expressions go by the topic `newface`, also one or two pictures that the user gives, for somebody new and for everybody who is here: `seogo newface start --id <id> --from own`. Of this topic only the extra photos in a folder are for you.
+
 **The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures.
-- Somebody who is not here yet: topic `newface`.
-- Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
+- Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
 {draw}
 **Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portraitarg}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.{face}
 
-**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.{expressions}
+**References**, what new pictures are made after: the face, the whole body, the clothes. Ask first, once for everybody, whether new pictures will be made; then for the numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.{expressions}
 
 **Extra photos**, all others. The files stay where they are.
 1. `resource_register` with `id`, `kind="{photo}"`, `path` = the person's folder, `dry_run=true`. Tell the number (`would_register`) and the `size`, and ask. The portrait and the references may be among them.
@@ -918,7 +994,7 @@ When you drew them, copy the SVG (`source` in `resource_list`; that file itself 
 - People with a portrait: {n}
 - Expressions: {expressions}. People who have some: {some}
 
-A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label. Somebody new with a picture: topic `newface`. Somebody with expressions (`photos`) can answer with another face, such as a smile: the card names them behind the picture line.
+A person answers with their small picture above the name label, where the chat shows pictures. seogo makes it from the portrait (`photos`) and gives the line with the room card. Somebody without a portrait has only the label. Pictures and expressions for somebody, new or here already: topic `newface`. Somebody with expressions (`photos`) can answer with another face, such as a smile: the card names them behind the picture line.
 
 What the user asks for decides; ask back only when it is not clear whether they mean one room or all. Such a request is the yes: do it at once, say in one line what changed, and leave the face out of (or put it into) your answers from this one on.
 
