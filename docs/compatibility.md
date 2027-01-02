@@ -153,7 +153,8 @@ Added in 0.6.3: nothing. No setting, no command and no format is new, and 0.6.2 
 Added in 0.6.4: `--compact-hook` for `seogo setup`, the command `seogo hook claude`, `have=[]` for `context_bundle`, and `<folder>-<hash>.compact-hook-off.txt` beside the record of the connections (per computer, outside the workspace; 0.6.3 passes over it).
 No setting and no format is new, and 0.6.3 reads every folder.
 
-Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work`, `other-pc-see`, `other-pc-helper`, `other-pc-role` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
+Added in 0.7.0: the steps `other-pc-look`, `other-pc-connect`, `other-pc-work`, `other-pc-see`, `other-pc-helper`, `other-pc-person`, `other-pc-role` and `other-pc-copy` of the topic `other-pc` in `workspace_guide` and `seogo guide`.
+With `--from <bot>` the command `seogo guide other-pc-role` writes the message for a helper into `.seogo/local/helper/` (per computer; one older than a day is deleted when the next is written); `--person`, `--home`, `--label`, `--speaks` and `--no-face` belong to it. No setting and no format is new for it.
 The section in the instructions of a connected bot has one point more; `seogo setup` shows it, and `seogo setup --apply` writes it.
 
 Also in 0.7.0, for pictures. No setting is new, and 0.6.4 reads every folder.
@@ -206,7 +207,7 @@ answers `invalid_argument` (unknown field).
 - Somebody who is [not finished](config.md#somebody-new), and the way back to a [set of pictures from before](config.md#pictures-for-somebody-here), wait in `.seogo/local/newface/`; 0.6.4 does not know the command. With 0.7.0 it goes on.
 - The small faces are cut as before, without the chosen square. It counts again with 0.7.0.
 - `seogo pack export` asks again how a picture was made.
-- The section in the instructions of a bot has a newer version; 0.6.4 leaves it as it is and says so. It names the topic `other-pc`, which 0.6.4 has too, without the steps for another computer. A helper on another computer is a bot of Orca and stays.
+- The section in the instructions of a bot has a newer version; 0.6.4 leaves it as it is and says so. It names the topic `other-pc`, which 0.6.4 has too, without the steps for another computer. A helper on another computer is a bot of Orca and stays, also with the persona it speaks as; 0.6.4 cannot send another one or bring them home.
 - Expressions stay registered, and answers have the plain face. 0.6.4 does not know that there is one of each: when it registers another smile, both are in use, and 0.7.0 takes the later one. It takes any text as the name; `seogo check` of 0.7.0 tells which ones no answer can use. `seogo backup --pictures portraits` and packs of 0.6.4 are without them.
 
 ### Going back from 0.6.4 to 0.6.3

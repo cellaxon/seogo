@@ -43,7 +43,8 @@ pub const TOPICS: &[&str] = &[
 ];
 
 /// Steps of `other-pc`, which names them when they are needed. They are no topics of their own in any list.
-pub const STEPS: &[&str] = &["other-pc-look", "other-pc-connect", "other-pc-work", "other-pc-see", "other-pc-helper", "other-pc-role", "other-pc-copy"];
+pub const STEPS: &[&str] =
+    &["other-pc-look", "other-pc-connect", "other-pc-work", "other-pc-see", "other-pc-helper", "other-pc-person", "other-pc-role", "other-pc-copy"];
 
 /// Longest text of the workspace (an error) shown, in characters.
 const MAX_CHARS: usize = 300;
@@ -119,7 +120,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "photos" => photos(ws, l)?,
         "faces" => faces(ws, l)?,
         "other-pc" => other_pc(ws, l),
-        "other-pc-look" | "other-pc-connect" | "other-pc-work" | "other-pc-see" | "other-pc-helper" | "other-pc-role" => {
+        "other-pc-look" | "other-pc-connect" | "other-pc-work" | "other-pc-see" | "other-pc-helper" | "other-pc-person" | "other-pc-role" => {
             let all = reaching();
             let a = connected(ws, &all).or(all.first()).ok_or("no program reaches other computers")?;
             let text = on_computers(a, l, topic.trim_start_matches("other-pc-"));
@@ -137,12 +138,12 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
 }
 
 /// The programs that reach other computers.
-fn reaching() -> Vec<connect::Adapter> {
+pub(crate) fn reaching() -> Vec<connect::Adapter> {
     connect::adapters().into_iter().filter(|a| !a.computers("en").0.is_empty()).collect()
 }
 
 /// The one of them on this computer that a bot of this folder runs in, as `seogo setup` wrote it down.
-fn connected<'a>(ws: &Workspace, all: &'a [connect::Adapter]) -> Option<&'a connect::Adapter> {
+pub(crate) fn connected<'a>(ws: &Workspace, all: &'a [connect::Adapter]) -> Option<&'a connect::Adapter> {
     let connections = connect::record(&ws.root).ok()??.connections;
     all.iter().find(|a| connections.iter().any(|c| c.client == a.client))
 }
@@ -421,7 +422,7 @@ fn places(ws: &Workspace, l: &str) -> Result<String, String> {
 }
 
 /// The cases of the bundles that prepare a room, and of those they wrap.
-fn room_cases(cfg: &Config) -> Vec<&CaseDef> {
+pub(crate) fn room_cases(cfg: &Config) -> Vec<&CaseDef> {
     let mut out = Vec::new();
     for b in persona::bundles_of(cfg, &persona::people_types(cfg)) {
         let mut cur = Some(b);

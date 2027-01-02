@@ -465,9 +465,7 @@ fn tidy(dir: &Path) {
 pub(crate) fn line(name: &str, path: &Path) -> String {
     // (elsewhere a `\` is a letter of a name)
     let path = if cfg!(windows) { util::slash_path(path) } else { util::display_path(path) };
-    // what could end the brackets or mean something in markdown is left out of the name
-    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).take(60).collect();
-    let mut out = format!("![{}](", name.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut out = format!("![{}](", plain_name(name));
     for c in path.chars() {
         if c.is_ascii() && !c.is_ascii_alphanumeric() && !"/:-_.~".contains(c) {
             out.push_str(&format!("%{:02X}", c as u32));
@@ -476,6 +474,12 @@ pub(crate) fn line(name: &str, path: &Path) -> String {
         }
     }
     out + ")"
+}
+
+/// A name without what could end the brackets of a picture or mean something in markdown.
+pub(crate) fn plain_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " -.".contains(*c)).take(60).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Where the pictures of people are on this PC: the one that its panel shows, else the registered portrait.
