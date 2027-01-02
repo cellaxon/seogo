@@ -766,7 +766,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...), or a folder of images or videos, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images or videos, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. Before you choose, sort or file pictures of people, call workspace_guide(topic=\"newface\"), or topic=\"photos\" in a chat that cannot run commands or show pictures. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
