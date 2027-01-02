@@ -15,7 +15,7 @@ dir="$built/$target/release"
 stage="$(mktemp -d)/seogo-$target"
 mkdir -p "$stage" "$out"
 for b in $bins; do cp "$dir/$b" "$stage/"; done
-cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt "$stage/"
 out_abs="$(cd "$out" && pwd)"
 ( cd "$(dirname "$stage")"
   if [ "$kind" = zip ]; then

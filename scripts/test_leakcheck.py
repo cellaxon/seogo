@@ -50,6 +50,19 @@ class LeakcheckTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("notes.md:1: credential", out)
 
+    def test_authors_in_the_notices_of_the_libraries(self):
+        line = "Copyright (c) 2015 Somebody <somebody" + "@" + "somewhere.dev>\n"
+        for rel, code in (("THIRD-PARTY-LICENSES.txt", 0), ("docs/THIRD-PARTY-LICENSES.txt", 1)):
+            (self.root / rel).parent.mkdir(exist_ok=True)
+            (self.root / rel).write_text(line, encoding="utf-8")
+            self.assertEqual(leakcheck(self.root, rel)[0], code, rel)
+            git(self.root, "add", rel)
+            git(self.root, "commit", "-qm", "notices")
+            self.assertEqual(leakcheck(self.root, "--history")[0], code, rel)
+        # the other rules still apply
+        (self.root / "THIRD-PARTY-LICENSES.txt").write_text(f"{line}{KEY}\n", encoding="utf-8")
+        self.assertIn("THIRD-PARTY-LICENSES.txt:2: credential", leakcheck(self.root, "THIRD-PARTY-LICENSES.txt")[1])
+
     def test_clean_index_with_a_dirty_working_tree_passes_staged(self):
         f = self.root / "notes.md"
         f.write_text("nothing here\n", encoding="utf-8")
