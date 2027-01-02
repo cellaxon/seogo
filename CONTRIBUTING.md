@@ -80,6 +80,12 @@ A pull request that changes `release.yml` or `scripts/package.sh` builds the arc
 targets and publishes nothing; so does the workflow when it is started by hand
 (`gh workflow run release.yml --ref <branch>`). `gh run download <run>` gets them.
 
+## Libraries
+
+After a change of `Cargo.lock` run `python scripts/licenses.py` and commit `THIRD-PARTY-LICENSES.txt`, the notices of all
+libraries in the programs; CI compares the two. When a library comes without a license text, the script stops and says so: look at
+its repository, and write down in `MISSING` of the script what stands in for the text.
+
 ## License
 
 By contributing you agree that your contributions are dual licensed under MIT OR Apache-2.0,

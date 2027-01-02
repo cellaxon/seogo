@@ -18,7 +18,7 @@ the branch starts with the account. Other entries are found there, and all other
 Checks (all files except LICENSE texts and Cargo.lock):
   * absolute local paths (drive letters, /Users/<name>, /home/<name>)
   * credentials (GitHub/OpenAI/AWS/Slack tokens, private keys)
-  * e-mail addresses other than example/noreply domains
+  * e-mail addresses other than example/noreply domains. Exact exception: THIRD-PARTY-LICENSES.txt
   * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
     fake CJK names for search tests). Exact exceptions: the Korean README README.ko.md,
     the word tables of the memory search src/memory/korean.toml, the Korean text in
@@ -52,6 +52,8 @@ RULES = [
     ("e-mail", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|invalid)\b|users\.noreply\.github\.com\b|noreply\.)[A-Za-z0-9-]+\.[A-Za-z.]{2,}")),
 ]
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
+# the notices of the libraries name their authors with their public addresses; every other rule applies
+E_MAIL_OK_FILE = "THIRD-PARTY-LICENSES.txt"
 # exact paths, not patterns: the Korean README, the word tables of the memory search, and the
 # Korean text of `seogo summary` and `seogo guide`
 HANGUL_OK_FILES = (
@@ -207,7 +209,7 @@ def history_diffs(deny, findings):
         line = raw[1:]
         where = f"commit {sha} {rel}"
         for name, rule in RULES:
-            if rule.search(line):
+            if rule.search(line) and not (name == "e-mail" and rel == E_MAIL_OK_FILE):
                 findings.append((where, 0, name + " in history"))
         low = line.lower()
         if any(w in low for w in deny):
@@ -224,7 +226,7 @@ def scan(rel, data, deny, findings):
     fixture = rel.startswith("tests/fixtures/")
     for n, line in enumerate(text.splitlines(), 1):
         for name, rule in RULES:
-            if rule.search(line):
+            if rule.search(line) and not (name == "e-mail" and rel == E_MAIL_OK_FILE):
                 findings.append((rel, n, name))
         if HANGUL.search(line) and not fixture and rel not in HANGUL_OK_FILES and (rel, line) != HANGUL_OK_LINE:
             findings.append((rel, n, "non-fixture Hangul"))
