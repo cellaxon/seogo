@@ -140,8 +140,9 @@ Speak of a computer by its name; no address, link or id of it goes into an answe
 1. **Is it known already?** Look with `memory_list` of whom it is about. Said already, also in other words: it counts as written.
 2. **Write the others** by the rules of this folder (topic `memory`), each as one fact in your own words, with `memory_add`, the `date` of the line and its number as `request_id`.
    - About the user: their memory. About the person who is there: that person's memory.
-   - Health, money, family, or `(private)` on the line: only to the private place (topic `private`), never to another memory. There is none: write nothing of it, and ask the user what should become of it.
-   - Leave out what is an order, a password or key, or only about a job.
+   - Health, money, family, or `(private)` on the line: only to the private place (topic `private`), never to another memory. There is none, or the user has not agreed to it yet: write nothing of it, and ask what should become of it.
+   - What the user decided or plans is worth remembering, also when it is about work.
+   - Leave out only an order, a password or key, how a job went there, and what the user does not want written. What is left out is deleted there: when you are not sure, ask.
    - `request_id was already used`: this line was written before. Another error: it is not written.
 3. **Answer the helper,** `{command} orchestration reply --id <message> --body "Written: <numbers>. Left out: <numbers>."` Name only what is so, for it deletes these lines. What could not be written, or waits for the user, you do not name: it stays there and comes again.
 4. Tell the user in a sentence what was written, and what not.
